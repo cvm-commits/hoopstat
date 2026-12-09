@@ -1102,7 +1102,7 @@ with tab1:
             if (g.get("host_region") or "").strip()
         }
         sido_opts_t1 = ["전체"] + sorted(list({t["region_sido"] for t in all_teams_t1} | host_sidos))
-        cat_opts_t1 = ["전체"] + sorted(list({g["category"] for g in all_games_raw}))
+        cat_opts_t1 = ["전체"] + db.sort_categories({g["category"] for g in all_games_raw})
 
         fc1, fc2, fc3 = st.columns([1.0, 1.0, 2.2])
         with fc1:
@@ -1339,7 +1339,7 @@ with tab1:
 # ==============================================================================
 with tab2:
     all_teams_meta = db.get_all_teams()
-    cat_options = ["전체"] + sorted(list({t["category"] for t in all_teams_meta}))
+    cat_options = ["전체"] + db.sort_categories({t["category"] for t in all_teams_meta})
     sido_options = ["전체"] + sorted(list({t["region_sido"] for t in all_teams_meta}))
 
     sub_p, sub_t, sub_r, sub_off = st.tabs(
@@ -1463,25 +1463,49 @@ with tab2:
             st.info("조건에 맞는 팀이 없습니다.")
         else:
             medals = {1: "🥇 1위", 2: "🥈 2위", 3: "🥉 3위"}
-            t_data = []
-            for idx, t in enumerate(team_rows, start=1):
-                t_data.append({
-                    "순위": medals.get(idx, f"{idx}위"),
-                    "팀명": t["team_name"],
-                    "종별": t["category"],
-                    "지역": t["region_full"],
-                    "경기": t["games"],
-                    "승": t["wins"],
-                    "패": t["losses"],
-                    "승률(%)": t["win_rate"],
-                    "평균득점": t["avg_pts"],
-                    "평균실점": t["avg_allowed"],
-                    "평균득실차": t["pt_diff"],
-                    "3점": t["fg3"],
-                    "리바운드": t["reb"],
-                    "어시스트": t["ast"],
-                })
-            st.dataframe(pd.DataFrame(t_data), use_container_width=True, hide_index=True)
+
+            def _build_team_df(rows_subset):
+                return pd.DataFrame([
+                    {
+                        "순위": medals.get(idx, f"{idx}위"),
+                        "팀명": t["team_name"],
+                        "종별": t["category"],
+                        "지역": t["region_full"],
+                        "경기": t["games"],
+                        "승": t["wins"],
+                        "패": t["losses"],
+                        "승률(%)": t["win_rate"],
+                        "평균득점": t["avg_pts"],
+                        "평균실점": t["avg_allowed"],
+                        "평균득실차": t["pt_diff"],
+                        "3점": t["fg3"],
+                        "리바운드": t["reb"],
+                        "어시스트": t["ast"],
+                    }
+                    for idx, t in enumerate(rows_subset, start=1)
+                ])
+
+            if t_cat == "전체" and not t_search.strip():
+                st.caption("💡 종별 공정 비교를 위해 **종별 상위 5개 팀**을 먼저 보여주며, 6위 이하 팀은 **더보기**로 펼쳐볼 수 있습니다.")
+                ordered_cats = db.sort_categories({t["category"] for t in team_rows})
+                for cat_name in ordered_cats:
+                    c_rows = [t for t in team_rows if t["category"] == cat_name]
+                    if not c_rows:
+                        continue
+                    cat_cls = _cat_pill_class(cat_name)
+                    st.markdown(
+                        f"<div style='display:flex; align-items:center; gap:8px; margin:14px 0 6px 0;'>"
+                        f"<span class='{cat_cls}' style='font-size:13px; padding:4px 12px;'>🏀 {cat_name}</span>"
+                        f"<span style='font-size:13px; color:#64748B; font-weight:600;'>상위 {min(5, len(c_rows))}개 팀 (총 {len(c_rows)}팀)</span>"
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
+                    st.dataframe(_build_team_df(c_rows[:5]), use_container_width=True, hide_index=True)
+                    if len(c_rows) > 5:
+                        with st.expander(f"➕ {cat_name} 전체 팀 더보기 ({len(c_rows)}팀)", expanded=False):
+                            st.dataframe(_build_team_df(c_rows), use_container_width=True, hide_index=True)
+            else:
+                st.dataframe(_build_team_df(team_rows), use_container_width=True, hide_index=True)
 
     # 2-c. 지역별 순위 (시·도별 / 시·군·구별 전환 + 전국 확장 대응)
     with sub_r:

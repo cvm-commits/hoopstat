@@ -293,6 +293,29 @@ def _enrich_kbl_stats(r: dict):
     r["eff"] = (pts + reb + ast + stl + blk) - (fg2_m + fg3_m + ft_m + tov)
 
 
+def sort_categories(categories) -> list:
+    """종별 목록을 유소년(U연령순) → 동호회 → 초등부 → 중등부 → 고등부 → 대학부 순으로 정렬한다."""
+    def _cat_key(c: str):
+        c_str = str(c or "").strip()
+        if "유소년" in c_str or re.match(r"^U\d+", c_str, re.IGNORECASE):
+            m = re.search(r"(\d+)", c_str)
+            age = int(m.group(1)) if m else 99
+            return (0, age, c_str)
+        if any(k in c_str for k in ("동호회", "사회인", "일반부", "D3", "D4", "D5")):
+            return (1, 0, c_str)
+        if "초등" in c_str:
+            return (2, 0, c_str)
+        if "중등" in c_str or "중학" in c_str:
+            return (3, 0, c_str)
+        if "고등" in c_str:
+            return (4, 0, c_str)
+        if "대학" in c_str:
+            return (5, 0, c_str)
+        return (9, 0, c_str)
+
+    return sorted(list(set(categories)), key=_cat_key)
+
+
 def get_available_seasons():
     """DB에 등록된 시즌(연도) 목록을 최신순으로 반환한다."""
     conn = get_connection()
