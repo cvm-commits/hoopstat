@@ -141,6 +141,21 @@ def init_db():
         """
     )
 
+    # 7. 감독·코치 1:1 영상 장면 피드백 테이블
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS coach_feedbacks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            coach_name TEXT DEFAULT '감독',
+            tag TEXT DEFAULT '👍 굿플레이',
+            comment TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (event_id) REFERENCES events(id)
+        )
+        """
+    )
+
     # games/players 테이블 확장 컬럼 마이그레이션 (분석 상태, 공식 스코어, 라운드 라벨, 개최 지역, 출생연도)
     for col_sql in [
         "ALTER TABLE games ADD COLUMN analysis_status TEXT DEFAULT '완료'",
@@ -1304,3 +1319,44 @@ def get_official_records(team_filter: str = "전체", player_name: str = ""):
         r["spg"] = round(r["stl"] / g, 1)
         out.append(r)
     return out
+
+
+def add_coach_feedback(event_id: int, comment: str, tag: str = "👍 굿플레이", coach_name: str = "감독"):
+    """특정 타임라인 장면에 감독·코치 1:1 피드백 메모를 저장한다."""
+    if not (comment or "").strip():
+        return
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO coach_feedbacks (event_id, coach_name, tag, comment, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (event_id, coach_name.strip() or "감독", tag, comment.strip(), datetime.now().strftime("%Y-%m-%d %H:%M")),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_feedbacks_for_events(event_ids: list) -> dict:
+    """여러 이벤트 ID에 대한 코치 피드백 목록을 {event_id: [dict, ...]} 형태로 반환한다."""
+    if not event_ids:
+        return {}
+    conn = get_connection()
+    placeholders = ",".join("?" for _ in event_ids)
+    rows = conn.execute(
+        f"SELECT * FROM coach_feedbacks WHERE event_id IN ({placeholders}) ORDER BY id DESC",
+        event_ids,
+    ).fetchall()
+    conn.close()
+    res = {}
+    for r in rows:
+        res.setdefault(r["event_id"], []).append(dict(r))
+    return res
+
+
+def delete_coach_feedback(feedback_id: int):
+    """코치 피드백 1건을 삭제한다."""
+    conn = get_connection()
+    conn.execute("DELETE FROM coach_feedbacks WHERE id = ?", (feedback_id,))
+    conn.commit()
+    conn.close()

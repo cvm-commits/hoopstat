@@ -1,0 +1,536 @@
+# -*- coding: utf-8 -*-
+"""
+HoopStat Pro 차별화 기능 모듈 (비프로 일레븐 대비 킬러 기능 3종)
+1. 반코트 샷 차트 (Shot Chart · 구역별 성공률 시각화)
+2. 감독·코치 전술 드로잉 보드 (HTML5 Canvas 반코트 화이트보드)
+3. 자동 하이라이트 릴 스튜디오 (웹 자동 연속 재생 플레이어 + 로컬 MP4 생성)
+"""
+
+import hashlib
+import html as html_lib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+
+
+# 반코트 SVG 좌표계 (viewBox 0 0 500 420, 림 중심 = (250, 56))
+ZONE_CENTERS = {
+    "페인트존/골밑": (250, 92, 42, 28),
+    "좌측 미들": (145, 138, 28, 28),
+    "우측 미들": (355, 138, 28, 28),
+    "좌측 코너 3점": (42, 74, 14, 24),
+    "우측 코너 3점": (458, 74, 14, 24),
+    "좌측 윙 3점": (82, 216, 26, 22),
+    "우측 윙 3점": (418, 216, 26, 22),
+    "탑 3점": (250, 294, 48, 18),
+}
+
+
+def _classify_shot_zone(event_type: str, memo: str) -> str:
+    """슈팅 이벤트의 종류와 메모 텍스트로부터 코트 구역을 분류한다."""
+    m = (memo or "").lower()
+    is_3 = event_type in ("3점", "3점실패")
+    is_left = any(k in m for k in ("좌측", "왼쪽", "좌"))
+    is_right = any(k in m for k in ("우측", "오른쪽", "우"))
+    is_corner = "코너" in m
+    is_top = any(k in m for k in ("탑", "정면", "딥쓰리"))
+
+    if is_3:
+        if is_corner and is_left:
+            return "좌측 코너 3점"
+        if is_corner and is_right:
+            return "우측 코너 3점"
+        if is_corner:
+            return "좌측 코너 3점"
+        if is_top:
+            return "탑 3점"
+        if is_left:
+            return "좌측 윙 3점"
+        if is_right:
+            return "우측 윙 3점"
+        return "탑 3점"
+
+    # 2점 슛
+    if any(k in m for k in ("미들", "미드", "엘보", "점퍼", "점프")):
+        if is_left:
+            return "좌측 미들"
+        if is_right:
+            return "우측 미들"
+        return "우측 미들"
+    return "페인트존/골밑"
+
+
+def _deterministic_xy(zone: str, seed_int: int):
+    """같은 구역의 여러 슛이 겹치지 않도록 이벤트 ID 기반 결정적 좌표를 계산한다."""
+    cx, cy, rx, ry = ZONE_CENTERS.get(zone, (250, 110, 35, 25))
+    h = hashlib.md5(f"{zone}_{seed_int}".encode()).digest()
+    dx = ((h[0] / 255.0) * 2.0 - 1.0) * rx
+    dy = ((h[1] / 255.0) * 2.0 - 1.0) * ry
+    x = max(24, min(476, cx + dx))
+    y = max(24, min(392, cy + dy))
+    return round(x, 1), round(y, 1)
+
+
+def render_shot_chart(events: list, player_row: dict):
+    """② 반코트 샷 차트(SVG) + 구역별 야투 성공률(%) 분석표를 렌더링한다."""
+    shot_types = {"2점", "2점실패", "3점", "3점실패"}
+    shots = [ev for ev in events if ev["event_type"] in shot_types]
+
+    if not shots:
+        st.info("표시할 야투(2점/3점) 슈팅 기록이 아직 없습니다.")
+        return
+
+    zone_stats = {}
+    markers_svg = []
+    for ev in shots:
+        z = _classify_shot_zone(ev["event_type"], ev.get("memo", ""))
+        made = ev["event_type"] in ("2점", "3점")
+        st_z = zone_stats.setdefault(z, {"made": 0, "att": 0})
+        st_z["att"] += 1
+        if made:
+            st_z["made"] += 1
+
+        x, y = _deterministic_xy(z, ev["id"])
+        tip = html_lib.escape(f"[{ev['event_type']}] {ev.get('memo', '')}")
+        if made:
+            markers_svg.append(
+                f"<g><title>{tip}</title>"
+                f"<circle cx='{x}' cy='{y}' r='7.5' fill='#22C55E' fill-opacity='0.9' stroke='#052E16' stroke-width='1.8'/>"
+                f"</g>"
+            )
+        else:
+            markers_svg.append(
+                f"<g><title>{tip}</title>"
+                f"<line x1='{x-5.5}' y1='{y-5.5}' x2='{x+5.5}' y2='{y+5.5}' stroke='#EF4444' stroke-width='2.6' stroke-linecap='round'/>"
+                f"<line x1='{x+5.5}' y1='{y-5.5}' x2='{x-5.5}' y2='{y+5.5}' stroke='#EF4444' stroke-width='2.6' stroke-linecap='round'/>"
+                f"</g>"
+            )
+
+    svg_html = f"""
+    <div style="background:#0F172A; border-radius:14px; padding:14px; text-align:center; border:1px solid #334155;">
+        <div style="color:#F8FAFC; font-size:13px; font-weight:800; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; padding:0 6px;">
+            <span>🎯 {html_lib.escape(player_row['name_display'])} 반코트 샷 차트 ({len(shots)}시도)</span>
+            <span style="font-size:11.5px; font-weight:600; color:#CBD5E1;">
+                <span style="color:#22C55E;">● 성공</span> &nbsp; <span style="color:#EF4444;">✕ 실패</span>
+            </span>
+        </div>
+        <svg viewBox="0 0 500 380" style="width:100%; max-width:440px; height:auto; border-radius:10px; background:#FDE68A;">
+            <!-- 코트 외곽 -->
+            <rect x="8" y="8" width="484" height="364" fill="#F6D59A" stroke="#0F172A" stroke-width="3"/>
+            <!-- 페인트존 -->
+            <rect x="175" y="8" width="150" height="160" fill="#EA580C" fill-opacity="0.16" stroke="#0F172A" stroke-width="2.2"/>
+            <!-- 자유투 서클 -->
+            <circle cx="250" cy="168" r="52" fill="none" stroke="#0F172A" stroke-width="2" stroke-dasharray="6,5"/>
+            <path d="M 198 168 A 52 52 0 0 0 302 168" fill="none" stroke="#0F172A" stroke-width="2.2"/>
+            <!-- 3점슛 라인 -->
+            <line x1="36" y1="8" x2="36" y2="112" stroke="#0F172A" stroke-width="2.5"/>
+            <line x1="464" y1="8" x2="464" y2="112" stroke="#0F172A" stroke-width="2.5"/>
+            <path d="M 36 112 A 224 224 0 0 0 464 112" fill="none" stroke="#0F172A" stroke-width="2.5"/>
+            <!-- 백보드 & 림 -->
+            <line x1="220" y1="36" x2="280" y2="36" stroke="#0F172A" stroke-width="3.5"/>
+            <circle cx="250" cy="50" r="10" fill="none" stroke="#EA580C" stroke-width="3"/>
+            <!-- 슛 마커 -->
+            {''.join(markers_svg)}
+        </svg>
+    </div>
+    """
+
+    sc_left, sc_right = st.columns([1.15, 1.15])
+    with sc_left:
+        st.markdown(svg_html, unsafe_allow_html=True)
+    with sc_right:
+        st.markdown("##### 📊 구역별 슈팅 성공률 (Hot / Cold Zone)")
+        z_rows = []
+        best_zone = None
+        best_pct = -1.0
+        for zname, vals in sorted(zone_stats.items(), key=lambda kv: (-kv[1]["att"], -kv[1]["made"])):
+            pct = round((vals["made"] / max(1, vals["att"])) * 100, 1)
+            if vals["att"] >= 2 and pct > best_pct:
+                best_pct = pct
+                best_zone = zname
+            grade = "🔥 핫존" if pct >= 50 else ("👍 양호" if pct >= 35 else "⚠️ 보완")
+            z_rows.append({
+                "코트 구역": zname,
+                "성공/시도": f"{vals['made']}/{vals['att']}",
+                "성공률(%)": f"{pct}%",
+                "평가": grade,
+            })
+        if best_zone:
+            st.success(f"🔥 **최고 강점 구역 (Hot Zone)**: `{best_zone}` (성공률 **{best_pct}%**)")
+        st.dataframe(pd.DataFrame(z_rows), use_container_width=True, hide_index=True)
+
+
+def render_tactical_drawing_board(player_row: dict):
+    """③ 감독·코치 전술 드로잉 보드 (HTML5 Canvas 반코트 화이트보드 + PNG 저장)."""
+    board_html = """
+    <div style="font-family:sans-serif; background:#0F172A; padding:12px; border-radius:14px; color:#FFF;">
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:10px;">
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                <button onclick="setColor('#EF4444')" style="background:#EF4444;color:#fff;border:none;padding:5px 10px;border-radius:8px;cursor:pointer;font-weight:700;">빨강(공격)</button>
+                <button onclick="setColor('#3B82F6')" style="background:#3B82F6;color:#fff;border:none;padding:5px 10px;border-radius:8px;cursor:pointer;font-weight:700;">파랑(수비)</button>
+                <button onclick="setColor('#FACC15')" style="background:#FACC15;color:#0F172A;border:none;padding:5px 10px;border-radius:8px;cursor:pointer;font-weight:700;">노랑(패스)</button>
+                <button onclick="toggleMode()" id="modeBtn" style="background:#334155;color:#fff;border:1px solid #64748B;padding:5px 10px;border-radius:8px;cursor:pointer;font-weight:700;">✏️ 자유선 모드</button>
+            </div>
+            <div style="display:flex; gap:6px;">
+                <button onclick="undoStroke()" style="background:#475569;color:#fff;border:none;padding:5px 10px;border-radius:8px;cursor:pointer;font-weight:700;">↩ 되돌리기</button>
+                <button onclick="clearBoard()" style="background:#475569;color:#fff;border:none;padding:5px 10px;border-radius:8px;cursor:pointer;font-weight:700;">🗑 초기화</button>
+                <button onclick="savePng()" style="background:#EA580C;color:#fff;border:none;padding:5px 12px;border-radius:8px;cursor:pointer;font-weight:700;">📥 이미지 저장</button>
+            </div>
+        </div>
+        <canvas id="courtCanvas" width="760" height="440" style="width:100%; max-width:760px; height:auto; border-radius:10px; cursor:crosshair; touch-action:none; display:block; margin:0 auto;"></canvas>
+    </div>
+    <script>
+    const canvas = document.getElementById('courtCanvas');
+    const ctx = canvas.getContext('2d');
+    let color = '#EF4444';
+    let mode = 'free'; // 'free' or 'arrow'
+    let drawing = false;
+    let startX = 0, startY = 0;
+    let strokes = [];
+    let curStroke = null;
+
+    function drawCourt() {
+        ctx.fillStyle = '#F6D59A';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(14, 14, canvas.width - 28, canvas.height - 28);
+        // 페인트존
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.16)';
+        ctx.fillRect(280, 14, 200, 195);
+        ctx.strokeRect(280, 14, 200, 195);
+        // 자유투 원
+        ctx.beginPath();
+        ctx.arc(380, 209, 68, 0, Math.PI, false);
+        ctx.stroke();
+        // 3점 라인
+        ctx.beginPath();
+        ctx.moveTo(54, 14);
+        ctx.lineTo(54, 130);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(706, 14);
+        ctx.lineTo(706, 130);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(380, 72, 330, 0.18, Math.PI - 0.18, false);
+        ctx.stroke();
+        // 백보드 & 림
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(338, 46);
+        ctx.lineTo(422, 46);
+        ctx.stroke();
+        ctx.strokeStyle = '#EA580C';
+        ctx.beginPath();
+        ctx.arc(380, 62, 13, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+
+    function drawArrow(x1, y1, x2, y2, col) {
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const headlen = 15;
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - headlen * Math.cos(angle - Math.PI / 6), y2 - headlen * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(x2 - headlen * Math.cos(angle + Math.PI / 6), y2 - headlen * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+    }
+
+    function redraw() {
+        drawCourt();
+        for (const s of strokes) {
+            if (s.type === 'arrow') {
+                drawArrow(s.x1, s.y1, s.x2, s.y2, s.color);
+            } else if (s.pts.length > 1) {
+                ctx.strokeStyle = s.color;
+                ctx.lineWidth = 4;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(s.pts[0][0], s.pts[0][1]);
+                for (let i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i][0], s.pts[i][1]);
+                ctx.stroke();
+            }
+        }
+    }
+
+    function getPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const cx = e.touches ? e.touches[0].clientX : e.clientX;
+        const cy = e.touches ? e.touches[0].clientY : e.clientY;
+        return [(cx - rect.left) * (canvas.width / rect.width), (cy - rect.top) * (canvas.height / rect.height)];
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+        drawing = true;
+        const [x, y] = getPos(e);
+        startX = x; startY = y;
+        if (mode === 'free') {
+            curStroke = { type: 'free', color, pts: [[x, y]] };
+            strokes.push(curStroke);
+        }
+    });
+    canvas.addEventListener('pointermove', (e) => {
+        if (!drawing) return;
+        const [x, y] = getPos(e);
+        if (mode === 'free' && curStroke) {
+            curStroke.pts.push([x, y]);
+            redraw();
+        } else if (mode === 'arrow') {
+            redraw();
+            drawArrow(startX, startY, x, y, color);
+        }
+    });
+    canvas.addEventListener('pointerup', (e) => {
+        if (!drawing) return;
+        drawing = false;
+        if (mode === 'arrow') {
+            const [x, y] = getPos(e);
+            strokes.push({ type: 'arrow', color, x1: startX, y1: startY, x2: x, y2: y });
+            redraw();
+        }
+        curStroke = null;
+    });
+
+    function setColor(c) { color = c; }
+    function toggleMode() {
+        mode = mode === 'free' ? 'arrow' : 'free';
+        document.getElementById('modeBtn').innerText = mode === 'free' ? '✏️ 자유선 모드' : '➡️ 화살표 모드';
+    }
+    function undoStroke() { strokes.pop(); redraw(); }
+    function clearBoard() { strokes = []; redraw(); }
+    function savePng() {
+        const link = document.createElement('a');
+        link.download = 'HoopStat_전술보드.png';
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+    }
+    drawCourt();
+    </script>
+    """
+    components.html(board_html, height=510)
+
+
+def _build_local_mp4_reel(clips: list, player_label: str) -> bytes:
+    """로컬 환경(yt-dlp + imageio_ffmpeg)에서 선택한 클립들을 1개의 MP4 하이라이트 릴로 합성한다."""
+    import imageio_ffmpeg
+    import yt_dlp
+
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    # 같은 유튜브 영상 기준으로 최대 8클립 합성
+    primary_yt = clips[0]["youtube_id"]
+    same_vid_clips = [c for c in clips if c["youtube_id"] == primary_yt][:8]
+
+    tmp_dir = tempfile.mkdtemp(prefix="hoopstat_reel_")
+    try:
+        src_mp4 = os.path.join(tmp_dir, "src.mp4")
+        ydl_opts = {
+            "format": "best[height<=480][ext=mp4]/bestvideo[height<=480][ext=mp4]/best[height<=480]",
+            "outtmpl": src_mp4,
+            "quiet": True,
+            "no_warnings": True,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([f"https://www.youtube.com/watch?v={primary_yt}"])
+
+        seg_paths = []
+        for idx, cl in enumerate(same_vid_clips):
+            ss = max(0, int(cl["timestamp_sec"]) - 3)
+            seg = os.path.join(tmp_dir, f"seg_{idx}.mp4")
+            subprocess.run(
+                [
+                    ff, "-y", "-ss", str(ss), "-i", src_mp4, "-t", "7",
+                    "-vf", "scale=854:-2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
+                    "-c:a", "aac", "-b:a", "96k", seg,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+            seg_paths.append(seg)
+
+        list_txt = os.path.join(tmp_dir, "concat.txt")
+        with open(list_txt, "w", encoding="utf-8") as f:
+            for sp in seg_paths:
+                f.write(f"file '{sp}'\n")
+
+        out_mp4 = os.path.join(tmp_dir, "reel.mp4")
+        subprocess.run(
+            [ff, "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", out_mp4],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        with open(out_mp4, "rb") as f:
+            return f.read()
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def render_highlight_reel_studio(events: list, player_row: dict, key_prefix: str):
+    """④ 자동 하이라이트 릴 스튜디오 (웹 자동 연속 재생 플레이어 + 로컬 MP4 생성)."""
+    playable = [ev for ev in events if ev["timestamp_sec"] > 0 and ev.get("youtube_id")]
+    if not playable:
+        st.info("하이라이트 릴을 생성할 유튜브 타임라인 장면이 아직 없습니다.")
+        return
+
+    preset = st.radio(
+        "하이라이트 구성 선택",
+        ["🔥 득점 모음 (2점·3점·자유투)", "🎯 3점슛 모음", "⚡ 득점 + 어시스트 + 스틸", "📌 전체 주요 장면"],
+        horizontal=True,
+        key=f"{key_prefix}_reel_preset_{player_row['player_id']}",
+    )
+
+    if "득점 모음" in preset:
+        selected = [e for e in playable if e["event_type"] in ("2점", "3점", "자유투")]
+    elif "3점슛" in preset:
+        selected = [e for e in playable if e["event_type"] == "3점"]
+    elif "어시스트" in preset:
+        selected = [e for e in playable if e["event_type"] in ("2점", "3점", "자유투", "어시스트", "스틸", "블록")]
+    else:
+        selected = playable[:12]
+
+    if not selected:
+        st.info("선택한 구성에 해당하는 장면이 없습니다. 다른 구성을 선택해 보세요.")
+        return
+
+    clips_data = [
+        {
+            "yt": c["youtube_id"],
+            "start": max(0, int(c["timestamp_sec"]) - 3),
+            "end": int(c["timestamp_sec"]) + 4,
+            "label": f"{c['event_type']}{(' (+' + str(c['points']) + '점)') if c['points'] > 0 else ''}",
+            "memo": c.get("memo", ""),
+            "tour": c.get("tournament", ""),
+        }
+        for c in selected[:12]
+    ]
+    clips_json = json.dumps(clips_data, ensure_ascii=False)
+    player_title = html_lib.escape(f"{player_row['team_name']} #{player_row['jersey_no']} {player_row['name_display']}")
+
+    reel_html = f"""
+    <div style="background:#0F172A; border-radius:14px; padding:14px; color:#FFF; font-family:sans-serif; border:1px solid #334155;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <div>
+                <span style="background:#EA580C; color:#FFF; font-size:11px; font-weight:800; padding:3px 8px; border-radius:999px;">AUTO HIGHLIGHT REEL</span>
+                <span style="font-size:16px; font-weight:800; margin-left:8px;">🏀 {player_title}</span>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+                <button onclick="prevClip()" style="background:#334155;color:#fff;border:none;padding:5px 10px;border-radius:8px;cursor:pointer;font-weight:700;">◀ 이전</button>
+                <span id="clipCounter" style="font-size:13px; font-weight:800; color:#FBBF24;">1 / {len(clips_data)}</span>
+                <button onclick="nextClip()" style="background:#EA580C;color:#fff;border:none;padding:5px 10px;border-radius:8px;cursor:pointer;font-weight:700;">다음 ▶</button>
+            </div>
+        </div>
+        <div id="ytReelPlayer" style="width:100%; height:360px; border-radius:10px; overflow:hidden; background:#000;"></div>
+        <div id="lowerThird" style="margin-top:10px; background:rgba(255,255,255,0.08); border-left:4px solid #EA580C; padding:10px 14px; border-radius:8px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+            <div id="clipTitle" style="font-size:14px; font-weight:800; color:#FBBF24;"></div>
+            <div id="clipMemo" style="font-size:12.5px; color:#CBD5E1;"></div>
+        </div>
+        <div id="clipPills" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;"></div>
+    </div>
+    <script>
+    const clips = {clips_json};
+    let idx = 0;
+    let player = null;
+    let watcher = null;
+
+    function renderMeta() {{
+        const c = clips[idx];
+        document.getElementById('clipCounter').innerText = (idx + 1) + ' / ' + clips.length;
+        document.getElementById('clipTitle').innerText = '▶ ' + c.label + '  (' + c.tour + ')';
+        document.getElementById('clipMemo').innerText = c.memo;
+        const wrap = document.getElementById('clipPills');
+        wrap.innerHTML = '';
+        clips.forEach((item, i) => {{
+            const b = document.createElement('button');
+            b.innerText = (i + 1) + '. ' + item.label;
+            b.style.cssText = 'border:none; padding:4px 9px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer;' +
+                (i === idx ? 'background:#EA580C; color:#FFF;' : 'background:#1E293B; color:#CBD5E1;');
+            b.onclick = () => loadClip(i, true);
+            wrap.appendChild(b);
+        }});
+    }}
+
+    function loadClip(i, autoplay) {{
+        idx = (i + clips.length) % clips.length;
+        renderMeta();
+        if (!player || !player.loadVideoById) return;
+        const c = clips[idx];
+        const cfg = {{ videoId: c.yt, startSeconds: c.start, endSeconds: c.end }};
+        if (autoplay) player.loadVideoById(cfg);
+        else player.cueVideoById(cfg);
+    }}
+    function nextClip() {{ loadClip(idx + 1, true); }}
+    function prevClip() {{ loadClip(idx - 1, true); }}
+
+    var tag = document.createElement('script');
+    tag.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(tag);
+
+    window.onYouTubeIframeAPIReady = function() {{
+        const c = clips[0];
+        player = new YT.Player('ytReelPlayer', {{
+            width: '100%',
+            height: '360',
+            videoId: c.yt,
+            playerVars: {{ start: c.start, end: c.end, rel: 0, playsinline: 1 }},
+            events: {{
+                onReady: () => {{ renderMeta(); }},
+                onStateChange: (ev) => {{
+                    if (ev.data === YT.PlayerState.ENDED) {{
+                        if (idx + 1 < clips.length) loadClip(idx + 1, true);
+                    }}
+                }}
+            }}
+        }});
+    }};
+    renderMeta();
+    </script>
+    """
+    components.html(reel_html, height=535)
+    st.caption(f"💡 총 **{len(clips_data)}개 장면(약 {len(clips_data)*7}초)**이 1개의 하이라이트 릴로 자동 연속 재생됩니다.")
+
+    # 로컬 환경(yt-dlp + imageio_ffmpeg 존재 시)에서 실제 MP4 파일 생성·다운로드 지원
+    has_local_tools = False
+    try:
+        import imageio_ffmpeg  # noqa: F401
+        import yt_dlp  # noqa: F401
+        has_local_tools = True
+    except Exception:
+        has_local_tools = False
+
+    if has_local_tools:
+        reel_state_key = f"mp4_reel_{key_prefix}_{player_row['player_id']}"
+        c_btn1, c_btn2 = st.columns([1.4, 2.0])
+        with c_btn1:
+            if st.button("🎬 1분 하이라이트 MP4 파일 생성", key=f"{key_prefix}_mk_mp4_{player_row['player_id']}", type="primary", use_container_width=True):
+                with st.spinner("선택한 장면을 자동 컷 편집해 MP4로 합치는 중... (약 30~60초)"):
+                    try:
+                        st.session_state[reel_state_key] = _build_local_mp4_reel(selected, player_title)
+                        st.success("하이라이트 MP4 생성 완료! 우측 버튼으로 저장하세요.")
+                    except Exception as ex:
+                        st.error(f"MP4 생성 중 오류: {ex}")
+        with c_btn2:
+            if st.session_state.get(reel_state_key):
+                safe_mp4 = f"HoopStat_Highlight_{player_row['team_name']}_{player_row['jersey_no']}_{player_row['name_display']}.mp4".replace(" ", "_")
+                st.download_button(
+                    "📥 완성된 하이라이트 MP4 다운로드",
+                    data=st.session_state[reel_state_key],
+                    file_name=safe_mp4,
+                    mime="video/mp4",
+                    use_container_width=True,
+                    key=f"{key_prefix}_dl_mp4_{player_row['player_id']}",
+                )

@@ -19,9 +19,11 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import db
+import pro_features
 
-# 개발 중 db.py 수정 시 서버 재시작 없이 즉시 반영
+# 개발 중 모듈 수정 시 서버 재시작 없이 즉시 반영
 importlib.reload(db)
+importlib.reload(pro_features)
 
 st.set_page_config(
     page_title="HoopStat - 대한민국 농구 전적·랭킹·AI 하이라이트",
@@ -729,7 +731,15 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             ])
             st.dataframe(off_df, use_container_width=True, hide_index=True)
 
-    left_col, right_col = st.columns([1.15, 1.25])
+    # 프로 분석 스튜디오 4탭 (타임라인+코치 피드백 / 반코트 샷 차트 / 자동 하이라이트 릴 / 전술 드로잉 보드)
+    pt_tl, pt_shot, pt_reel, pt_draw = st.tabs(
+        [
+            "⏱️ 타임라인 & 코치 피드백",
+            "🎯 반코트 샷 차트",
+            "🎬 자동 하이라이트 릴",
+            "🖍️ 코치 전술 드로잉 보드",
+        ]
+    )
 
     # 분석중 경기인 경우 타임라인 영역에 안내 배너 표시
     is_analyzing_game = False
@@ -738,61 +748,97 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
         if g_meta and (g_meta.get("analysis_status") == "분석중"):
             is_analyzing_game = True
 
-    with left_col:
-        allowed_types = STAT_FILTER_MAP.get(active_tl_filter)
-        playable_events = [ev for ev in events if ev["timestamp_sec"] > 0]
-        shown_events = [
-            ev for ev in playable_events
-            if allowed_types is None or ev["event_type"] in allowed_types
-        ]
-        tl_h1, tl_h2 = st.columns([2.6, 1.0])
-        with tl_h1:
-            if active_tl_filter == "전체":
-                st.markdown(f"#### ⏱️ 타임라인별 기록 (전체 {len(shown_events)}건)")
-            else:
-                st.markdown(f"#### ⏱️ 타임라인별 기록 — `{active_tl_filter}` ({len(shown_events)}건 / 전체 {len(playable_events)}건)")
-        with tl_h2:
-            if active_tl_filter != "전체":
-                if st.button("🔄 전체 보기", key=f"{key_prefix}_reset_tl_{pid}", use_container_width=True):
-                    st.session_state[tl_filter_key] = "전체"
-                    st.rerun()
+    with pt_tl:
+        left_col, right_col = st.columns([1.2, 1.2])
+        with left_col:
+            allowed_types = STAT_FILTER_MAP.get(active_tl_filter)
+            playable_events = [ev for ev in events if ev["timestamp_sec"] > 0]
+            shown_events = [
+                ev for ev in playable_events
+                if allowed_types is None or ev["event_type"] in allowed_types
+            ]
+            fb_map = db.get_feedbacks_for_events([ev["id"] for ev in shown_events])
 
-        if is_analyzing_game:
-            st.warning("⏳ **AI 영상 하이라이트 분석 진행중입니다...**\n\n협회 공식 박스스코어(득점·리바운드·어시스트 등)는 상단에서 바로 확인하실 수 있으며, 영상 타임라인 매칭이 완료되면 각 기록 클릭 시 유튜브 3초 전 장면으로 자동 이동합니다.")
-        elif not shown_events:
-            if active_tl_filter != "전체":
-                st.info(f"선택하신 **`{active_tl_filter}`** 항목에 해당하는 영상 타임라인 기록이 없습니다.")
-            else:
-                st.info("이 선수는 해당 경기에 출전했으나 등록된 타임라인 이벤트가 없습니다.")
-        for ev in shown_events:
-            c1, c2, c3 = st.columns([2.3, 0.9, 0.9])
-            with c1:
-                pts_txt = f" (+{ev['points']}점)" if ev["points"] > 0 else ""
-                st.markdown(
-                    f"**[{db.format_mmss(ev['timestamp_sec'])}] {ev['event_type']}{pts_txt}**  \n"
-                    f"<small>{ev['tournament']} · {ev['memo']} ({ev['source']})</small>",
-                    unsafe_allow_html=True,
-                )
-            with c2:
-                if st.button("▶ 보기", key=f"{key_prefix}_play_{ev['id']}", use_container_width=True):
-                    st.session_state.active_yt_id = ev["youtube_id"]
-                    st.session_state.active_start_sec = ev["timestamp_sec"]
-                    st.session_state.active_autoplay = True
-            with c3:
-                with st.popover("수정", use_container_width=True):
-                    new_no = st.text_input("올바른 등번호", value=ev["jersey_no"], key=f"{key_prefix}_fno_{ev['id']}")
-                    reason = st.text_input("사유", placeholder="예: 10번입니다", key=f"{key_prefix}_frs_{ev['id']}")
-                    if st.button("제안 등록", key=f"{key_prefix}_fbtn_{ev['id']}"):
-                        db.submit_correction(ev["id"], new_no, reason)
-                        st.success("수정 제안 등록 완료!")
+            tl_h1, tl_h2 = st.columns([2.6, 1.0])
+            with tl_h1:
+                if active_tl_filter == "전체":
+                    st.markdown(f"#### ⏱️ 타임라인별 기록 (전체 {len(shown_events)}건)")
+                else:
+                    st.markdown(f"#### ⏱️ 타임라인별 기록 — `{active_tl_filter}` ({len(shown_events)}건 / 전체 {len(playable_events)}건)")
+            with tl_h2:
+                if active_tl_filter != "전체":
+                    if st.button("🔄 전체 보기", key=f"{key_prefix}_reset_tl_{pid}", use_container_width=True):
+                        st.session_state[tl_filter_key] = "전체"
+                        st.rerun()
 
-    with right_col:
-        st.markdown("#### 📺 유튜브 해당 장면 플레이어")
-        render_youtube_player(
-            st.session_state.active_yt_id,
-            st.session_state.active_start_sec,
-            st.session_state.active_autoplay,
-        )
+            if is_analyzing_game:
+                st.warning("⏳ **AI 영상 하이라이트 분석 진행중입니다...**\n\n협회 공식 박스스코어(득점·리바운드·어시스트 등)는 상단에서 바로 확인하실 수 있으며, 영상 타임라인 매칭이 완료되면 각 기록 클릭 시 유튜브 3초 전 장면으로 자동 이동합니다.")
+            elif not shown_events:
+                if active_tl_filter != "전체":
+                    st.info(f"선택하신 **`{active_tl_filter}`** 항목에 해당하는 영상 타임라인 기록이 없습니다.")
+                else:
+                    st.info("이 선수는 해당 경기에 출전했으나 등록된 타임라인 이벤트가 없습니다.")
+            for ev in shown_events:
+                c1, c2, c3, c4 = st.columns([2.2, 0.8, 0.85, 0.7])
+                with c1:
+                    pts_txt = f" (+{ev['points']}점)" if ev["points"] > 0 else ""
+                    st.markdown(
+                        f"**[{db.format_mmss(ev['timestamp_sec'])}] {ev['event_type']}{pts_txt}**  \n"
+                        f"<small>{ev['tournament']} · {ev['memo']} ({ev['source']})</small>",
+                        unsafe_allow_html=True,
+                    )
+                    for fb in fb_map.get(ev["id"], []):
+                        st.markdown(
+                            f"<div style='background:#FFF7ED; border-left:3px solid #EA580C; padding:4px 8px; border-radius:6px; font-size:12px; margin-top:4px;'>"
+                            f"<b>{html_lib.escape(fb['tag'])} · {html_lib.escape(fb['coach_name'])}</b>: {html_lib.escape(fb['comment'])}"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                with c2:
+                    if st.button("▶ 보기", key=f"{key_prefix}_play_{ev['id']}", use_container_width=True):
+                        st.session_state.active_yt_id = ev["youtube_id"]
+                        st.session_state.active_start_sec = ev["timestamp_sec"]
+                        st.session_state.active_autoplay = True
+                with c3:
+                    with st.popover("💬 코치", use_container_width=True):
+                        st.markdown(f"**[{db.format_mmss(ev['timestamp_sec'])}] 감독·코치 피드백**")
+                        fb_tag = st.selectbox(
+                            "태그",
+                            ["👍 굿플레이", "🎯 슛교정", "⚠️ 수비보완", "🧠 전술·패스"],
+                            key=f"{key_prefix}_fbtag_{ev['id']}",
+                        )
+                        fb_coach = st.text_input("작성자", value="감독", key=f"{key_prefix}_fbcoach_{ev['id']}")
+                        fb_txt = st.text_input("피드백 메모", placeholder="예: 왼손 더 올리고 리바운드!", key=f"{key_prefix}_fbtxt_{ev['id']}")
+                        if st.button("💾 피드백 저장", type="primary", use_container_width=True, key=f"{key_prefix}_fbsave_{ev['id']}"):
+                            if fb_txt.strip():
+                                db.add_coach_feedback(ev["id"], fb_txt, fb_tag, fb_coach)
+                                st.success("피드백 저장됨!")
+                                st.rerun()
+                with c4:
+                    with st.popover("수정", use_container_width=True):
+                        new_no = st.text_input("올바른 등번호", value=ev["jersey_no"], key=f"{key_prefix}_fno_{ev['id']}")
+                        reason = st.text_input("사유", placeholder="예: 10번입니다", key=f"{key_prefix}_frs_{ev['id']}")
+                        if st.button("제안 등록", key=f"{key_prefix}_fbtn_{ev['id']}"):
+                            db.submit_correction(ev["id"], new_no, reason)
+                            st.success("수정 제안 등록 완료!")
+
+        with right_col:
+            st.markdown("#### 📺 유튜브 해당 장면 플레이어")
+            render_youtube_player(
+                st.session_state.active_yt_id,
+                st.session_state.active_start_sec,
+                st.session_state.active_autoplay,
+            )
+
+    with pt_shot:
+        pro_features.render_shot_chart(events, player_row)
+
+    with pt_reel:
+        pro_features.render_highlight_reel_studio(events, player_row, key_prefix)
+
+    with pt_draw:
+        st.caption("💡 감독·코치님이 마우스나 터치(태블릿/폰)로 공격·수비 동선과 화살표를 바로 그려 설명하고 PNG로 저장할 수 있습니다.")
+        pro_features.render_tactical_drawing_board(player_row)
 
 
 def render_clickable_player_table(
