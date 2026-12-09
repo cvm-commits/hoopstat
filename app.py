@@ -481,9 +481,12 @@ def generate_stat_card_png(player_row: dict, subtitle: str = "") -> bytes:
 def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_filter: int = None):
     """선택된 선수의 요약 카드 + 타임라인별 기록 + 유튜브 플레이어를 표시한다."""
     pid = player_row["player_id"]
-    events = db.get_player_events(pid)
-    if game_id_filter is not None:
-        events = [ev for ev in events if ev["game_id"] == game_id_filter]
+    all_player_events = db.get_player_events(pid)
+    events = (
+        [ev for ev in all_player_events if ev["game_id"] == game_id_filter]
+        if game_id_filter is not None
+        else all_player_events
+    )
 
     st.markdown(
         f"""
@@ -831,7 +834,12 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             )
 
     with pt_shot:
-        pro_features.render_shot_chart(events, player_row)
+        pro_features.render_shot_chart(
+            all_player_events,
+            player_row,
+            key_prefix=key_prefix,
+            default_game_id=game_id_filter,
+        )
 
     with pt_reel:
         pro_features.render_highlight_reel_studio(events, player_row, key_prefix)

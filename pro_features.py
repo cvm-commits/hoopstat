@@ -76,27 +76,108 @@ def _deterministic_xy(zone: str, seed_int: int):
     return round(x, 1), round(y, 1)
 
 
-def render_shot_chart(events: list, player_row: dict):
-    """② 반코트 샷 차트(SVG) + 구역별 야투 성공률(%) 분석표를 렌더링한다."""
+def render_shot_chart(events: list, player_row: dict, key_prefix: str = "sc", default_game_id: int = None):
+    """② 반코트 샷 차트(SVG) + 기간·시즌·종별·경기별 다중 조합 필터 + 구역별 성공률(%) 분석표."""
+    from datetime import date as _date
+
     shot_types = {"2점", "2점실패", "3점", "3점실패"}
-    shots = [ev for ev in events if ev["event_type"] in shot_types]
+    all_shots = [ev for ev in events if ev["event_type"] in shot_types]
+
+    if not all_shots:
+        st.info("표시할 야투(2점/3점) 슈팅 기록이 아직 없습니다.")
+        return
+
+    pid = player_row["player_id"]
+    st.caption("💡 **전체 누적 · 시즌(연도)별 · 기간 직접 설정(부상 전/후 비교) · 특정 경기 조합**으로 슈팅 분포와 성공률 변화를 입체적으로 비교할 수 있습니다.")
+
+    # 필터 바 (조회 방식 / 종별 / 슛 종류)
+    mode_opts = ["전체 누적", "🗓️ 시즌(연도)별", "📅 기간 직접 설정", "🏀 경기별 선택 (조합)"]
+    default_mode_idx = 3 if (default_game_id is not None and any(s.get("game_id") == default_game_id for s in all_shots)) else 0
+
+    sf1, sf2, sf3 = st.columns([2.2, 1.0, 1.0])
+    with sf1:
+        sc_mode = st.radio(
+            "조회 범위",
+            mode_opts,
+            index=default_mode_idx,
+            horizontal=True,
+            key=f"{key_prefix}_sc_mode_{pid}",
+        )
+    with sf2:
+        cats_avail = ["전체"] + sorted(list({s.get("category") or player_row.get("category", "") for s in all_shots if s.get("category") or player_row.get("category")}))
+        sc_cat = st.selectbox("종별 필터", cats_avail, key=f"{key_prefix}_sc_cat_{pid}")
+    with sf3:
+        sc_type = st.selectbox("슛 종류", ["전체 야투", "2점만", "3점만"], key=f"{key_prefix}_sc_type_{pid}")
+
+    # 2차 세부 조건 (선택한 조회 범위에 따라 동적 표시)
+    shots = list(all_shots)
+    scope_desc = "전체 누적"
+
+    if sc_mode == "🗓️ 시즌(연도)별":
+        years = sorted(list({str(s.get("game_date", ""))[:4] for s in all_shots if len(str(s.get("game_date", ""))) >= 4}), reverse=True)
+        if years:
+            sel_years = st.multiselect("시즌(연도) 선택 (복수 비교 가능)", years, default=[years[0]], key=f"{key_prefix}_sc_yrs_{pid}")
+            if sel_years:
+                shots = [s for s in shots if str(s.get("game_date", ""))[:4] in sel_years]
+                scope_desc = ", ".join(f"{y}년" for y in sel_years)
+    elif sc_mode == "📅 기간 직접 설정":
+        dates = sorted([str(s.get("game_date", "")) for s in all_shots if len(str(s.get("game_date", ""))) == 10])
+        min_d = _date.fromisoformat(dates[0]) if dates else _date.today()
+        max_d = _date.fromisoformat(dates[-1]) if dates else _date.today()
+        dc1, dc2 = st.columns(2)
+        with dc1:
+            d_start = st.date_input("시작일", value=min_d, key=f"{key_prefix}_sc_d1_{pid}")
+        with dc2:
+            d_end = st.date_input("종료일", value=max_d, key=f"{key_prefix}_sc_d2_{pid}")
+        s_str, e_str = str(d_start), str(d_end)
+        shots = [s for s in shots if s_str <= str(s.get("game_date", "")) <= e_str]
+        scope_desc = f"{s_str} ~ {e_str}"
+    elif sc_mode == "🏀 경기별 선택 (조합)":
+        game_opts = {}
+        for s in all_shots:
+            gid = s.get("game_id")
+            if gid not in game_opts:
+                game_opts[gid] = f"{s.get('game_date', '')} | {s.get('tournament', '')} ({s.get('team_a', '')} vs {s.get('team_b', '')})"
+        g_labels = list(game_opts.values())
+        g_ids = list(game_opts.keys())
+        default_lbls = [game_opts[default_game_id]] if default_game_id in game_opts else [g_labels[0]]
+        picked_lbls = st.multiselect(
+            "분석할 경기 선택 (1경기 단독 또는 여러 경기 조합)",
+            g_labels,
+            default=default_lbls,
+            key=f"{key_prefix}_sc_games_{pid}",
+        )
+        picked_gids = {g_ids[g_labels.index(lbl)] for lbl in picked_lbls}
+        shots = [s for s in shots if s.get("game_id") in picked_gids]
+        scope_desc = f"선택 {len(picked_gids)}경기"
+
+    # 종별 & 슛 종류 필터 적용
+    if sc_cat != "전체":
+        shots = [s for s in shots if (s.get("category") or player_row.get("category", "")) == sc_cat]
+    if sc_type == "2점만":
+        shots = [s for s in shots if s["event_type"] in ("2점", "2점실패")]
+    elif sc_type == "3점만":
+        shots = [s for s in shots if s["event_type"] in ("3점", "3점실패")]
 
     if not shots:
-        st.info("표시할 야투(2점/3점) 슈팅 기록이 아직 없습니다.")
+        st.warning("선택한 기간·경기·종별 조건에 해당하는 야투 기록이 없습니다. 필터를 넓혀 보세요.")
         return
 
     zone_stats = {}
     markers_svg = []
+    tot_made = 0
     for ev in shots:
         z = _classify_shot_zone(ev["event_type"], ev.get("memo", ""))
         made = ev["event_type"] in ("2점", "3점")
+        if made:
+            tot_made += 1
         st_z = zone_stats.setdefault(z, {"made": 0, "att": 0})
         st_z["att"] += 1
         if made:
             st_z["made"] += 1
 
         x, y = _deterministic_xy(z, ev["id"])
-        tip = html_lib.escape(f"[{ev['event_type']}] {ev.get('memo', '')}")
+        tip = html_lib.escape(f"[{ev.get('game_date', '')} · {ev['event_type']}] {ev.get('memo', '')}")
         if made:
             markers_svg.append(
                 f"<g><title>{tip}</title>"
@@ -111,30 +192,25 @@ def render_shot_chart(events: list, player_row: dict):
                 f"</g>"
             )
 
+    overall_pct = round((tot_made / max(1, len(shots))) * 100, 1)
     svg_html = f"""
     <div style="background:#0F172A; border-radius:14px; padding:14px; text-align:center; border:1px solid #334155;">
-        <div style="color:#F8FAFC; font-size:13px; font-weight:800; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; padding:0 6px;">
-            <span>🎯 {html_lib.escape(player_row['name_display'])} 반코트 샷 차트 ({len(shots)}시도)</span>
+        <div style="color:#F8FAFC; font-size:13px; font-weight:800; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; padding:0 6px; flex-wrap:wrap; gap:6px;">
+            <span>🎯 {html_lib.escape(player_row['name_display'])} · {html_lib.escape(scope_desc)} ({tot_made}/{len(shots)}, {overall_pct}%)</span>
             <span style="font-size:11.5px; font-weight:600; color:#CBD5E1;">
                 <span style="color:#22C55E;">● 성공</span> &nbsp; <span style="color:#EF4444;">✕ 실패</span>
             </span>
         </div>
         <svg viewBox="0 0 500 380" style="width:100%; max-width:440px; height:auto; border-radius:10px; background:#FDE68A;">
-            <!-- 코트 외곽 -->
             <rect x="8" y="8" width="484" height="364" fill="#F6D59A" stroke="#0F172A" stroke-width="3"/>
-            <!-- 페인트존 -->
             <rect x="175" y="8" width="150" height="160" fill="#EA580C" fill-opacity="0.16" stroke="#0F172A" stroke-width="2.2"/>
-            <!-- 자유투 서클 -->
             <circle cx="250" cy="168" r="52" fill="none" stroke="#0F172A" stroke-width="2" stroke-dasharray="6,5"/>
             <path d="M 198 168 A 52 52 0 0 0 302 168" fill="none" stroke="#0F172A" stroke-width="2.2"/>
-            <!-- 3점슛 라인 -->
             <line x1="36" y1="8" x2="36" y2="112" stroke="#0F172A" stroke-width="2.5"/>
             <line x1="464" y1="8" x2="464" y2="112" stroke="#0F172A" stroke-width="2.5"/>
             <path d="M 36 112 A 224 224 0 0 0 464 112" fill="none" stroke="#0F172A" stroke-width="2.5"/>
-            <!-- 백보드 & 림 -->
             <line x1="220" y1="36" x2="280" y2="36" stroke="#0F172A" stroke-width="3.5"/>
             <circle cx="250" cy="50" r="10" fill="none" stroke="#EA580C" stroke-width="3"/>
-            <!-- 슛 마커 -->
             {''.join(markers_svg)}
         </svg>
     </div>

@@ -979,7 +979,7 @@ def get_player_events(player_id: int):
         """
         SELECT
             e.*,
-            g.tournament, g.game_date, g.team_a, g.team_b, g.youtube_id, g.youtube_url,
+            g.tournament, g.game_date, g.category, g.team_a, g.team_b, g.youtube_id, g.youtube_url,
             p.team_name, p.jersey_no, COALESCE(p.real_name, '') AS real_name, p.is_name_public
         FROM events e
         JOIN games g ON e.game_id = g.id
