@@ -702,6 +702,7 @@ def render_clickable_player_table(
     game_id_filter: int = None,
     show_team_col: bool = False,
     use_avg: bool = False,
+    show_rank_col: bool = False,
 ):
     """KBL 공식 박스스코어 수준(출전시간 제외)의 줄바꿈·잘림 없는 프로 HTML 선수 스탯 표를 렌더링한다."""
     if show_team_col:
@@ -734,13 +735,16 @@ def render_clickable_player_table(
             ("턴오버", False),
             ("공헌도", False),
         ]
+    if show_rank_col:
+        headers = [("순위", False)] + headers
 
     th_html = "".join(
         f"<th class='{'col-left' if is_left else ''}'>{h}</th>" for h, is_left in headers
     )
 
+    medals = {1: "🥇 1위", 2: "🥈 2위", 3: "🥉 3위"}
     tr_list = []
-    for r in rows:
+    for idx, r in enumerate(rows, start=1):
         pid = r["player_id"]
         jno = html_lib.escape(str(r["jersey_no"]))
         pname = html_lib.escape(str(r["name_display"]))
@@ -748,7 +752,9 @@ def render_clickable_player_table(
             href = f"?open_pid={pid}&open_gid={game_id_filter}"
         else:
             href = f"?player_id={pid}"
+        rank_td = f"<td style='font-weight:800; color:#0F172A;'>{medals.get(idx, f'{idx}위')}</td>" if show_rank_col else ""
         name_cell = (
+            f"{rank_td}"
             f"<td class='col-left'>"
             f"<a class='hs-p-link' href='{href}' target='_self'>"
             f"<span class='hs-p-no'>#{jno}</span><span>{pname}</span>"
@@ -884,11 +890,10 @@ if qp_pid and str(qp_pid).isdigit():
                 st.rerun()
             render_player_detail(shared_p, key_prefix="shared_qp")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(
+tab1, tab2, tab4, tab5 = st.tabs(
     [
         "🏆 대회 · 경기 일정",
-        "🥇 순위 (선수·팀·지역)",
-        "🔍 전국 선수 검색",
+        "🥇 순위 · 선수 검색",
         "➕ 경기·스탯 등록",
         "✅ 수정 제안 & 선수 이름 관리",
     ]
@@ -1343,7 +1348,7 @@ with tab2:
     sido_options = ["전체"] + sorted(list({t["region_sido"] for t in all_teams_meta}))
 
     sub_p, sub_t, sub_r, sub_off = st.tabs(
-        ["🥇 선수별 순위", "🏀 팀별 순위", "📍 지역별 순위 (전국·시도·시군구)", "🏛️ KBA i-리그 공식 기록 비교"]
+        ["🥇 선수별 순위 · 검색", "🏀 팀별 순위", "📍 지역별 순위 (전국·시도·시군구)", "🏛️ KBA i-리그 공식 기록 비교"]
     )
 
     # 2-a. 선수별 순위 (평균 vs 합산 + 최소 경기 + 3단계 지역 드릴다운)
@@ -1396,51 +1401,18 @@ with tab2:
         if not ranked_players:
             st.info("선택한 조건(최소 경기 수·지역·종별)에 맞는 선수가 없습니다.")
         else:
-            medals = {1: "🥇 1위", 2: "🥈 2위", 3: "🥉 3위"}
-            p_table = []
-            for idx, r in enumerate(ranked_players[:50], start=1):
-                if rank_mode == "평균":
-                    p_table.append({
-                        "순위": medals.get(idx, f"{idx}위"),
-                        "등번호": f"#{r['jersey_no']}",
-                        "이름": r["name_display"],
-                        "팀": r["team_name"],
-                        "종별": r["category"],
-                        "지역": r["region_full"],
-                        "경기": r["games_played"],
-                        "평균득점": r["ppg"],
-                        "야투(FG%)": r["fg_str"],
-                        "3점(%)": r["fg3_str"],
-                        "FT(%)": r["ft_str"],
-                        "평균리바": r["rpg"],
-                        "평균어시": r["apg"],
-                        "평균스틸": r["spg"],
-                        "평균블록": r["bpg"],
-                        "평균턴오버": r["tpg"],
-                        "평균공헌도(EFF)": r["eff_pg"],
-                    })
-                else:
-                    p_table.append({
-                        "순위": medals.get(idx, f"{idx}위"),
-                        "등번호": f"#{r['jersey_no']}",
-                        "이름": r["name_display"],
-                        "팀": r["team_name"],
-                        "종별": r["category"],
-                        "지역": r["region_full"],
-                        "경기": r["games_played"],
-                        "누적득점": r["total_pts"],
-                        "야투(FG%)": r["fg_str"],
-                        "3점(%)": r["fg3_str"],
-                        "FT(%)": r["ft_str"],
-                        "리바(공/수)": f"{r['reb']} ({r['oreb']}/{r['dreb']})",
-                        "어시스트": r["ast"],
-                        "스틸": r["stl"],
-                        "블록": r["blk"],
-                        "턴오버": r["tov"],
-                        "누적공헌도(EFF)": r["eff"],
-                    })
-            st.dataframe(pd.DataFrame(p_table), use_container_width=True, hide_index=True)
-            st.caption(f"※ 현재 **{rank_mode} 기준** 상위 {min(50, len(ranked_players))}명 표시 (총 {len(ranked_players)}명)")
+            st.caption(
+                f"💡 **선수 이름을 클릭**하면 개인 상세 스탯·성장 이력·스탯 공유·유튜브 하이라이트가 바로 열립니다. "
+                f"(현재 **{rank_mode} 기준** 상위 {min(50, len(ranked_players))}명 / 총 {len(ranked_players)}명)"
+            )
+            render_clickable_player_table(
+                ranked_players[:50],
+                key_prefix="rank_p_tbl",
+                on_select_state_key="search_selected_player_id",
+                show_team_col=True,
+                use_avg=(rank_mode == "평균"),
+                show_rank_col=True,
+            )
 
     # 2-b. 팀별 순위 (3단계 지역 드릴다운)
     with sub_t:
@@ -1591,73 +1563,7 @@ with tab2:
 
 
 # ==============================================================================
-# 탭 3: 전국 선수 검색 (전체 대회 통산 검색 + 이름 클릭 시 통산 타임라인)
-# ==============================================================================
-with tab3:
-    all_rows = db.get_player_stats_summary(include_unknown=True)
-
-    if st.session_state.search_selected_player_id is not None:
-        target_player = next((r for r in all_rows if r["player_id"] == st.session_state.search_selected_player_id), None)
-        tc1, tc2 = st.columns([1.2, 2.5])
-        with tc1:
-            if st.button("⬅️ 전체 선수 검색 목록으로", type="primary", use_container_width=True, key="back_to_search"):
-                st.session_state.search_selected_player_id = None
-                st.rerun()
-        with tc2:
-            selectable = [r for r in all_rows if r["jersey_no"] not in ("미상", "벤치")]
-            labels = [f"{r['team_name']} #{r['jersey_no']} {r['name_display']} (평균 {r['ppg']}점)" for r in selectable]
-            cur_idx = next((i for i, r in enumerate(selectable) if r["player_id"] == st.session_state.search_selected_player_id), 0)
-            picked = st.selectbox("다른 선수 전환", labels, index=cur_idx, label_visibility="collapsed", key="search_p_switch")
-            picked_r = selectable[labels.index(picked)]
-            if picked_r["player_id"] != st.session_state.search_selected_player_id:
-                st.session_state.search_selected_player_id = picked_r["player_id"]
-                evs = db.get_player_events(picked_r["player_id"])
-                if evs:
-                    st.session_state.active_yt_id = evs[0]["youtube_id"]
-                    st.session_state.active_start_sec = evs[0]["timestamp_sec"]
-                    st.session_state.active_autoplay = False
-                st.rerun()
-        st.divider()
-        if target_player:
-            render_player_detail(target_player, key_prefix="t3_search")
-    else:
-        st.caption("💡 전국 모든 팀의 선수를 **개인 종합 기록순**으로 한눈에 비교합니다. 선수 이름 버튼을 누르면 통산 타임라인과 유튜브 장면이 열립니다.")
-        f1, f2, f3, f4 = st.columns([1.1, 1.1, 1.5, 1.0])
-        with f1:
-            s_mode = st.radio("집계 기준", ["평균", "합산"], horizontal=True, key="s_rank_mode")
-        with f2:
-            sort_by = st.selectbox(
-                "정렬 기준",
-                ["공헌도(EFF)순", "득점순", "야투율순", "3점슛순", "리바운드순", "어시스트순", "스틸순", "블록순", "파울유도순"],
-                key="s_sort",
-            )
-        with f3:
-            search_q = st.text_input("전국 선수 검색 (이름·등번호·소속팀·지역)", placeholder="예: 이한주, 10, 양주, 부산, 클로버", key="s_q")
-        with f4:
-            s_sido = st.selectbox("지역(시·도)", sido_options, key="s_sido_sel")
-
-        filtered_rows = db.get_player_stats_summary(
-            search_text=search_q,
-            sido_filter=s_sido,
-            include_unknown=False,
-            sort_by=sort_by,
-            rank_mode=s_mode,
-        )
-        if not filtered_rows:
-            st.info("조건에 맞는 선수가 없습니다.")
-        else:
-            st.caption(f"검색 결과: 총 **{len(filtered_rows)}명** ({s_mode} · {sort_by} 정렬, 상위 30명 표시)")
-            render_clickable_player_table(
-                filtered_rows[:30],
-                key_prefix="s_global",
-                on_select_state_key="search_selected_player_id",
-                show_team_col=True,
-                use_avg=(s_mode == "평균"),
-            )
-
-
-# ==============================================================================
-# 탭 4: 경기·스탯 등록
+# 탭 3: 경기·스탯 등록
 # ==============================================================================
 with tab4:
     c_left, c_right = st.columns(2)
