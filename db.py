@@ -1049,6 +1049,95 @@ def get_player_season_history(player_id: int):
     return out
 
 
+def get_player_game_log(player_id: int):
+    """특정 선수의 경기별 기록지(Game Log)를 최신순으로 반환한다."""
+    conn = get_connection()
+    p_row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+    if not p_row:
+        conn.close()
+        return []
+    p_info = dict(p_row)
+    real_name = (p_info.get("real_name") or "").strip()
+
+    if real_name and "#" not in real_name:
+        pids = [
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM players WHERE id = ? OR (real_name = ? AND team_name = ?)",
+                (player_id, real_name, p_info["team_name"]),
+            ).fetchall()
+        ]
+    else:
+        pids = [player_id]
+
+    placeholders = ",".join("?" for _ in pids)
+    rows = conn.execute(
+        f"""
+        SELECT
+            g.id AS game_id,
+            g.game_date,
+            g.tournament,
+            g.category,
+            g.round_label,
+            g.team_a,
+            g.team_b,
+            g.score_a_official,
+            g.score_b_official,
+            p.team_name AS my_team,
+            COALESCE(SUM(e.points), 0) AS total_pts,
+            SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
+            SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
+            SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
+            SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
+            SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
+            SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
+            SUM(CASE WHEN e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
+            SUM(CASE WHEN e.event_type = '리바운드' AND e.memo LIKE '%공격%' THEN 1 ELSE 0 END) AS oreb,
+            SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
+            SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
+            SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
+            SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
+            SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
+            SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
+        FROM events e
+        JOIN games g ON e.game_id = g.id
+        JOIN players p ON e.player_id = p.id
+        WHERE e.player_id IN ({placeholders})
+        GROUP BY g.id
+        ORDER BY g.game_date DESC, g.id DESC
+        """,
+        pids,
+    ).fetchall()
+
+    pts_rows = conn.execute(
+        """
+        SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts
+        FROM events e JOIN players p ON e.player_id = p.id
+        GROUP BY e.game_id, p.team_name
+        """
+    ).fetchall()
+    conn.close()
+
+    score_map = {(r["game_id"], r["team_name"]): r["pts"] for r in pts_rows}
+    out = []
+    for row in rows:
+        r = dict(row)
+        _enrich_kbl_stats(r)
+        sa = score_map.get((r["game_id"], r["team_a"]), 0)
+        sb = score_map.get((r["game_id"], r["team_b"]), 0)
+        if sa == 0 and sb == 0 and r.get("score_a_official") is not None:
+            sa, sb = int(r["score_a_official"]), int(r["score_b_official"])
+        if r["my_team"] == r["team_a"]:
+            opp, my_s, opp_s = r["team_b"], sa, sb
+        else:
+            opp, my_s, opp_s = r["team_a"], sb, sa
+        wl = "승" if my_s > opp_s else ("패" if my_s < opp_s else "무")
+        r["opponent"] = opp
+        r["result_str"] = f"{wl} ({my_s}:{opp_s})"
+        out.append(r)
+    return out
+
+
 def get_game_events(game_id: int):
     """특정 경기의 전체 타임라인 이벤트를 시간순으로 반환한다."""
     conn = get_connection()

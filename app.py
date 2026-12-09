@@ -541,21 +541,103 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                     st.success("저장 완료!")
                     st.rerun()
 
-    m1, m2, m3, m4, m5, m6 = st.columns(6)
-    m1.metric("득점 (PTS)", f"{player_row['total_pts']}점")
-    m2.metric("야투 (FG%)", player_row["fg_str"])
-    m3.metric("2점 (2P%)", player_row["fg2_str"])
-    m4.metric("3점 (3P%)", player_row["fg3_str"])
-    m5.metric("자유투 (FT%)", player_row["ft_str"])
-    m6.metric("공헌도 (EFF)", f"{player_row['eff']}")
+    # 클릭형 기록지 필터 (상단 기록 항목 클릭 -> 하단 타임라인에 해당 장면만 즉시 필터링)
+    tl_filter_key = f"tl_filter_{key_prefix}_{pid}"
+    if tl_filter_key not in st.session_state:
+        st.session_state[tl_filter_key] = "전체"
+    active_tl_filter = st.session_state[tl_filter_key]
 
-    n1, n2, n3, n4, n5, n6 = st.columns(6)
-    n1.metric("리바운드 (공/수)", f"{player_row['reb']} ({player_row['oreb']}/{player_row['dreb']})")
-    n2.metric("어시스트 (AST)", f"{player_row['ast']}개")
-    n3.metric("스틸 (STL)", f"{player_row['stl']}개")
-    n4.metric("블록 (BLK)", f"{player_row['blk']}개")
-    n5.metric("턴오버 (TO)", f"{player_row['tov']}개")
-    n6.metric("파울유도 / 파울", f"{player_row['fd']} / {player_row['pf']}")
+    STAT_FILTER_MAP = {
+        "전체": None,
+        "득점": {"2점", "3점", "자유투"},
+        "야투": {"2점", "2점실패", "3점", "3점실패"},
+        "2점": {"2점", "2점실패"},
+        "3점": {"3점", "3점실패"},
+        "자유투": {"자유투", "자유투실패"},
+        "리바운드": {"리바운드"},
+        "어시스트": {"어시스트"},
+        "스틸": {"스틸"},
+        "블록": {"블록"},
+        "턴오버": {"턴오버"},
+        "파울": {"파울유도", "파울"},
+    }
+
+    st.caption("💡 **아래 기록 항목을 클릭**하면 타임라인과 영상이 **해당 장면만** 바로 필터링됩니다. (다시 누르면 전체 보기)")
+
+    row1_btns = [
+        ("득점", f"득점 · {player_row['total_pts']}점"),
+        ("야투", f"야투 · {player_row['fg_str']}"),
+        ("2점", f"2점 · {player_row['fg2_str']}"),
+        ("3점", f"3점 · {player_row['fg3_str']}"),
+        ("자유투", f"자유투 · {player_row['ft_str']}"),
+        ("전체", f"전체 · EFF {player_row['eff']}"),
+    ]
+    row2_btns = [
+        ("리바운드", f"리바 · {player_row['reb']} ({player_row['oreb']}/{player_row['dreb']})"),
+        ("어시스트", f"어시 · {player_row['ast']}개"),
+        ("스틸", f"스틸 · {player_row['stl']}개"),
+        ("블록", f"블록 · {player_row['blk']}개"),
+        ("턴오버", f"턴오버 · {player_row['tov']}개"),
+        ("파울", f"파울유도/파울 · {player_row['fd']}/{player_row['pf']}"),
+    ]
+
+    for r_idx, btn_row in enumerate([row1_btns, row2_btns]):
+        b_cols = st.columns(6)
+        for c_idx, (f_code, f_lbl) in enumerate(btn_row):
+            is_act = (active_tl_filter == f_code)
+            btn_type = "primary" if is_act else "secondary"
+            if b_cols[c_idx].button(
+                f_lbl,
+                key=f"{key_prefix}_sf_{pid}_{r_idx}_{f_code}",
+                type=btn_type,
+                use_container_width=True,
+            ):
+                new_f = "전체" if (is_act and f_code != "전체") else f_code
+                st.session_state[tl_filter_key] = new_f
+                allowed = STAT_FILTER_MAP[new_f]
+                matched = [e for e in events if e["timestamp_sec"] > 0 and (allowed is None or e["event_type"] in allowed)]
+                if matched:
+                    st.session_state.active_yt_id = matched[0]["youtube_id"]
+                    st.session_state.active_start_sec = matched[0]["timestamp_sec"]
+                    st.session_state.active_autoplay = False
+                st.rerun()
+
+    # 📋 경기별 기록지 (Game Log) + 엑셀(CSV) 다운로드
+    game_log = db.get_player_game_log(pid)
+    if game_log:
+        with st.expander(f"📋 경기별 기록지 ({len(game_log)}경기 · 엑셀 다운로드)", expanded=True):
+            gl_df = pd.DataFrame([
+                {
+                    "날짜": g["game_date"],
+                    "대회명": g["tournament"],
+                    "종별": g["category"],
+                    "상대팀": g["opponent"],
+                    "결과": g["result_str"],
+                    "득점": g["total_pts"],
+                    "야투(FG%)": g["fg_str"],
+                    "2점(%)": g["fg2_str"],
+                    "3점(%)": g["fg3_str"],
+                    "FT(%)": g["ft_str"],
+                    "리바(공/수)": f"{g['reb']} ({g['oreb']}/{g['dreb']})",
+                    "어시": g["ast"],
+                    "스틸": g["stl"],
+                    "블록": g["blk"],
+                    "턴오버": g["tov"],
+                    "파울": g["pf"],
+                    "공헌도": g["eff"],
+                }
+                for g in game_log
+            ])
+            st.dataframe(gl_df, use_container_width=True, hide_index=True)
+            csv_bytes = gl_df.to_csv(index=False).encode("utf-8-sig")
+            safe_csv = f"HoopStat_기록지_{player_row['team_name']}_{player_row['jersey_no']}_{player_row['name_display']}.csv".replace(" ", "_")
+            st.download_button(
+                "📥 경기별 기록지 다운로드 (엑셀 CSV)",
+                data=csv_bytes,
+                file_name=safe_csv,
+                mime="text/csv",
+                key=f"{key_prefix}_dl_glog_{pid}",
+            )
 
     # 📤 내 스탯 공유하기 (PNG 카드 저장 + 카톡/문자 복사 + 링크 공유)
     with st.expander("📤 내 스탯 공유하기 (인스타·카톡 이미지 카드 · 텍스트 복사 · 링크)", expanded=False):
@@ -657,14 +739,32 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             is_analyzing_game = True
 
     with left_col:
-        st.markdown(f"#### ⏱️ 타임라인별 기록 ({len(events)}건)")
+        allowed_types = STAT_FILTER_MAP.get(active_tl_filter)
+        playable_events = [ev for ev in events if ev["timestamp_sec"] > 0]
+        shown_events = [
+            ev for ev in playable_events
+            if allowed_types is None or ev["event_type"] in allowed_types
+        ]
+        tl_h1, tl_h2 = st.columns([2.6, 1.0])
+        with tl_h1:
+            if active_tl_filter == "전체":
+                st.markdown(f"#### ⏱️ 타임라인별 기록 (전체 {len(shown_events)}건)")
+            else:
+                st.markdown(f"#### ⏱️ 타임라인별 기록 — `{active_tl_filter}` ({len(shown_events)}건 / 전체 {len(playable_events)}건)")
+        with tl_h2:
+            if active_tl_filter != "전체":
+                if st.button("🔄 전체 보기", key=f"{key_prefix}_reset_tl_{pid}", use_container_width=True):
+                    st.session_state[tl_filter_key] = "전체"
+                    st.rerun()
+
         if is_analyzing_game:
             st.warning("⏳ **AI 영상 하이라이트 분석 진행중입니다...**\n\n협회 공식 박스스코어(득점·리바운드·어시스트 등)는 상단에서 바로 확인하실 수 있으며, 영상 타임라인 매칭이 완료되면 각 기록 클릭 시 유튜브 3초 전 장면으로 자동 이동합니다.")
-        elif not events:
-            st.info("이 선수는 해당 경기에 출전했으나 등록된 타임라인 이벤트가 없습니다.")
-        for ev in events:
-            if ev["timestamp_sec"] <= 0:
-                continue
+        elif not shown_events:
+            if active_tl_filter != "전체":
+                st.info(f"선택하신 **`{active_tl_filter}`** 항목에 해당하는 영상 타임라인 기록이 없습니다.")
+            else:
+                st.info("이 선수는 해당 경기에 출전했으나 등록된 타임라인 이벤트가 없습니다.")
+        for ev in shown_events:
             c1, c2, c3 = st.columns([2.3, 0.9, 0.9])
             with c1:
                 pts_txt = f" (+{ev['points']}점)" if ev["points"] > 0 else ""
