@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.mp4
+*.jpg
+*.png
+*.log
+*_backup_*
+load_*.py
+seed_*.py
+backfill_*.py
+check_*.py
+patch_*.py
+update_*.py
