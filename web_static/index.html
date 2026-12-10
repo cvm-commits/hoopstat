@@ -63,11 +63,19 @@
                 </div>
               </div>
 
-              <!-- 종목 구분 (5대5 / 3x3 분리) -->
-              <div class="subtabs" id="format-tabs" style="margin-bottom:12px;">
-                <button class="subtab-btn active" onclick="setGameFormat('전체', this)">전체 경기</button>
-                <button class="subtab-btn" onclick="setGameFormat('5x5', this)">5대5 농구</button>
-                <button class="subtab-btn" onclick="setGameFormat('3x3', this)">3x3 농구 (1점/2점)</button>
+              <!-- 종목 구분 (5대5 / 3x3 분리) + 연도별 전환 -->
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+                <div class="subtabs" id="format-tabs" style="margin:0;">
+                  <button class="subtab-btn active" onclick="setGameFormat('전체', this)">전체 경기</button>
+                  <button class="subtab-btn" onclick="setGameFormat('5x5', this)">5대5 농구</button>
+                  <button class="subtab-btn" onclick="setGameFormat('3x3', this)">3x3 농구 (1점/2점)</button>
+                </div>
+                <div style="display:flex; gap:4px; align-items:center;" id="game-year-tabs">
+                  <button class="chip accent-active" style="padding:4px 9px; font-size:12px;" onclick="setGameYear('전체', this)">전체 연도</button>
+                  <button class="chip" style="padding:4px 9px; font-size:12px;" onclick="setGameYear('2026', this)">2026</button>
+                  <button class="chip" style="padding:4px 9px; font-size:12px;" onclick="setGameYear('2025', this)">2025</button>
+                  <button class="chip" style="padding:4px 9px; font-size:12px;" onclick="setGameYear('2024', this)">2024</button>
+                </div>
               </div>
 
               <div class="filter-bar-3">
@@ -190,9 +198,11 @@
         <!-- 2-1. 선수별 순위 -->
         <div id="rsub-players" class="rsub-pane">
           <div style="display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; align-items:center;" id="rp-period-tabs">
-            <button class="chip accent-active" onclick="setRankPeriod('2026', this)">2026 시즌 (현역)</button>
-            <button class="chip" onclick="setRankPeriod('30d', this)">최근 30일 (이달의 HOT)</button>
-            <button class="chip" onclick="setRankPeriod('all', this)">역대 전체 (PRO 선배 포함)</button>
+            <button class="chip accent-active" onclick="setRankPeriod('2026', this)">2026 시즌</button>
+            <button class="chip" onclick="setRankPeriod('2025', this)">2025 시즌</button>
+            <button class="chip" onclick="setRankPeriod('2024', this)">2024 시즌</button>
+            <button class="chip" onclick="setRankPeriod('30d', this)">최근 30일 (HOT)</button>
+            <button class="chip" onclick="setRankPeriod('all', this)">역대 전체 (PRO 포함)</button>
           </div>
           <div class="filter-bar-5">
             <div class="field">

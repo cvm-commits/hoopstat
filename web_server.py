@@ -106,9 +106,13 @@ def api_games(
     query: str = "",
     date: Optional[str] = None,
     format: str = "전체",
+    year: str = "전체",
 ):
     games = db.get_filtered_games(sido=sido, category=category, query=query, date_str=date)
     all_filtered = db.get_filtered_games(sido=sido, category=category, query=query)
+    if year and year != "전체":
+        games = [g for g in games if str(g.get("game_date", "")).startswith(year)]
+        all_filtered = [g for g in all_filtered if str(g.get("game_date", "")).startswith(year)]
     if format == "3x3":
         games = [g for g in games if g["category"] == "3x3"]
         all_filtered = [g for g in all_filtered if g["category"] == "3x3"]
@@ -122,7 +126,7 @@ def api_games(
     dates_sorted = sorted(date_counts.items(), key=lambda x: x[0], reverse=True)
     tournaments = db.get_tournaments_summary()
     matched_t = {g["tournament"] for g in all_filtered}
-    if sido != "전체" or category != "전체" or query.strip() or format != "전체":
+    if sido != "전체" or category != "전체" or query.strip() or format != "전체" or year != "전체":
         tournaments = [t for t in tournaments if t["tournament"] in matched_t]
     for t in tournaments:
         t["categories"] = db.sort_categories(t["categories"])
@@ -238,7 +242,7 @@ def api_player_rankings(
     period: str = "2026",
     query: str = "",
 ):
-    eff_season = "2026" if period == "2026" else season
+    eff_season = period if period in ("2026", "2025", "2024", "2023") else season
     rows = db.get_player_stats_summary(
         search_text=query,
         category_filter=category,

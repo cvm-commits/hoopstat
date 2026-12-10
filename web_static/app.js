@@ -4,6 +4,7 @@ const STATE = {
   prevView: 'games',
   selectedDate: null,
   gameFormat: '전체',
+  gameYear: '전체',
   rankPeriod: '2026',
   allTimePlayers: [],
   calYear: 2026,
@@ -245,11 +246,19 @@ function setGameFormat(fmt, btn) {
   loadGames();
 }
 
+function setGameYear(yr, btn) {
+  STATE.gameYear = yr;
+  STATE.selectedDate = null;
+  document.querySelectorAll('#game-year-tabs .chip').forEach(b => b.classList.remove('accent-active'));
+  if (btn) btn.classList.add('accent-active');
+  loadGames();
+}
+
 async function loadGames() {
   const sido = document.getElementById('g-sido').value;
   const cat = document.getElementById('g-cat').value;
   const q = document.getElementById('g-query').value.trim();
-  const params = new URLSearchParams({ sido, category: cat, query: q, format: STATE.gameFormat || '전체' });
+  const params = new URLSearchParams({ sido, category: cat, query: q, format: STATE.gameFormat || '전체', year: STATE.gameYear || '전체' });
   if (STATE.selectedDate) params.set('date', STATE.selectedDate);
 
   const data = await apiGet('/api/games?' + params.toString());
