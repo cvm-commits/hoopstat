@@ -282,3 +282,9 @@ if __name__ == "__main__":
             f"공식 {out['official']} / DB합계 {out['db_sum']} | {out['events']}건 | "
             f"${out['cost_usd']:.4f} ({out['cost_krw']}원) | 세션누적 ${spent:.4f}"
         )
+    # 분석 종료 후 공식 KBA/NextBounce 엘리트 로스터 자동 매칭 실행
+    try:
+        import sync_elite_rosters
+        sync_elite_rosters.main()
+    except Exception as e:
+        print(f"[WARN] 엘리트 로스터 자동 매칭 스킵: {e}")
