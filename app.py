@@ -1498,7 +1498,8 @@ with tab1:
 # ==============================================================================
 with tab2:
     all_teams_meta = db.get_all_teams()
-    cat_options = ["전체"] + db.sort_categories({t["category"] for t in all_teams_meta})
+    all_games_meta_t2 = db.get_all_games()
+    cat_options = ["전체"] + db.sort_categories({t["category"] for t in all_teams_meta} | {g["category"] for g in all_games_meta_t2})
     sido_options = ["전체"] + sorted(list({t["region_sido"] for t in all_teams_meta}))
 
     sub_p, sub_t, sub_r, sub_off = st.tabs(

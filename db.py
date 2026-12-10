@@ -356,8 +356,18 @@ def get_player_stats_summary(
 ):
     """선수별 통산·평균 스탯 요약 표를 조건·정렬(시즌 포함)에 맞춰 반환한다."""
     conn = get_connection()
+    where_clauses = []
+    params = []
     if season_filter != "전체":
-        query = """
+        where_clauses.append("substr(g.game_date, 1, 4) = ?")
+        params.append(season_filter)
+    if category_filter != "전체":
+        where_clauses.append("g.category = ?")
+        params.append(category_filter)
+
+    if where_clauses:
+        cond_sql = " AND ".join(where_clauses)
+        query = f"""
             SELECT
                 p.id AS player_id,
                 p.team_name,
@@ -387,12 +397,12 @@ def get_player_stats_summary(
             FROM players p
             LEFT JOIN teams t ON p.team_name = t.team_name
             JOIN events e ON p.id = e.player_id
-            JOIN games g ON e.game_id = g.id AND substr(g.game_date, 1, 4) = ?
+            JOIN games g ON e.game_id = g.id AND {cond_sql}
             GROUP BY p.id
         """
-        rows = [dict(r) for r in conn.execute(query, (season_filter,)).fetchall()]
+        rows = [dict(r) for r in conn.execute(query, params).fetchall()]
         team_game_cnt = {}
-        for g in conn.execute("SELECT team_a, team_b FROM games WHERE substr(game_date, 1, 4) = ?", (season_filter,)).fetchall():
+        for g in conn.execute(f"SELECT team_a, team_b FROM games g WHERE {cond_sql}", params).fetchall():
             team_game_cnt[g["team_a"]] = team_game_cnt.get(g["team_a"], 0) + 1
             team_game_cnt[g["team_b"]] = team_game_cnt.get(g["team_b"], 0) + 1
     else:
@@ -406,7 +416,7 @@ def get_player_stats_summary(
                 p.birth_year,
                 COALESCE(t.region_sido, '경기도') AS region_sido,
                 COALESCE(t.region_sigungu, '미지정') AS region_sigungu,
-                COALESCE(t.category, '유소년 U10') AS category,
+                COALESCE(MAX(g.category), t.category, '유소년 U10') AS category,
                 COUNT(DISTINCT e.game_id) AS games_played,
                 COALESCE(SUM(e.points), 0) AS total_pts,
                 SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
@@ -426,6 +436,7 @@ def get_player_stats_summary(
             FROM players p
             LEFT JOIN teams t ON p.team_name = t.team_name
             LEFT JOIN events e ON p.id = e.player_id
+            LEFT JOIN games g ON e.game_id = g.id
             GROUP BY p.id
         """
         rows = [dict(r) for r in conn.execute(query).fetchall()]
