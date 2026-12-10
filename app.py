@@ -26,7 +26,7 @@ importlib.reload(db)
 importlib.reload(pro_features)
 
 st.set_page_config(
-    page_title="HoopStat - 대한민국 농구 전적·랭킹·AI 하이라이트",
+    page_title="HoopStat | 국내 농구 경기 결과와 선수 기록",
     page_icon="🏀",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -37,529 +37,249 @@ db.init_db()
 
 
 def inject_pro_css():
-    """ESPN / KBL 프로 스포츠 분석 플랫폼 스타일의 커스텀 CSS를 적용한다."""
+    """밝은 화면에서 점수와 통계가 먼저 읽히도록 공통 스타일을 적용합니다."""
     st.markdown(
         """
         <style>
-        @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
-
-        html, body, [class*="css"] {
-            font-family: 'Pretendard', 'Malgun Gothic', -apple-system, BlinkMacSystemFont, sans-serif;
+        .stApp {
+            --hs-ink: #111827;
+            --hs-muted: #526071;
+            --hs-line: #E5E7EB;
+            --hs-paper: #FFFFFF;
+            --hs-canvas: #F5F6F8;
+            --hs-accent: #B72E19;
+            --hs-tint: #FAEFEB;
+            font-family: system-ui, "Malgun Gothic", sans-serif;
             font-variant-numeric: tabular-nums;
-            color: #F1F5F9;
         }
-        [data-testid="stAppViewContainer"] {
-            background: radial-gradient(circle at 12% 0%, #172554 0%, #0B1120 42%, #070B14 100%);
-        }
-        [data-testid="stHeader"] {
-            background: rgba(11, 17, 32, 0.65) !important;
-            backdrop-filter: blur(10px);
-        }
-        .block-container {
-            padding-top: 1.1rem !important;
-            padding-bottom: 3rem !important;
-            max-width: 1360px;
-        }
-        /* 상단 프로 스포츠 히어로 배너 (ESPN / Swish 방송국 스타일) */
-        .hs-hero {
-            background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 41, 59, 0.92) 52%, rgba(23, 37, 84, 0.95) 100%);
-            border-radius: 20px;
-            padding: 24px 28px;
-            margin-bottom: 18px;
-            color: #FFFFFF;
-            box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-            border: 1px solid rgba(148, 163, 184, 0.18);
-            border-top: 3px solid #F97316;
+        .block-container { max-width: 1180px; padding-top: 3.5rem; }
+        [data-testid="stHeader"] { background: var(--hs-canvas); }
+        #MainMenu, footer { visibility: hidden; }
+
+        /* 제호와 주요 기록은 한 줄의 요약으로 배치합니다. */
+        .hs-hero, .hs-player-hero {
             display: flex;
-            flex-wrap: wrap;
+            align-items: center;
             justify-content: space-between;
-            align-items: center;
-            gap: 18px;
+            flex-wrap: wrap;
+            gap: 16px 28px;
+            padding: 18px 0;
+            border-top: 3px solid var(--hs-ink);
+            border-bottom: 1px solid var(--hs-line);
         }
-        .hs-brand-row {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        .hs-brand-title {
-            font-size: 30px;
-            font-weight: 900;
-            letter-spacing: -0.8px;
-            background: linear-gradient(90deg, #FFFFFF 0%, #FDE68A 65%, #F97316 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
+        .stApp .hs-brand-title {
             margin: 0;
+            padding: 0;
+            font-size: clamp(30px, 4vw, 46px);
+            font-weight: 850;
+            letter-spacing: -.06em;
+            line-height: 1;
         }
-        .hs-pro-pill {
-            background: linear-gradient(90deg, #F97316, #F59E0B);
-            color: #0B1120;
-            font-size: 11px;
-            font-weight: 900;
-            padding: 4px 10px;
-            border-radius: 999px;
-            letter-spacing: 0.8px;
-            box-shadow: 0 0 14px rgba(249, 115, 22, 0.45);
+        .hs-hero-sub, .hs-player-meta, .hs-card-note, .hs-team-sub {
+            color: var(--hs-muted);
+            font-size: 13px;
         }
-        .hs-hero-sub {
-            font-size: 13.5px;
-            color: #94A3B8;
-            margin-top: 6px;
+        .hs-hero-sub { margin-top: 8px; }
+        .hs-kpi-wrap, .hs-p-stat-row {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
         }
-        .hs-kpi-wrap {
-            display: flex;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-        .hs-kpi-box {
-            background: rgba(15, 23, 42, 0.65);
-            border: 1px solid rgba(148, 163, 184, 0.2);
-            border-radius: 14px;
-            padding: 10px 16px;
-            min-width: 96px;
-            text-align: center;
-            backdrop-filter: blur(8px);
-        }
-        .hs-kpi-num {
-            font-size: 21px;
-            font-weight: 900;
-            color: #FBBF24;
-            line-height: 1.15;
-        }
-        .hs-kpi-lbl {
-            font-size: 11px;
-            color: #94A3B8;
-            margin-top: 3px;
-            font-weight: 600;
-        }
-        /* 탭 디자인 (다크 세그먼트 필 바) */
+        .hs-kpi-box, .hs-p-stat-chip { min-width: 80px; padding: 2px 12px; border-left: 1px solid var(--hs-line); }
+        .hs-kpi-num, .hs-p-stat-v { font-size: 22px; font-weight: 800; line-height: 1.15; }
+        .hs-kpi-lbl, .hs-p-stat-k { color: var(--hs-muted); font-size: 12px; margin-top: 4px; }
+
         .stTabs [data-baseweb="tab-list"] {
-            gap: 6px;
-            background: rgba(19, 28, 49, 0.9);
-            padding: 6px 8px;
-            border-radius: 14px;
-            border: 1px solid rgba(148, 163, 184, 0.16);
-            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+            gap: 4px;
+            border-bottom: 1px solid var(--hs-line);
+            overflow-x: auto;
         }
-        .stTabs [data-baseweb="tab"] {
-            height: 42px;
-            border-radius: 10px;
-            padding: 0 18px;
-            font-weight: 700;
-            font-size: 14px;
-            color: #94A3B8;
-            transition: all 0.15s ease;
-        }
-        .stTabs [data-baseweb="tab"]:hover {
-            color: #F8FAFC;
-            background: rgba(255, 255, 255, 0.05);
-        }
-        .stTabs [aria-selected="true"] {
-            background: linear-gradient(135deg, #F97316, #EA580C) !important;
-            color: #FFFFFF !important;
-            box-shadow: 0 4px 14px rgba(249, 115, 22, 0.35);
-        }
-        .stTabs [data-baseweb="tab-highlight"] {
-            display: none;
-        }
-        /* 메트릭 카드 */
-        [data-testid="stMetric"] {
-            background: #131C31;
-            border: 1px solid rgba(148, 163, 184, 0.18);
-            border-radius: 14px;
-            padding: 12px 14px;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
-        }
-        [data-testid="stMetricLabel"] {
-            font-size: 12px !important;
-            font-weight: 700 !important;
-            color: #94A3B8 !important;
-        }
-        [data-testid="stMetricValue"] {
-            font-size: 20px !important;
-            font-weight: 900 !important;
-            color: #F8FAFC !important;
-            white-space: nowrap !important;
-            overflow: visible !important;
-        }
-        /* 방송 중계 스타일 경기 카드 (다크 글래스 + 팀 엠블럼 + LED 스코어보드) */
-        .hs-score-card {
-            background: linear-gradient(145deg, rgba(22, 33, 58, 0.92), rgba(15, 23, 42, 0.96));
-            border: 1px solid rgba(148, 163, 184, 0.18);
-            border-left: 4px solid #10B981;
-            border-radius: 14px;
-            padding: 14px 18px;
-            color: #F8FAFC;
-            transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
-        }
-        .hs-score-card.is-waiting {
-            border-left-color: #F59E0B;
-        }
-        .hs-tournament-card {
-            background: linear-gradient(145deg, rgba(22, 33, 58, 0.92), rgba(15, 23, 42, 0.96));
-            border: 1px solid rgba(148, 163, 184, 0.18);
-            border-left: 4px solid #F97316;
-            border-radius: 14px;
-            padding: 14px 18px;
-            color: #F8FAFC;
-            transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
-        }
-        .hs-meta-line {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 6px;
-            font-size: 12px;
-            color: #94A3B8;
-            margin-bottom: 10px;
-        }
-        .hs-meta-line strong {
-            color: #E2E8F0;
-        }
-        .hs-pill {
-            display: inline-block;
-            padding: 2px 9px;
-            border-radius: 999px;
-            font-size: 11px;
-            font-weight: 800;
-            letter-spacing: 0.2px;
-        }
-        .hs-pill-cat { background: rgba(59, 130, 246, 0.18); color: #93C5FD; border: 1px solid rgba(59, 130, 246, 0.35); }
-        .hs-pill-cat-youth { background: rgba(6, 182, 212, 0.18); color: #67E8F9; border: 1px solid rgba(6, 182, 212, 0.35); }
-        .hs-pill-cat-elem { background: rgba(249, 115, 22, 0.18); color: #FDBA74; border: 1px solid rgba(249, 115, 22, 0.35); }
-        .hs-pill-cat-mid { background: rgba(245, 158, 11, 0.18); color: #FDE68A; border: 1px solid rgba(245, 158, 11, 0.35); }
-        .hs-pill-cat-high { background: rgba(168, 85, 247, 0.2); color: #D8B4FE; border: 1px solid rgba(168, 85, 247, 0.38); }
-        .hs-pill-cat-univ { background: rgba(236, 72, 153, 0.2); color: #F9A8D4; border: 1px solid rgba(236, 72, 153, 0.38); }
-        .hs-pill-cat-club { background: rgba(16, 185, 129, 0.18); color: #6EE7B7; border: 1px solid rgba(16, 185, 129, 0.35); }
-        .hs-pill-done { background: rgba(16, 185, 129, 0.16); color: #34D399; border: 1px solid rgba(16, 185, 129, 0.32); }
-        .hs-pill-wait { background: rgba(245, 158, 11, 0.16); color: #FBBF24; border: 1px solid rgba(245, 158, 11, 0.32); }
-        .hs-pill-reg { background: rgba(148, 163, 184, 0.14); color: #CBD5E1; border: 1px solid rgba(148, 163, 184, 0.2); }
-        /* 팀 엠블럼 + 스코어보드 매치업 행 */
-        .hs-matchup {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 12px;
-            font-size: clamp(16px, 2.4vw, 20px);
-            font-weight: 800;
-            color: #F8FAFC;
-            margin: 6px 0 8px 0;
-        }
-        .hs-team-side {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .hs-team-side.is-winner {
-            color: #FFFFFF;
-        }
-        .hs-team-side.is-loser {
-            color: #94A3B8;
-            font-weight: 700;
-        }
-        .hs-emblem {
-            width: 32px;
-            height: 32px;
-            border-radius: 10px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 12px;
-            font-weight: 900;
-            color: #FFFFFF;
-            letter-spacing: -0.5px;
-            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
-            flex: 0 0 auto;
-        }
-        .hs-score-box {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            background: #070B14;
-            border: 1px solid rgba(249, 115, 22, 0.35);
-            padding: 4px 14px;
-            border-radius: 10px;
-            font-size: 21px;
-            font-weight: 900;
-            letter-spacing: 0.6px;
-            white-space: nowrap;
-            box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.55);
-        }
-        .hs-sc-win { color: #FBBF24; }
-        .hs-sc-lose { color: #64748B; }
-        .hs-sc-sep { color: #475569; font-size: 16px; }
-        .hs-win-tag {
-            background: rgba(251, 191, 36, 0.16);
-            color: #FBBF24;
-            border: 1px solid rgba(251, 191, 36, 0.35);
-            font-size: 10px;
-            font-weight: 900;
-            padding: 1px 6px;
-            border-radius: 6px;
-            letter-spacing: 0.5px;
-        }
-        .hs-card-note { color: #94A3B8; font-size: 12px; }
-        .hs-tournament-title { font-size: clamp(17px, 2.5vw, 21px); font-weight: 900; color: #FFFFFF; margin-bottom: 8px; letter-spacing: -0.3px; }
-        /* 선수 프로필 히어로 배너 */
-        .hs-player-hero {
-            background: linear-gradient(135deg, #0F172A 0%, #1E293B 55%, #172554 100%);
-            border-radius: 18px;
-            padding: 22px 26px;
-            margin-bottom: 14px;
-            color: #FFFFFF;
-            border: 1px solid rgba(148, 163, 184, 0.2);
-            border-left: 5px solid #F97316;
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: space-between;
-            align-items: center;
-            gap: 16px;
-            box-shadow: 0 14px 32px rgba(0, 0, 0, 0.4);
-        }
-        .hs-player-identity { display: flex; align-items: center; gap: 14px; min-width: 0; }
-        .hs-jersey-circle {
-            width: 64px;
-            height: 64px;
-            border-radius: 16px;
-            background: linear-gradient(135deg, #F97316, #F59E0B);
-            color: #0B1120;
-            font-size: 26px;
-            font-weight: 900;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex: 0 0 auto;
-            box-shadow: 0 6px 18px rgba(249, 115, 22, 0.4);
-        }
-        .hs-player-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: #CBD5E1; font-size: 13px; }
-        .hs-player-name { color: #FFF; font-size: clamp(22px, 4vw, 32px); line-height: 1.2; font-weight: 900; overflow-wrap: anywhere; margin-top: 5px; }
-        .hs-p-stat-row {
-            display: flex;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-        .hs-p-stat-chip {
-            background: rgba(11, 17, 32, 0.65);
-            border: 1px solid rgba(148, 163, 184, 0.22);
-            border-radius: 12px;
-            padding: 8px 14px;
-            min-width: 84px;
-            text-align: center;
-        }
-        .hs-p-stat-v { font-size: 20px; font-weight: 900; color: #FBBF24; }
-        .hs-p-stat-k { font-size: 11px; color: #94A3B8; margin-top: 2px; }
-        @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-            .hs-score-card:hover, .hs-tournament-card:hover {
-                border-color: rgba(249, 115, 22, 0.55);
-                box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
-                transform: translateY(-1px);
-            }
-        }
-        @media (max-width: 640px) {
-            .hs-hero, .hs-player-hero { padding: 16px; margin-bottom: 10px; }
-            .hs-brand-row { flex-wrap: wrap; }
-            .hs-kpi-wrap, .hs-p-stat-row {
-                display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; gap: 6px;
-            }
-            .hs-kpi-box, .hs-p-stat-chip { min-width: 0; padding: 8px 6px; }
-            .hs-jersey-circle { width: 50px; height: 50px; font-size: 20px; }
-            .hs-score-card, .hs-tournament-card { padding: 12px; }
-            .hs-matchup { gap: 8px; }
-            .stTabs [data-baseweb="tab-list"] { overflow-x: auto; }
-            .stTabs [data-baseweb="tab"] { flex-shrink: 0; padding: 0 12px; }
-        }
-        /* Streamlit 컨테이너 카드 (투박한 흰 테두리 제거 -> 다크 글래스) */
-        [data-testid="stVerticalBlockBorderWrapper"] {
-            border-radius: 16px !important;
-            background: rgba(19, 28, 49, 0.65) !important;
-            border: 1px solid rgba(148, 163, 184, 0.16) !important;
-            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
-        }
-        /* 버튼 디자인 (다크 엣지) */
+        .stTabs [data-baseweb="tab"] { flex: 0 0 auto; padding: 0 12px; font-weight: 700; }
+        .stTabs [aria-selected="true"] { color: var(--hs-ink); }
         .stButton > button, .stLinkButton > a {
-            border-radius: 10px !important;
-            font-weight: 800 !important;
-            white-space: nowrap !important;
-            padding: 0.42rem 0.8rem !important;
-            transition: all 0.15s ease !important;
+            border-radius: 4px;
+            font-weight: 650;
+            min-height: 36px;
         }
         .stButton > button[kind="secondary"], .stLinkButton > a {
-            background: rgba(30, 41, 59, 0.85) !important;
-            border: 1px solid rgba(148, 163, 184, 0.24) !important;
-            color: #E2E8F0 !important;
+            background: var(--hs-paper);
+            border-color: var(--hs-line);
+            color: var(--hs-ink);
         }
         .stButton > button[kind="secondary"]:hover, .stLinkButton > a:hover {
-            border-color: #F97316 !important;
-            color: #FFFFFF !important;
+            border-color: var(--hs-muted);
+            color: var(--hs-ink);
         }
-        /* 프로 KBL 박스스코어 다크 테이블 */
+        .stButton > button:focus-visible, .stLinkButton > a:focus-visible,
+        .hs-p-link:focus-visible { outline: 2px solid var(--hs-accent); outline-offset: 2px; }
+        [data-testid="stVerticalBlockBorderWrapper"],
+        [data-testid="stVerticalBlock"][style*="border"] {
+            background: var(--hs-paper);
+            border-color: var(--hs-line);
+            border-radius: 4px;
+        }
+
+        .hs-score-card, .hs-tournament-card, .hs-player-hero {
+            background: var(--hs-paper);
+            border: 1px solid var(--hs-line);
+            border-radius: 4px;
+            padding: 14px 16px;
+        }
+        .hs-tournament-title { font-size: 18px; font-weight: 800; margin-bottom: 6px; overflow-wrap: anywhere; }
+        .hs-meta-line, .hs-player-meta { display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: center; }
+        .hs-meta-line { color: var(--hs-muted); font-size: 12px; }
+        .hs-meta-line strong { color: var(--hs-ink); font-weight: 700; overflow-wrap: anywhere; }
+        .hs-pill {
+            display: inline-block;
+            background: #EEF0F3;
+            color: #414C5B;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 11px;
+            font-weight: 650;
+        }
+        .hs-pill-wait { background: var(--hs-tint); color: #8D2D20; }
+        .hs-matchup { margin: 8px 0; }
+        .hs-team-side {
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr) max-content;
+            align-items: center;
+            gap: 10px;
+            min-height: 43px;
+            font-size: 16px;
+            overflow-wrap: anywhere;
+        }
+        .hs-team-side + .hs-team-side { border-top: 1px solid var(--hs-line); }
+        .hs-team-side.is-winner { font-weight: 800; }
+        .hs-team-name { min-width: 0; }
+        .hs-emblem, .hs-jersey-circle {
+            display: grid;
+            place-items: center;
+            background: #EEF0F3;
+            color: var(--hs-ink);
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            font-size: 11px;
+            font-weight: 750;
+        }
+        .hs-score { min-width: 3ch; text-align: right; font-size: 24px; line-height: 1.2; font-weight: 750; }
+        .is-loser .hs-score { color: var(--hs-muted); font-weight: 600; }
+        .hs-box-score .hs-score { font-size: 30px; }
+        .hs-card-note { border-top: 1px solid var(--hs-line); padding-top: 8px; }
+
+        .hs-player-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .hs-jersey-circle { flex: none; width: 54px; height: 54px; font-size: 17px; }
+        .hs-player-name { font-size: clamp(20px, 3vw, 28px); font-weight: 800; overflow-wrap: anywhere; }
+
+        /* 이름은 왼쪽, 비교하는 기록은 오른쪽에 맞춥니다. */
         .hs-box-wrap {
             width: 100%;
             overflow-x: auto;
-            border-radius: 14px;
-            border: 1px solid rgba(148, 163, 184, 0.2);
-            background: #0F172A;
-            box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
-            margin-bottom: 14px;
+            border: 1px solid var(--hs-line);
+            border-radius: 4px;
+            background: var(--hs-paper);
+            margin-bottom: 12px;
         }
-        .hs-box-tbl {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 13.5px;
-            font-variant-numeric: tabular-nums;
-        }
-        .hs-box-tbl thead tr {
-            background: #172036;
-            color: #E2E8F0;
-        }
-        .hs-box-tbl th {
-            padding: 12px 12px;
-            font-weight: 800;
-            text-align: center;
+        .hs-box-wrap .hs-box-tbl { width: 100%; margin: 0; border-collapse: collapse; font-size: 13px; }
+        .hs-box-tbl thead { background: #EEF0F3; color: var(--hs-ink); }
+        .hs-box-wrap .hs-box-tbl :is(th, td) {
+            padding: 8px 10px;
+            text-align: right;
             white-space: nowrap;
-            border-bottom: 2px solid #F97316;
-            font-size: 12px;
-            letter-spacing: 0.2px;
-            color: #CBD5E1;
+            border: 0;
+            border-bottom: 1px solid var(--hs-line);
         }
-        .hs-box-tbl th.col-left, .hs-box-tbl td.col-left {
-            text-align: left;
-        }
-        .hs-box-tbl td {
-            padding: 10px 12px;
-            text-align: center;
-            white-space: nowrap;
-            border-bottom: 1px solid rgba(148, 163, 184, 0.1);
-            color: #E2E8F0;
-        }
-        .hs-box-tbl tbody tr:nth-child(even) {
-            background: rgba(30, 41, 59, 0.38);
-        }
-        .hs-box-tbl tbody tr:hover {
-            background: rgba(249, 115, 22, 0.12);
-        }
-        .hs-p-link {
-            display: inline-flex;
-            align-items: center;
+        .hs-box-wrap .hs-box-tbl .col-left { text-align: left; }
+        .hs-box-tbl th { font-weight: 750; font-size: 12px; }
+        .hs-box-tbl tbody tr:hover { background: var(--hs-canvas); }
+        .hs-box-tbl tbody tr:last-child td { border-bottom: 0; }
+        .hs-p-link { display: inline-flex; gap: 7px; color: var(--hs-ink) !important; font-weight: 700; text-underline-offset: 3px; }
+        .hs-p-no { color: var(--hs-muted); min-width: 3ch; }
+        .hs-pts-cell { font-weight: 800; background: #F5F6F8; }
+        .hs-eff-cell { font-weight: 700; }
+
+        [data-testid="stHorizontalBlock"]:has(.hs-date-strip-marker) {
+            display: flex;
             gap: 6px;
-            color: #F8FAFC !important;
-            text-decoration: none !important;
-            font-weight: 800;
-            padding: 4px 10px;
-            border-radius: 8px;
-            background: rgba(30, 41, 59, 0.9);
-            border: 1px solid rgba(148, 163, 184, 0.25);
-            transition: all 0.15s ease;
-            white-space: nowrap;
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            padding: 3px 3px 8px;
         }
-        .hs-p-link:hover {
-            background: #F97316;
-            color: #0B1120 !important;
-            border-color: #F97316;
+        [data-testid="stHorizontalBlock"]:has(.hs-date-strip-marker) :is([data-testid="stColumn"], [data-testid="column"]) { flex: 1 0 96px; min-width: 96px; }
+        [data-testid="stHorizontalBlock"]:has(.hs-date-strip-marker) button { white-space: nowrap; }
+        [data-testid="stHorizontalBlock"]:has(.hs-date-strip-marker) button p { white-space: nowrap; }
+        :is([data-testid="stElementContainer"], [data-testid="element-container"]):has(.hs-date-strip-marker) { display: none; }
+        [data-testid="stExpander"] [data-testid="stHorizontalBlock"]:has(.hs-calendar-marker) {
+            display: grid;
+            grid-template-columns: repeat(7, minmax(0, 1fr));
+            gap: 4px;
         }
-        .hs-p-no {
-            color: #FB923C;
-            font-weight: 900;
+        :is([data-testid="stElementContainer"], [data-testid="element-container"]):has(.hs-calendar-marker) { display: none; }
+        [data-testid="stHorizontalBlock"]:has(.hs-calendar-marker) [data-testid="stButton"] button {
+            padding-inline: 2px;
         }
-        .hs-p-link:hover .hs-p-no {
-            color: #0B1120;
+        [data-testid="stHorizontalBlock"]:has(.hs-calendar-marker) [data-testid="stButton"] button p {
+            font-size: 12px;
         }
-        .hs-pts-cell {
-            font-weight: 900;
-            color: #FBBF24 !important;
-            font-size: 14.5px;
+        .hs-feedback { background: var(--hs-tint); border-left: 2px solid var(--hs-accent); padding: 6px 9px; font-size: 12px; margin-top: 4px; }
+
+        @media (max-width: 640px) {
+            .block-container { padding-inline: 1rem; }
+            .hs-hero, .hs-player-hero { gap: 12px; }
+            .hs-kpi-wrap, .hs-p-stat-row { width: 100%; }
+            .hs-kpi-box, .hs-p-stat-chip { min-width: 0; padding-inline: 6px; }
+            .hs-kpi-num, .hs-p-stat-v { font-size: 18px; }
+            .hs-kpi-lbl, .hs-p-stat-k { font-size: 11px; }
+            .hs-score-card, .hs-tournament-card, .hs-player-hero { padding: 10px 12px; }
+            .hs-team-side { font-size: 14px; }
         }
-        .hs-eff-cell {
-            font-weight: 800;
-            color: #34D399 !important;
-        }
-        .hs-team-sub {
-            font-size: 11px;
-            color: #94A3B8;
-            font-weight: 500;
-        }
-        /* Streamlit 기본 헤더/푸터 정리 */
-        #MainMenu {visibility: hidden;}
-        footer {visibility: hidden;}
         </style>
         """,
         unsafe_allow_html=True,
     )
 
 
-def _cat_pill_class(cat: str) -> str:
-    if "고등" in cat:
-        return "hs-pill hs-pill-cat-high"
-    if "대학" in cat:
-        return "hs-pill hs-pill-cat-univ"
-    if any(label in cat for label in ("동호회", "사회인", "일반부", "D3", "D4", "D5", "D6")):
-        return "hs-pill hs-pill-cat-club"
-    if "초등" in cat:
-        return "hs-pill hs-pill-cat-elem"
-    if "중등" in cat or "중학" in cat:
-        return "hs-pill hs-pill-cat-mid"
-    if "유소년" in cat or cat.upper().startswith("U"):
-        return "hs-pill hs-pill-cat-youth"
-    return "hs-pill hs-pill-cat"
-
-
 def category_badge(category: str) -> str:
-    return f'<span class="{_cat_pill_class(category)}">{html_lib.escape(category)}</span>'
+    return f'<span class="hs-pill">{html_lib.escape(category)}</span>'
 
 
-_EMBLEM_PALETTES = [
-    ("linear-gradient(135deg, #2563EB, #1D4ED8)", "#FFFFFF"),
-    ("linear-gradient(135deg, #EA580C, #C2410C)", "#FFFFFF"),
-    ("linear-gradient(135deg, #059669, #047857)", "#FFFFFF"),
-    ("linear-gradient(135deg, #7C3AED, #6D28D9)", "#FFFFFF"),
-    ("linear-gradient(135deg, #0891B2, #0E7490)", "#FFFFFF"),
-    ("linear-gradient(135deg, #DC2626, #991B1B)", "#FFFFFF"),
-    ("linear-gradient(135deg, #D97706, #B45309)", "#FFFFFF"),
-    ("linear-gradient(135deg, #4F46E5, #3730A3)", "#FFFFFF"),
-]
-
-
-def _team_emblem_html(team_name: str) -> str:
-    """팀명별 고유 그라데이션 컬러 원형 엠블럼 배지를 생성한다."""
-    clean = "".join(str(team_name).split())
-    initials = clean[:2] if len(clean) >= 2 else (clean or "🏀")
-    idx = sum(ord(ch) for ch in clean) % len(_EMBLEM_PALETTES)
-    bg, fg = _EMBLEM_PALETTES[idx]
-    return f'<span class="hs-emblem" style="background:{bg}; color:{fg};">{html_lib.escape(initials)}</span>'
+def _scoreboard_rows(team_a, score_a, team_b, score_b, winner):
+    """팀 이름과 점수를 같은 열에 맞춰 두 줄로 표시합니다."""
+    rows = []
+    for team, score in ((team_a, score_a), (team_b, score_b)):
+        clean = "".join(str(team).split())
+        result = ""
+        if winner in (team_a, team_b):
+            result = " is-winner" if team == winner else " is-loser"
+        rows.append(
+            f'<div class="hs-team-side{result}">'
+            f'<span class="hs-emblem" aria-hidden="true">{html_lib.escape(clean[:2] or "·")}</span>'
+            f'<span class="hs-team-name">{html_lib.escape(str(team))}</span>'
+            f'<span class="hs-score">{html_lib.escape(str(score))}</span></div>'
+        )
+    return "".join(rows)
 
 
 def render_game_card(game: dict):
     """대회 일정과 날짜별 목록에서 방송국 스코어보드 스타일 경기 카드를 표시한다."""
     esc = html_lib.escape
     waiting = game.get("analysis_status") == "분석중"
-    status = "⏳ 분석 진행중" if waiting else "● AI 하이라이트"
-    status_class = "hs-pill-wait" if waiting else "hs-pill-done"
-    card_cls = "hs-score-card is-waiting" if waiting else "hs-score-card"
+    status = "분석 중" if waiting else "하이라이트"
+    status_class = "hs-pill-wait" if waiting else ""
     note = "협회 공식 기록 선반영" if waiting else f"AI 분석 장면 {game['event_count']}건 · 3초 전 바로보기"
     round_label = esc(game.get("round_label") or "")
-    winner = game["winner"]
-    a_win = winner == game["team_a"]
-    b_win = winner == game["team_b"]
-    a_cls = "hs-team-side is-winner" if a_win else ("hs-team-side is-loser" if b_win else "hs-team-side")
-    b_cls = "hs-team-side is-winner" if b_win else ("hs-team-side is-loser" if a_win else "hs-team-side")
-    sa_cls = "hs-sc-win" if a_win else ("hs-sc-lose" if b_win else "hs-sc-win")
-    sb_cls = "hs-sc-win" if b_win else ("hs-sc-lose" if a_win else "hs-sc-win")
-    win_tag_a = '<span class="hs-win-tag">WIN</span>' if a_win else ""
-    win_tag_b = '<span class="hs-win-tag">WIN</span>' if b_win else ""
+    rows = _scoreboard_rows(game["team_a"], game["score_a"], game["team_b"], game["score_b"], game["winner"])
     st.markdown(
         f"""
-        <div class="{card_cls}">
+        <div class="hs-score-card">
             <div class="hs-meta-line">
                 <strong>{esc(game['game_date'])} · {esc(game['tournament'])}</strong>
                 {category_badge(game['category'])}
-                {f'<span class="hs-pill hs-pill-reg">{round_label}</span>' if round_label else ''}
-                <span class="hs-pill hs-pill-reg">{esc(game.get('host_region') or '개최 지역 미지정')}</span>
+                {f'<span class="hs-pill">{round_label}</span>' if round_label else ''}
+                <span class="hs-pill">{esc(game.get('host_region') or '개최 지역 미지정')}</span>
                 <span class="hs-pill {status_class}">{status}</span>
             </div>
-            <div class="hs-matchup">
-                <span class="{a_cls}">{_team_emblem_html(game['team_a'])}{esc(game['team_a'])}{win_tag_a}</span>
-                <span class="hs-score-box"><span class="{sa_cls}">{esc(str(game['score_a']))}</span><span class="hs-sc-sep">:</span><span class="{sb_cls}">{esc(str(game['score_b']))}</span></span>
-                <span class="{b_cls}">{_team_emblem_html(game['team_b'])}{esc(game['team_b'])}{win_tag_b}</span>
-            </div>
+            <div class="hs-matchup">{rows}</div>
             <div class="hs-card-note">{note}</div>
         </div>
         """,
@@ -696,9 +416,9 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             </div>
             <div class="hs-p-stat-row">
                 <div class="hs-p-stat-chip"><div class="hs-p-stat-v">{esc(str(player_row['total_pts']))}점</div><div class="hs-p-stat-k">득점 (PTS)</div></div>
-                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#FFFFFF;">{esc(str(player_row['fg_str']))}</div><div class="hs-p-stat-k">야투 (FG%)</div></div>
-                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#93C5FD;">{esc(str(player_row['reb']))}</div><div class="hs-p-stat-k">리바운드</div></div>
-                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#4ADE80;">{esc(str(player_row['eff']))}</div><div class="hs-p-stat-k">공헌도 (EFF)</div></div>
+                <div class="hs-p-stat-chip"><div class="hs-p-stat-v">{esc(str(player_row['fg_str']))}</div><div class="hs-p-stat-k">야투 (FG%)</div></div>
+                <div class="hs-p-stat-chip"><div class="hs-p-stat-v">{esc(str(player_row['reb']))}</div><div class="hs-p-stat-k">리바운드</div></div>
+                <div class="hs-p-stat-chip"><div class="hs-p-stat-v">{esc(str(player_row['eff']))}</div><div class="hs-p-stat-k">공헌도 (EFF)</div></div>
             </div>
         </div>
         """,
@@ -733,7 +453,7 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                     value=bool(player_row.get("is_name_public", 1)),
                     key=f"{key_prefix}_edit_pub_{pid}",
                 )
-                if st.button("💾 바로 저장", type="primary", use_container_width=True, key=f"{key_prefix}_save_name_{pid}"):
+                if st.button("바로 저장", type="primary", use_container_width=True, key=f"{key_prefix}_save_name_{pid}"):
                     by_val = int(new_by_str.strip()) if new_by_str.strip().isdigit() else None
                     name_value = new_real_name if cur_pub or new_real_name.strip() else None
                     db.update_player_consent(pid, name_value, new_pub, birth_year=by_val)
@@ -831,7 +551,7 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             csv_bytes = gl_df.to_csv(index=False).encode("utf-8-sig")
             safe_csv = f"HoopStat_기록지_{player_row['team_name']}_{player_row['jersey_no']}_{player_row['name_display']}.csv".replace(" ", "_")
             st.download_button(
-                "📥 경기별 기록지 다운로드 (엑셀 CSV)",
+                "경기별 기록지 다운로드 (엑셀 CSV)",
                 data=csv_bytes,
                 file_name=safe_csv,
                 mime="text/csv",
@@ -847,7 +567,7 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             st.image(png_bytes, use_container_width=True)
             safe_fname = f"HoopStat_{player_row['team_name']}_{player_row['jersey_no']}_{player_row['name_display']}.png".replace(" ", "_")
             st.download_button(
-                "📥 스탯 카드 이미지 저장 (PNG)",
+                "스탯 카드 이미지 저장 (PNG)",
                 data=png_bytes,
                 file_name=safe_fname,
                 mime="image/png",
@@ -939,10 +659,10 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
     # 프로 분석 스튜디오 4탭 (타임라인+코치 피드백 / 반코트 샷 차트 / 자동 하이라이트 릴 / 전술 드로잉 보드)
     pt_tl, pt_shot, pt_reel, pt_draw = st.tabs(
         [
-            "⏱️ 타임라인 & 코치 피드백",
-            "🎯 반코트 샷 차트",
-            "🎬 자동 하이라이트 릴",
-            "🖍️ 코치 전술 드로잉 보드",
+            "타임라인 & 코치 피드백",
+            "반코트 샷 차트",
+            "자동 하이라이트 릴",
+            "코치 전술 드로잉 보드",
         ]
     )
 
@@ -957,7 +677,7 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
         # 모바일에서 영상이 타임라인 아래로 밀리지 않도록 영상 플레이어를 좌측(모바일 최상단)에 배치
         vid_col, tl_col = st.columns([1.15, 1.25])
         with vid_col:
-            st.markdown("#### 📺 유튜브 해당 장면 플레이어")
+            st.markdown("#### 유튜브 해당 장면 플레이어")
             render_youtube_player(
                 st.session_state.active_yt_id,
                 st.session_state.active_start_sec,
@@ -977,12 +697,12 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             tl_h1, tl_h2 = st.columns([2.6, 1.0])
             with tl_h1:
                 if active_tl_filter == "전체":
-                    st.markdown(f"#### ⏱️ 타임라인별 기록 (전체 {len(shown_events)}건)")
+                    st.markdown(f"#### 타임라인별 기록 (전체 {len(shown_events)}건)")
                 else:
-                    st.markdown(f"#### ⏱️ 타임라인별 기록 — `{active_tl_filter}` ({len(shown_events)}건 / 전체 {len(playable_events)}건)")
+                    st.markdown(f"#### 타임라인별 기록 — `{active_tl_filter}` ({len(shown_events)}건 / 전체 {len(playable_events)}건)")
             with tl_h2:
                 if active_tl_filter != "전체":
-                    if st.button("🔄 전체 보기", key=f"{key_prefix}_reset_tl_{pid}", use_container_width=True):
+                    if st.button("전체 보기", key=f"{key_prefix}_reset_tl_{pid}", use_container_width=True):
                         st.session_state[tl_filter_key] = "전체"
                         st.rerun()
 
@@ -994,7 +714,7 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                 else:
                     st.info("이 선수는 해당 경기에 출전했으나 등록된 타임라인 이벤트가 없습니다.")
             for ev in shown_events:
-                c1, c2, c3, c4 = st.columns([2.2, 0.8, 0.85, 0.7])
+                c1, c2, c3, c4 = st.columns([1.8, 0.9, 1.0, 0.95])
                 with c1:
                     pts_txt = f" (+{ev['points']}점)" if ev["points"] > 0 else ""
                     st.markdown(
@@ -1004,18 +724,18 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                     )
                     for fb in fb_map.get(ev["id"], []):
                         st.markdown(
-                            f"<div style='background:rgba(249,115,22,0.14); border-left:3px solid #F97316; padding:5px 9px; border-radius:6px; font-size:12px; margin-top:4px; color:#FDE68A;'>"
+                            f"<div class='hs-feedback'>"
                             f"<b>{html_lib.escape(fb['tag'])} · {html_lib.escape(fb['coach_name'])}</b>: {html_lib.escape(fb['comment'])}"
                             f"</div>",
                             unsafe_allow_html=True,
                         )
                 with c2:
-                    if st.button("▶ 보기", key=f"{key_prefix}_play_{ev['id']}", use_container_width=True):
+                    if st.button("보기", key=f"{key_prefix}_play_{ev['id']}", use_container_width=True):
                         st.session_state.active_yt_id = ev["youtube_id"]
                         st.session_state.active_start_sec = ev["timestamp_sec"]
                         st.session_state.active_autoplay = True
                 with c3:
-                    with st.popover("💬 코치", use_container_width=True):
+                    with st.popover("코치", use_container_width=True):
                         st.markdown(f"**[{db.format_mmss(ev['timestamp_sec'])}] 감독·코치 피드백**")
                         fb_tag = st.selectbox(
                             "태그",
@@ -1024,7 +744,7 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                         )
                         fb_coach = st.text_input("작성자", value="감독", key=f"{key_prefix}_fbcoach_{ev['id']}")
                         fb_txt = st.text_input("피드백 메모", placeholder="예: 왼손 더 올리고 리바운드!", key=f"{key_prefix}_fbtxt_{ev['id']}")
-                        if st.button("💾 피드백 저장", type="primary", use_container_width=True, key=f"{key_prefix}_fbsave_{ev['id']}"):
+                        if st.button("피드백 저장", type="primary", use_container_width=True, key=f"{key_prefix}_fbsave_{ev['id']}"):
                             if fb_txt.strip():
                                 db.add_coach_feedback(ev["id"], fb_txt, fb_tag, fb_coach)
                                 st.success("피드백 저장됨!")
@@ -1103,7 +823,6 @@ def render_clickable_player_table(
         f"<th class='{'col-left' if is_left else ''}'>{h}</th>" for h, is_left in headers
     )
 
-    medals = {1: "🥇 1위", 2: "🥈 2위", 3: "🥉 3위"}
     tr_list = []
     for idx, r in enumerate(rows, start=1):
         pid = r["player_id"]
@@ -1113,8 +832,7 @@ def render_clickable_player_table(
             href = f"?open_pid={pid}&open_gid={game_id_filter}"
         else:
             href = f"?player_id={pid}"
-        rank_color = "#FBBF24" if idx <= 3 else "#E2E8F0"
-        rank_td = f"<td style='font-weight:800; color:{rank_color};'>{medals.get(idx, f'{idx}위')}</td>" if show_rank_col else ""
+        rank_td = f"<td>{idx}위</td>" if show_rank_col else ""
         name_cell = (
             f"{rank_td}"
             f"<td class='col-left'>"
@@ -1230,14 +948,8 @@ st.markdown(
     f"""
     <div class="hs-hero">
         <div>
-            <div class="hs-brand-row">
-                <span style="font-size:30px;">🏀</span>
-                <span class="hs-brand-title">HOOPSTAT</span>
-                <span class="hs-pro-pill">AI SCOUTING · PRO</span>
-            </div>
-            <div class="hs-hero-sub">
-                대한민국 유소년 · 엘리트 · 동호회 농구 공식 기록 &nbsp;·&nbsp; KBL급 박스스코어 &nbsp;·&nbsp; 유튜브 3초 전 하이라이트 즉시 재생
-            </div>
+            <h1 class="hs-brand-title">HoopStat</h1>
+            <div class="hs-hero-sub">국내 농구 경기 결과 · 선수 기록 · 영상 하이라이트</div>
         </div>
         <div class="hs-kpi-wrap">
             <div class="hs-kpi-box"><div class="hs-kpi-num">{len(_hero_tours)}</div><div class="hs-kpi-lbl">등록 대회</div></div>
@@ -1267,7 +979,7 @@ if qp_pid and str(qp_pid).isdigit():
         with st.container(border=True):
             qc1, qc2 = st.columns([3.6, 1.0])
             qc1.success(f"🔗 공유된 선수 프로필을 보고 있습니다 — **{shared_p['team_name']} #{shared_p['jersey_no']} {shared_p['name_display']}**")
-            if qc2.button("✖ 공유 화면 닫기", key="close_shared_qp", use_container_width=True):
+            if qc2.button("공유 화면 닫기", key="close_shared_qp", use_container_width=True):
                 st.session_state.last_shared_pid = None
                 st.query_params.clear()
                 st.rerun()
@@ -1276,17 +988,17 @@ if qp_pid and str(qp_pid).isdigit():
 if st.session_state.is_admin:
     tab1, tab2, tab4, tab5 = st.tabs(
         [
-            "🏆 대회 · 경기 일정",
-            "🥇 순위 · 선수 검색",
-            "➕ 경기·스탯 등록 (관리자)",
-            "✅ 수정 제안 & 이름 관리 (관리자)",
+            "대회 · 경기 일정",
+            "순위 · 선수 검색",
+            "경기·스탯 등록 (관리자)",
+            "수정 제안 & 이름 관리 (관리자)",
         ]
     )
 else:
     tab1, tab2 = st.tabs(
         [
-            "🏆 대회 · 경기 일정",
-            "🥇 순위 · 선수 검색",
+            "대회 · 경기 일정",
+            "순위 · 선수 검색",
         ]
     )
     tab4 = None
@@ -1307,11 +1019,11 @@ with tab1:
         )
         bc1, bc2, bc3 = st.columns([1.2, 1.2, 2.2])
         with bc1:
-            if st.button("⬅️ 경기 박스스코어로", type="primary", use_container_width=True, key="back_to_box"):
+            if st.button("경기 박스스코어로", type="primary", use_container_width=True, key="back_to_box"):
                 st.session_state.nav_player_id = None
                 st.rerun()
         with bc2:
-            if st.button("📅 경기 일정으로", use_container_width=True, key="back_to_sched_from_p"):
+            if st.button("경기 일정으로", use_container_width=True, key="back_to_sched_from_p"):
                 st.session_state.nav_player_id = None
                 st.session_state.nav_game_id = None
                 st.rerun()
@@ -1351,37 +1063,33 @@ with tab1:
         )
         n1, n2, n3 = st.columns([1.2, 1.2, 2.6])
         with n1:
-            if st.button("⬅️ 경기 일정으로", type="primary", use_container_width=True, key="back_to_sched"):
+            if st.button("경기 일정으로", type="primary", use_container_width=True, key="back_to_sched"):
                 st.session_state.nav_game_id = None
                 st.rerun()
         with n2:
-            if st.button("🏆 대회 목록으로", use_container_width=True, key="back_to_tour_from_box"):
+            if st.button("대회 목록으로", use_container_width=True, key="back_to_tour_from_box"):
                 st.session_state.nav_game_id = None
                 st.session_state.nav_tournament = None
                 st.rerun()
 
-        # 스코어보드 헤더 배너 (프로 중계 다크 네이비 스타일)
-        win_txt = f"🏆 {game_info['team_a']} 승" if score_a > score_b else (f"🏆 {game_info['team_b']} 승" if score_b > score_a else "무승부")
-        status_badge = (
-            "<span style='font-size:12px; background:#F59E0B; color:#0F172A; font-weight:800; padding:4px 10px; border-radius:999px;'>⏳ AI 영상 분석 진행중</span>"
-            if is_analyzing
-            else "<span style='font-size:12px; background:#22C55E; color:#0F172A; font-weight:800; padding:4px 10px; border-radius:999px;'>✅ AI 영상 분석 완료</span>"
-        )
-        round_str = f" · {game_info['round_label']}" if game_info.get("round_label") else ""
-        host_str = f" · 📍 {game_info['host_region']}" if game_info.get("host_region") else ""
+        # 경기 목록과 같은 점수판으로 상세 기록의 머리말을 구성합니다.
+        winner = game_info["team_a"] if score_a > score_b else game_info["team_b"] if score_b > score_a else None
+        win_txt = f"{winner} 승" if winner else "무승부"
+        status = "영상 분석 중" if is_analyzing else "영상 분석 완료"
+        status_class = "hs-pill-wait" if is_analyzing else ""
+        meta = " · ".join(str(game_info[key]) for key in (
+            "game_date", "tournament", "category", "round_label", "host_region"
+        ) if game_info.get(key))
+        rows = _scoreboard_rows(game_info["team_a"], score_a, game_info["team_b"], score_b, winner)
         st.markdown(
             f"""
-            <div style="background:linear-gradient(135deg,#0F172A 0%,#1E293B 100%); border-radius:16px; padding:20px 26px; margin:10px 0 18px 0; border-top:4px solid #EA580C; color:#FFFFFF; box-shadow:0 8px 22px rgba(15,23,42,0.16);">
-                <div style="font-size:13px; color:#CBD5E1; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                    <span>📅 {game_info['game_date']} · <b>{game_info['tournament']}</b> · {game_info['category']}{round_str}{host_str}</span>
-                    {status_badge}
+            <div class="hs-score-card hs-box-score">
+                <div class="hs-meta-line">
+                    <strong>{html_lib.escape(meta)}</strong>
+                    <span class="hs-pill {status_class}">{status}</span>
                 </div>
-                <div style="font-size:28px; font-weight:900; margin-top:10px; display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
-                    <span>{game_info['team_a']}</span>
-                    <span style="background:#EA580C; color:#FFFFFF; padding:2px 16px; border-radius:10px; font-size:28px; letter-spacing:1px;">{score_a} : {score_b}</span>
-                    <span>{game_info['team_b']}</span>
-                    <span style="font-size:14px; background:rgba(251,191,36,0.18); color:#FBBF24; border:1px solid rgba(251,191,36,0.4); padding:4px 12px; border-radius:999px;">{win_txt}</span>
-                </div>
+                <div class="hs-matchup">{rows}</div>
+                <div class="hs-card-note">{html_lib.escape(win_txt)}</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -1389,7 +1097,7 @@ with tab1:
 
         if is_analyzing:
             st.warning(
-                "⏳ **AI 영상 하이라이트 분석 진행중입니다...**  \n"
+                "**AI 영상 하이라이트 분석 진행중입니다...**  \n"
                 "협회 공식 기록지(kba-il.kr)에서 수집된 경기 결과·박스스코어 스탯은 아래에서 바로 조회하실 수 있으며, "
                 "영상 분석이 완료되면 각 기록 클릭 시 유튜브 해당 장면 바로보기 기능이 활성화됩니다."
             )
@@ -1408,7 +1116,7 @@ with tab1:
             t_rows = [p for p in filtered_gp if p["team_name"] == tname]
             if not t_rows:
                 continue
-            st.markdown(f"#### 🏀 {tname} `{t_rows[0]['region_full']}` — **총 {tscore}점** *(출전 {len(t_rows)}명)*")
+            st.markdown(f"#### {tname} `{t_rows[0]['region_full']}` — **총 {tscore}점** *(출전 {len(t_rows)}명)*")
             render_clickable_player_table(
                 t_rows,
                 key_prefix=f"box_{game_info['id']}_{tname}",
@@ -1433,7 +1141,7 @@ with tab1:
                             unsafe_allow_html=True,
                         )
                     with ec2:
-                        if st.button("▶ 보기", key=f"gfull_play_{ev['id']}", use_container_width=True):
+                        if st.button("보기", key=f"gfull_play_{ev['id']}", use_container_width=True):
                             st.session_state.active_yt_id = game_info["youtube_id"]
                             st.session_state.active_start_sec = ev["timestamp_sec"]
                             st.session_state.active_autoplay = True
@@ -1447,11 +1155,11 @@ with tab1:
     # STEP 2: 선택된 대회의 경기 일정/결과 리스트
     elif st.session_state.nav_tournament:
         st.caption(f"🏆 대회 목록  ›  **{st.session_state.nav_tournament}**")
-        if st.button("⬅️ 전체 대회 목록으로", type="primary", key="back_to_tournaments"):
+        if st.button("전체 대회 목록으로", type="primary", key="back_to_tournaments"):
             st.session_state.nav_tournament = None
             st.rerun()
 
-        st.markdown(f"### 📅 {st.session_state.nav_tournament} — 경기 일정 · 결과")
+        st.markdown(f"### {st.session_state.nav_tournament} — 경기 일정 · 결과")
         g_list = db.get_games_by_tournament(st.session_state.nav_tournament)
         if not g_list:
             st.info("이 대회에 등록된 경기가 없습니다.")
@@ -1467,10 +1175,10 @@ with tab1:
                         render_game_card(g)
                     with c2:
                         st.write("")
-                        st.link_button("▶ 유튜브 원본", g["youtube_url"], use_container_width=True)
+                        st.link_button("유튜브 원본", g["youtube_url"], use_container_width=True)
                     with c3:
                         st.write("")
-                        if st.button("📊 선수 전적 보기 →", key=f"open_game_{g['id']}", type="primary", use_container_width=True):
+                        if st.button("선수 전적 보기 →", key=f"open_game_{g['id']}", type="primary", use_container_width=True):
                             st.session_state.nav_game_id = g["id"]
                             st.session_state.nav_player_id = None
                             st.session_state.active_yt_id = g["youtube_id"]
@@ -1479,7 +1187,7 @@ with tab1:
 
     # STEP 1: 경기 달력 + 통합 필터 + 최근 10경기 + 대회 목록 (기본 첫 화면)
     else:
-        st.markdown("### 📅 경기 달력 · 대회 목록")
+        st.markdown("### 경기 달력 · 대회 목록")
         st.caption("달력에서 날짜를 누르면 해당 날짜의 경기를 바로 조회할 수 있으며, 지역·종별·팀명·선수명으로 필터링할 수 있습니다.")
 
         # 상단 통합 필터 (지역 / 종별 / 팀명·선수명·대회명)
@@ -1500,7 +1208,7 @@ with tab1:
             f_cat = st.selectbox("🏀 종별", cat_opts_t1, key="cal_filter_cat")
         with fc3:
             f_query = st.text_input(
-                "🔎 팀명 · 선수명 · 대회명 검색",
+                "팀명 · 선수명 · 대회명 검색",
                 placeholder="예: 양주 삼성, 에디 다니엘, 양종윤, 고려대, 제천",
                 key="cal_filter_query",
             )
@@ -1531,13 +1239,14 @@ with tab1:
         cur_m = st.session_state.cal_month
         cur_ym = f"{cur_y:04d}-{cur_m:02d}"
 
-        # ESPN/NBA 스타일 경기 날짜 빠른 선택 스트립 (경기가 있는 날짜만 깔끔하게 칩으로 표시)
+        # 최근 경기 날짜를 한 줄에 배치하고 좁은 화면에서는 가로로 스크롤합니다.
         avail_dates = sorted(games_by_date.keys(), reverse=True)[:7]
         strip_cols = st.columns(len(avail_dates) + 1)
         with strip_cols[0]:
+            st.markdown('<span class="hs-date-strip-marker" hidden></span>', unsafe_allow_html=True)
             is_all_act = st.session_state.cal_selected_date is None
             if st.button(
-                f"🔥 최근 ({min(10, len(filtered_games))})",
+                f"최근 {min(10, len(filtered_games))}경기",
                 key="strip_all_recent",
                 type="primary" if is_all_act else "secondary",
                 use_container_width=True,
@@ -1559,10 +1268,10 @@ with tab1:
                     st.rerun()
 
         # 전체 월간 달력은 필요할 때만 깔끔하게 펼쳐보기
-        with st.expander(f"📅 전체 월간 달력 펼쳐보기 ({cur_y}년 {cur_m}월 · 필터 총 {len(filtered_games)}경기)", expanded=False):
+        with st.expander(f"월간 달력 ({cur_y}년 {cur_m}월 · 필터 총 {len(filtered_games)}경기)", expanded=False):
             nav1, nav2, nav3, nav4 = st.columns([0.9, 1.9, 0.9, 1.5])
             with nav1:
-                if st.button("◀ 이전 달", key="cal_prev_m", use_container_width=True):
+                if st.button("이전 달", key="cal_prev_m", use_container_width=True):
                     if cur_m == 1:
                         st.session_state.cal_year = cur_y - 1
                         st.session_state.cal_month = 12
@@ -1591,7 +1300,7 @@ with tab1:
                     st.session_state.cal_month = int(picked_ym[5:7])
                     st.rerun()
             with nav3:
-                if st.button("다음 달 ▶", key="cal_next_m", use_container_width=True):
+                if st.button("다음 달", key="cal_next_m", use_container_width=True):
                     if cur_m == 12:
                         st.session_state.cal_year = cur_y + 1
                         st.session_state.cal_month = 1
@@ -1600,27 +1309,28 @@ with tab1:
                     st.rerun()
             with nav4:
                 if st.session_state.cal_selected_date:
-                    if st.button("🔄 선택 해제", key="cal_clear_date", use_container_width=True):
+                    if st.button("선택 해제", key="cal_clear_date", use_container_width=True):
                         st.session_state.cal_selected_date = None
                         st.rerun()
                 else:
                     st.markdown(
-                        f"<div style='text-align:right; padding-top:6px; font-size:12.5px; color:#94A3B8;'>"
-                        f"🏀 주황색 날짜 = 경기 있음</div>",
+                        f"<div style='text-align:right; padding-top:6px; font-size:12.5px; color:var(--hs-muted);'>"
+                        f"괄호 안 숫자는 경기 수</div>",
                         unsafe_allow_html=True,
                     )
 
             dow_cols = st.columns(7)
+            dow_cols[0].markdown('<span class="hs-calendar-marker" hidden></span>', unsafe_allow_html=True)
             for idx_d, dow in enumerate(["일", "월", "화", "수", "목", "금", "토"]):
-                color = "#F87171" if idx_d == 0 else ("#60A5FA" if idx_d == 6 else "#94A3B8")
                 dow_cols[idx_d].markdown(
-                    f"<div style='text-align:center; font-weight:700; color:{color}; font-size:13px; margin-bottom:4px;'>{dow}</div>",
+                    f"<div style='text-align:center; font-weight:700; color:var(--hs-muted); font-size:13px; margin-bottom:4px;'>{dow}</div>",
                     unsafe_allow_html=True,
                 )
 
             cal_matrix = calendar.Calendar(firstweekday=6).monthdayscalendar(cur_y, cur_m)
             for w_idx, week in enumerate(cal_matrix):
                 w_cols = st.columns(7)
+                w_cols[0].markdown('<span class="hs-calendar-marker" hidden></span>', unsafe_allow_html=True)
                 for d_idx, day_num in enumerate(week):
                     if day_num == 0:
                         w_cols[d_idx].write("")
@@ -1628,15 +1338,8 @@ with tab1:
                     d_str = f"{cur_y:04d}-{cur_m:02d}-{day_num:02d}"
                     cnt = len(games_by_date.get(d_str, []))
                     is_sel = (st.session_state.cal_selected_date == d_str)
-                    if is_sel:
-                        btn_txt = f"✅ {day_num} ({cnt})" if cnt > 0 else f"✅ {day_num}"
-                        btn_type = "primary"
-                    elif cnt > 0:
-                        btn_txt = f"{day_num} 🏀{cnt}"
-                        btn_type = "primary"
-                    else:
-                        btn_txt = f"{day_num}"
-                        btn_type = "secondary"
+                    btn_txt = f"{day_num} ({cnt})" if cnt else str(day_num)
+                    btn_type = "primary" if is_sel else "secondary"
                     if w_cols[d_idx].button(btn_txt, key=f"cal_d_{d_str}", type=btn_type, use_container_width=True):
                         if is_sel:
                             st.session_state.cal_selected_date = None
@@ -1652,16 +1355,16 @@ with tab1:
             display_games = games_by_date.get(sel_d, [])
             lh1, lh2 = st.columns([3.2, 1.3])
             with lh1:
-                st.markdown(f"### 📅 {sel_d} 경기 목록 ({len(display_games)}경기)")
+                st.markdown(f"### {sel_d} 경기 목록 ({len(display_games)}경기)")
             with lh2:
-                if st.button("📋 최근 10경기로 돌아가기", key="cal_back_recent", use_container_width=True):
+                if st.button("최근 10경기로 돌아가기", key="cal_back_recent", use_container_width=True):
                     st.session_state.cal_selected_date = None
                     st.rerun()
             if not display_games:
                 st.info(f"**{sel_d}**에는 현재 필터 조건에 맞는 경기가 없습니다.")
         else:
             display_games = filtered_games[:10]
-            st.markdown(f"### 🔥 최근 경기 (최근 {len(display_games)}경기 / 필터 총 {len(filtered_games)}경기)")
+            st.markdown(f"### 최근 경기 (최근 {len(display_games)}경기 / 필터 총 {len(filtered_games)}경기)")
             if not display_games:
                 st.warning("현재 필터 조건(지역·종별·검색어)에 해당하는 경기가 없습니다.")
 
@@ -1670,7 +1373,7 @@ with tab1:
             with c1:
                 render_game_card(g)
             with c2:
-                st.link_button("▶ 경기 영상", g["youtube_url"], use_container_width=True)
+                st.link_button("경기 영상", g["youtube_url"], use_container_width=True)
             with c3:
                 if st.button("박스스코어 ›", key=f"cal_open_game_{g['id']}", type="primary", use_container_width=True):
                     st.session_state.nav_tournament = g["tournament"]
@@ -1682,7 +1385,7 @@ with tab1:
 
         st.divider()
         # 대회별 모아보기 (전체 대진표/일정 진입용)
-        st.markdown("### 🏆 대회별 모아보기")
+        st.markdown("### 대회별 모아보기")
         if not tournaments:
             st.warning("등록된 대회가 없습니다.")
         else:
@@ -1702,7 +1405,7 @@ with tab1:
                             <div class="hs-tournament-title">{html_lib.escape(t['tournament'])}</div>
                             <div class="hs-meta-line">{badges}</div>
                             <div class="hs-card-note">{html_lib.escape(date_lbl)} · {html_lib.escape(t['host_region'])}
-                                · <strong style="color:#FBBF24;">{t['game_count']}경기</strong> · {t['team_count']}팀</div>
+                                · <strong>{t['game_count']}경기</strong> · {t['team_count']}팀</div>
                         </div>
                         """,
                         unsafe_allow_html=True,
@@ -1728,11 +1431,11 @@ with tab2:
 
     sub_p, sub_t, sub_cmp, sub_r, sub_off = st.tabs(
         [
-            "🥇 선수별 순위 · 검색",
-            "🏀 팀별 순위",
-            "⚔️ 팀 · 선수 비교 (레이더)",
-            "📍 지역별 순위 (전국·시도·시군구)",
-            "🏛️ KBA i-리그 공식 기록 비교",
+            "선수별 순위 · 검색",
+            "팀별 순위",
+            "팀 · 선수 비교 (레이더)",
+            "지역별 순위 (전국·시도·시군구)",
+            "KBA i-리그 공식 기록 비교",
         ]
     )
 
@@ -1849,10 +1552,10 @@ with tab2:
                     c_rows = [t for t in team_rows if t["category"] == cat_name]
                     if not c_rows:
                         continue
-                    cat_cls = _cat_pill_class(cat_name)
+                    cat_badge = category_badge(cat_name)
                     st.markdown(
                         f"<div style='display:flex; align-items:center; gap:8px; margin:14px 0 6px 0;'>"
-                        f"<span class='{cat_cls}' style='font-size:13px; padding:4px 12px;'>🏀 {cat_name}</span>"
+                        f"{cat_badge}"
                         f"<span style='font-size:13px; color:#64748B; font-weight:600;'>상위 {min(5, len(c_rows))}개 팀 (총 {len(c_rows)}팀)</span>"
                         f"</div>",
                         unsafe_allow_html=True,
@@ -1906,7 +1609,7 @@ with tab2:
 
     # 2-d. KBA i-리그 공식 기록 직접 조회 & 비교 탭
     with sub_off:
-        st.markdown("#### 🏛️ 대한민국농구협회 KBA i-리그 공식 기록 (직접 수집·연동)")
+        st.markdown("#### 대한민국농구협회 KBA i-리그 공식 기록 (직접 수집·연동)")
         st.caption("출처: 대한민국농구협회 디비전 통합정보 시스템 (kba-il.kr) · 협회 공식 사이트에서는 선수명 직접 검색이 안 되지만 HoopStat에서는 팀·선수별 공식 기록과 AI 영상 분석 기록을 나란히 비교할 수 있습니다.")
 
         official_records = db.get_official_records()
@@ -1971,7 +1674,7 @@ if st.session_state.is_admin and tab4 is not None and tab5 is not None:
     with tab4:
         c_left, c_right = st.columns(2)
         with c_left:
-            st.subheader("🆕 새 경기 등록 (유튜브 링크 + 지역·종별)")
+            st.subheader("새 경기 등록 (유튜브 링크 + 지역·종별)")
             with st.form("add_game_form"):
                 f_tour = st.text_input("대회명", placeholder="예: 2026 제천 HOOPCITY 유스챌린지")
                 f_date = st.date_input("경기 날짜")
@@ -2006,7 +1709,7 @@ if st.session_state.is_admin and tab4 is not None and tab5 is not None:
                         st.error(f"등록 실패: {ex}")
 
         with c_right:
-            st.subheader("📝 스탯 이벤트 1건 추가")
+            st.subheader("스탯 이벤트 1건 추가")
             games_list = db.get_all_games()
             if games_list:
                 g_map = {f"[{g['game_date']}] {g['tournament']} ({g['team_a']} vs {g['team_b']})": g for g in games_list}
@@ -2033,7 +1736,7 @@ if st.session_state.is_admin and tab4 is not None and tab5 is not None:
                             st.rerun()
 
     with tab5:
-        st.subheader("🔧 학부모·코치 등번호 수정 제안")
+        st.subheader("학부모·코치 등번호 수정 제안")
         if message := st.session_state.pop("correction_result", None):
             st.toast(message)
         pending = db.get_pending_corrections()
@@ -2049,7 +1752,7 @@ if st.session_state.is_admin and tab4 is not None and tab5 is not None:
                         f"({item['event_type']}) · 사유: {item['reason'] or '-'}"
                     )
                 with c2:
-                    if st.button("✅ 승인", key=f"appr_{item['id']}", type="primary"):
+                    if st.button("승인", key=f"appr_{item['id']}", type="primary"):
                         approved = db.approve_correction(item["id"])
                         st.session_state.correction_result = "수정 제안을 반영했습니다." if approved else "이미 처리된 제안입니다."
                         st.rerun()
@@ -2060,7 +1763,7 @@ if st.session_state.is_admin and tab4 is not None and tab5 is not None:
                         st.rerun()
 
         st.divider()
-        st.subheader("👤 선수 이름 관리 (등번호 + 이름 병기)")
+        st.subheader("선수 이름 관리 (등번호 + 이름 병기)")
         players_all = db.get_player_stats_summary(include_unknown=False, sort_by="등번호순")
         if players_all:
             p_map = {f"{p['team_name']} #{p['jersey_no']} ({p['name_display']})": p for p in players_all}
@@ -2080,7 +1783,7 @@ with _adm_c1:
     st.caption("🏀 HoopStat · 대한민국 농구 전적 검색 & 유튜브 하이라이트 바로보기")
 with _adm_c2:
     if st.session_state.is_admin:
-        if st.button("🔓 관리자 모드 종료 (시연 모드)", use_container_width=True, key="admin_logout_btn"):
+        if st.button("관리자 모드 종료 (시연 모드)", use_container_width=True, key="admin_logout_btn"):
             st.session_state.is_admin = False
             st.rerun()
     else:
