@@ -501,9 +501,6 @@ def get_player_stats_summary(
     if season_filter != "전체":
         where_clauses.append("substr(g.game_date, 1, 4) = ?")
         params.append(season_filter)
-    if category_filter != "전체":
-        where_clauses.append("g.category = ?")
-        params.append(category_filter)
 
     if where_clauses:
         cond_sql = " AND ".join(where_clauses)
@@ -517,7 +514,7 @@ def get_player_stats_summary(
                 p.birth_year,
                 COALESCE(t.region_sido, '경기도') AS region_sido,
                 COALESCE(t.region_sigungu, '미지정') AS region_sigungu,
-                COALESCE(MAX(g.category), t.category, '유소년 U10') AS category,
+                COALESCE(NULLIF(t.category, ''), MAX(g.category), '유소년 U12') AS category,
                 COUNT(DISTINCT g.id) AS games_played,
                 COALESCE(SUM(e.points), 0) AS total_pts,
                 SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
@@ -556,7 +553,7 @@ def get_player_stats_summary(
                 p.birth_year,
                 COALESCE(t.region_sido, '경기도') AS region_sido,
                 COALESCE(t.region_sigungu, '미지정') AS region_sigungu,
-                COALESCE(MAX(g.category), t.category, '유소년 U10') AS category,
+                COALESCE(NULLIF(t.category, ''), MAX(g.category), '유소년 U12') AS category,
                 COUNT(DISTINCT e.game_id) AS games_played,
                 COALESCE(SUM(e.points), 0) AS total_pts,
                 SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
@@ -1005,13 +1002,15 @@ def get_team_rankings(
     team_agg = {}
     for g in games:
         g_cat = g["category"]
-        if category_filter != "전체" and g_cat != category_filter:
-            continue
         for tname, opp in ((g["team_a"], g["team_b"]), (g["team_b"], g["team_a"])):
             meta = teams_meta.get(
                 tname,
                 {"region_sido": "경기도", "region_sigungu": "미지정", "category": g_cat},
             )
+            # 팀별 순위는 철저하게 '팀 본래 정체성(teams.category)' 기준으로 분류
+            t_cat = meta.get("category") or g_cat
+            if category_filter != "전체" and t_cat != category_filter:
+                continue
             region_full = f"{meta['region_sido']} {meta['region_sigungu']}"
             if region_filter != "전체" and region_filter not in (meta["region_sido"], region_full):
                 continue
@@ -1020,12 +1019,12 @@ def get_team_rankings(
             if sigungu_filter != "전체" and meta["region_sigungu"] != sigungu_filter:
                 continue
 
-            agg_key = (tname, g_cat)
+            agg_key = (tname, t_cat)
             entry = team_agg.setdefault(
                 agg_key,
                 {
                     "team_name": tname,
-                    "category": g_cat,
+                    "category": t_cat,
                     "region_sido": meta["region_sido"],
                     "region_sigungu": meta["region_sigungu"],
                     "region_full": region_full,
