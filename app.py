@@ -519,7 +519,8 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
         with ed_c2:
             with st.popover("✏️ 선수 이름 수정", use_container_width=True):
                 st.markdown(f"**{player_row['team_name']} #{player_row['jersey_no']} 정보 수정**")
-                cur_real = player_row.get("real_name", "") or ""
+                cur_pub = bool(player_row.get("is_name_public", 1))
+                cur_real = (player_row.get("real_name", "") or "") if cur_pub else ""
                 if "#" in cur_real:
                     cur_real = ""
                 new_real_name = st.text_input(
@@ -528,7 +529,7 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                     placeholder="예: 홍길동",
                     key=f"{key_prefix}_edit_name_{pid}",
                 )
-                cur_by = player_row.get("birth_year")
+                cur_by = player_row.get("birth_year") if cur_pub else None
                 new_by_str = st.text_input(
                     "출생연도 (선택)",
                     value=str(cur_by) if cur_by else "",

@@ -137,7 +137,7 @@ def render_shot_chart(events: list, player_row: dict, key_prefix: str = "sc", de
         for s in all_shots:
             gid = s.get("game_id")
             if gid not in game_opts:
-                game_opts[gid] = f"{s.get('game_date', '')} | {s.get('tournament', '')} ({s.get('team_a', '')} vs {s.get('team_b', '')})"
+                game_opts[gid] = f"[#{gid}] {s.get('game_date', '')} | {s.get('tournament', '')} ({s.get('team_a', '')} vs {s.get('team_b', '')})"
         g_labels = list(game_opts.values())
         g_ids = list(game_opts.keys())
         default_lbls = [game_opts[default_game_id]] if default_game_id in game_opts else [g_labels[0]]
@@ -589,7 +589,7 @@ def render_highlight_reel_studio(events: list, player_row: dict, key_prefix: str
         has_local_tools = False
 
     if has_local_tools:
-        reel_state_key = f"mp4_reel_{key_prefix}_{player_row['player_id']}"
+        reel_state_key = f"mp4_reel_{key_prefix}_{player_row['player_id']}_{preset}"
         c_btn1, c_btn2 = st.columns([1.4, 2.0])
         with c_btn1:
             if st.button("🎬 1분 하이라이트 MP4 파일 생성", key=f"{key_prefix}_mk_mp4_{player_row['player_id']}", type="primary", use_container_width=True):

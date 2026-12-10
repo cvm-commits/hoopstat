@@ -14,9 +14,10 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hoopstat.db"
 
 
 def get_connection():
-    """SQLite 데이터베이스 연결을 반환한다."""
+    """SQLite 데이터베이스 연결을 반환한다 (외래키 무결성 검사 활성화)."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -901,7 +902,8 @@ def get_team_rankings(
             op_s = game_team_stats.get((g["id"], opp), {"pts": 0})
             my_pts = my_s["pts"]
             op_pts = op_s["pts"]
-            if my_pts == 0 and op_pts == 0 and g.get("score_a_official") is not None and g.get("score_b_official") is not None:
+            has_official = (g.get("score_a_official") is not None and g.get("score_b_official") is not None)
+            if has_official and (g.get("analysis_status") == "분석중" or (my_pts == 0 and op_pts == 0)):
                 my_pts = int(g["score_a_official"]) if tname == g["team_a"] else int(g["score_b_official"])
                 op_pts = int(g["score_b_official"]) if tname == g["team_a"] else int(g["score_a_official"])
             entry["games"] += 1
@@ -1153,7 +1155,7 @@ def get_player_game_log(player_id: int):
         _enrich_kbl_stats(r)
         sa = score_map.get((r["game_id"], r["team_a"]), 0)
         sb = score_map.get((r["game_id"], r["team_b"]), 0)
-        if sa == 0 and sb == 0 and r.get("score_a_official") is not None:
+        if sa == 0 and sb == 0 and r.get("score_a_official") is not None and r.get("score_b_official") is not None:
             sa, sb = int(r["score_a_official"]), int(r["score_b_official"])
         if r["my_team"] == r["team_a"]:
             opp, my_s, opp_s = r["team_b"], sa, sb
