@@ -986,19 +986,21 @@ if qp_pid and str(qp_pid).isdigit():
             render_player_detail(shared_p, key_prefix="shared_qp")
 
 if st.session_state.is_admin:
-    tab1, tab2, tab4, tab5 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
         [
             "대회 · 경기 일정",
             "순위 · 선수 검색",
+            "전국 팀 지도",
             "영상 · 기록지 등록",
             "수정 제안 & 이름 관리 (관리자)",
         ]
     )
 else:
-    tab1, tab2, tab4 = st.tabs(
+    tab1, tab2, tab3, tab4 = st.tabs(
         [
             "대회 · 경기 일정",
             "순위 · 선수 검색",
+            "전국 팀 지도",
             "영상 · 기록지 등록",
         ]
     )
@@ -1688,7 +1690,76 @@ with tab2:
 
 
 # ==============================================================================
-# 탭 3: 유저 영상 · 공식 기록지 등록 (학부모·감독·선수 누구나 이용 가능)
+# 탭 3: 전국 팀 지도
+# ==============================================================================
+with tab3:
+    team_types = list(pro_features.TEAM_TYPE_COLORS)
+    directory_teams = db.get_all_teams()
+    regions = sorted({(team.get("region_sido") or "미지정").strip() for team in directory_teams})
+    categories = sorted({(team.get("category") or "").strip() for team in directory_teams} - {""})
+    type_col, region_col, category_col, search_col = st.columns([1.35, 1, 1, 1.3])
+    dir_type = type_col.selectbox("소속 유형", ["전체", "엘리트 (학교운동부·전문클럽)", *team_types], key="map_type")
+    dir_sido = region_col.selectbox("지역 (시·도)", ["전체", *regions], key="map_region")
+    dir_category = category_col.selectbox("종별", ["전체", *categories], key="map_category")
+    dir_query = search_col.text_input("팀명 · 지역 검색", key="map_query")
+
+    dir_teams = db.get_teams_directory(dir_type, dir_sido, dir_category, dir_query)
+    type_counts = {team_type: 0 for team_type in team_types}
+    for team in dir_teams:
+        team_type = team["team_type"]
+        type_counts[team_type] = type_counts.get(team_type, 0) + 1
+    count_line = " · ".join(f"{team_type} {count}팀" for team_type, count in type_counts.items())
+    st.caption(f"**검색 결과 {len(dir_teams)}팀** · {count_line}")
+    pro_features.render_teams_map(dir_teams)
+
+    st.subheader("팀 디렉토리 & 전적 · 입단/진학 안내")
+    if not dir_teams:
+        st.info("검색 조건에 맞는 팀이 없습니다.")
+    else:
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "팀명": team["team_name"],
+                    "소속 유형": team["team_type"],
+                    "종별": team["category"] or "—",
+                    "성별": team["gender"],
+                    "지역": team["region_full"],
+                    "HoopStat 전적": team["record_str"],
+                    "평균득점": team["avg_pts"] if team["games"] > 0 else None,
+                    "진학 · 입단 안내": team["inquiry_info"],
+                }
+                for team in dir_teams
+            ]),
+            column_config={
+                "평균득점": st.column_config.NumberColumn(format="%.1f점"),
+                "진학 · 입단 안내": st.column_config.TextColumn(width="large"),
+            },
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    recorded_teams = [team["team_name"] for team in dir_teams if team["games"] > 0]
+    if recorded_teams:
+        selected_team = st.selectbox(
+            "선택 팀 전적 바로보기", recorded_teams, index=None, placeholder="전적이 있는 팀 선택", key="map_record_team"
+        )
+        if selected_team:
+            recent_games = [
+                game for game in db.get_filtered_games(query=selected_team)
+                if selected_team in (game["team_a"], game["team_b"])
+                and (
+                    game["event_count"] > 0
+                    or (game["score_a_official"] is not None and game["score_b_official"] is not None)
+                )
+            ][:5]
+            if not recent_games:
+                st.info("표시할 최근 경기 결과가 없습니다.")
+            for game in recent_games:
+                render_game_card(game)
+
+
+# ==============================================================================
+# 탭 4: 유저 영상 · 공식 기록지 등록 (학부모·감독·선수 누구나 이용 가능)
 # ==============================================================================
 def _save_uploaded_scoresheet(uploaded_file, tag: str) -> str:
     """업로드된 기록지 파일(사진/PDF/엑셀/CSV)을 uploads/scoresheets 폴더에 안전하게 저장한다."""

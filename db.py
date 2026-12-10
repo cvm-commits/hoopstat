@@ -157,7 +157,7 @@ def init_db():
         """
     )
 
-    # games/players 테이블 확장 컬럼 마이그레이션 (분석 상태, 공식 스코어, 라운드 라벨, 개최 지역, 출생연도, 기록지 첨부)
+    # games/players/teams 테이블 확장 컬럼 마이그레이션
     for col_sql in [
         "ALTER TABLE games ADD COLUMN analysis_status TEXT DEFAULT '완료'",
         "ALTER TABLE games ADD COLUMN score_a_official INTEGER DEFAULT NULL",
@@ -168,6 +168,12 @@ def init_db():
         "ALTER TABLE games ADD COLUMN scoresheet_memo TEXT DEFAULT ''",
         "ALTER TABLE games ADD COLUMN submitted_by TEXT DEFAULT ''",
         "ALTER TABLE players ADD COLUMN birth_year INTEGER DEFAULT NULL",
+        "ALTER TABLE teams ADD COLUMN team_type TEXT DEFAULT '유소년클럽'",
+        "ALTER TABLE teams ADD COLUMN gender TEXT DEFAULT '혼성'",
+        "ALTER TABLE teams ADD COLUMN address TEXT DEFAULT ''",
+        "ALTER TABLE teams ADD COLUMN lat REAL DEFAULT NULL",
+        "ALTER TABLE teams ADD COLUMN lng REAL DEFAULT NULL",
+        "ALTER TABLE teams ADD COLUMN inquiry_info TEXT DEFAULT ''",
     ]:
         try:
             cur.execute(col_sql)
@@ -253,11 +259,97 @@ def get_all_games():
 
 
 def get_all_teams():
-    """등록된 팀 메타데이터(지역/종별 포함) 목록을 반환한다."""
+    """등록된 팀 메타데이터(지역/종별/유형/좌표 포함) 목록을 반환한다."""
     conn = get_connection()
     rows = conn.execute("SELECT * FROM teams ORDER BY region_sido, region_sigungu, team_name").fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def get_teams_directory(
+    team_type: str = "전체",
+    sido: str = "전체",
+    category: str = "전체",
+    query: str = "",
+):
+    """전국 팀 마스터 디렉토리(좌표·유형·문의정보)와 HoopStat 실제 경기 전적을 결합해 반환한다."""
+    teams = get_all_teams()
+    rankings = get_team_rankings(category_filter="전체", sido_filter="전체")
+
+    # 팀명별 전체 전적 합산 (다연령 클럽의 경우 모든 종별 경기 합산)
+    rec_map = {}
+    for r in rankings:
+        t = r["team_name"]
+        entry = rec_map.setdefault(
+            t,
+            {"games": 0, "wins": 0, "losses": 0, "draws": 0, "pts_for": 0, "pts_against": 0},
+        )
+        entry["games"] += r["games"]
+        entry["wins"] += r["wins"]
+        entry["losses"] += r["losses"]
+        entry["draws"] += r["draws"]
+        entry["pts_for"] += r["pts_for"]
+        entry["pts_against"] += r["pts_against"]
+
+    q = (query or "").strip().lower()
+    out = []
+    for t in teams:
+        ttype = (t.get("team_type") or "유소년클럽").strip()
+        tsido = (t.get("region_sido") or "미지정").strip()
+        tsig = (t.get("region_sigungu") or "").strip()
+        tcat = (t.get("category") or "").strip()
+        if team_type != "전체":
+            if team_type == "엘리트 (학교운동부·전문클럽)":
+                if ttype not in ("학교운동부", "전문클럽"):
+                    continue
+            elif ttype != team_type:
+                continue
+        if sido != "전체" and tsido != sido:
+            continue
+        if category != "전체" and tcat != category:
+            continue
+        reg_full = f"{tsido} {tsig}".strip() if tsig and tsig != "미지정" else tsido
+        if q:
+            hay = f"{t['team_name']} {ttype} {tcat} {reg_full} {t.get('address','')} {t.get('inquiry_info','')}".lower()
+            if q not in hay:
+                continue
+
+        rec = rec_map.get(t["team_name"])
+        if rec and rec["games"] > 0:
+            gcnt = rec["games"]
+            w, l, d = rec["wins"], rec["losses"], rec["draws"]
+            win_rate = round((w / gcnt) * 100, 1)
+            avg_pts = round(rec["pts_for"] / gcnt, 1)
+            record_str = f"{w}승 {l}패" + (f" {d}무" if d else "") + f" ({win_rate}%)"
+        else:
+            gcnt, w, l, win_rate, avg_pts = 0, 0, 0, -1.0, 0.0
+            record_str = "경기 수집 대기"
+
+        out.append(
+            {
+                "team_name": t["team_name"],
+                "team_type": ttype,
+                "category": tcat,
+                "gender": t.get("gender") or "혼성",
+                "region_sido": tsido,
+                "region_sigungu": tsig or "-",
+                "region_full": reg_full,
+                "address": t.get("address") or reg_full,
+                "lat": t.get("lat"),
+                "lng": t.get("lng"),
+                "inquiry_info": t.get("inquiry_info") or "협회·구단 공식 채널 문의",
+                "games": gcnt,
+                "wins": w,
+                "losses": l,
+                "win_rate": win_rate,
+                "avg_pts": avg_pts,
+                "record_str": record_str,
+            }
+        )
+
+    # 전적이 있는 팀 우선(승률순) -> 엘리트/유소년/지역순
+    out.sort(key=lambda x: (0 if x["games"] > 0 else 1, -x["win_rate"], -x["games"], x["region_sido"], x["team_name"]))
+    return out
 
 
 def _calc_pct(made: int, att: int) -> str:

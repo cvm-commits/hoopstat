@@ -9,13 +9,166 @@ HoopStat Pro 차별화 기능 모듈 (비프로 일레븐 대비 킬러 기능 3
 import hashlib
 import html as html_lib
 import json
+import math
 import os
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+
+
+TEAM_TYPE_COLORS = {
+    "학교운동부": "#C83226",
+    "전문클럽": "#6D28D9",
+    "유소년클럽": "#1D4ED8",
+    "학교스포츠클럽": "#D97706",
+    "동호회": "#047857",
+}
+
+
+def render_teams_map(teams: list):
+    """검색된 팀의 위치와 전적을 Leaflet 지도에 표시한다."""
+    markers = []
+    for team in sorted(teams, key=lambda row: row["games"] > 0):
+        try:
+            lat, lng = float(team["lat"]), float(team["lng"])
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lng) and abs(lat) <= 90 and abs(lng) <= 180):
+            continue
+
+        has_record = team["games"] > 0
+        average = f" · 평균 {team['avg_pts']:.1f}점" if has_record else ""
+        markers.append({
+            "coords": [lat, lng],
+            "color": TEAM_TYPE_COLORS.get(team["team_type"], "#526071"),
+            "hasRecord": has_record,
+            "name": team["team_name"],
+            "type": team["team_type"],
+            "category": f"{team['category'] or '종별 미지정'} · {team['gender']}",
+            "address": team["address"],
+            "record": team["record_str"] + average,
+            "inquiry": team["inquiry_info"],
+        })
+
+    carto_key = os.getenv("CARTO_BASEMAP_API_KEY", "").strip()
+    if carto_key:
+        tile_url = "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png?key=" + quote(carto_key, safe="")
+    else:
+        tile_url = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+
+    # JSON이 스크립트 태그를 닫지 못하게 하고 팝업에는 텍스트 노드로 넣는다.
+    data = json.dumps({
+        "markers": markers,
+        "legend": TEAM_TYPE_COLORS,
+        "tileUrl": tile_url,
+        "carto": bool(carto_key),
+    }).replace("<", r"\u003c")
+    document = """<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  body { margin: 0; color: #111827; }
+  #map { height: 478px; border: 1px solid #E5E7EB; border-radius: 8px;
+    background: #F5F6F8; font: 13px/1.5 system-ui, "Malgun Gothic", sans-serif; }
+  #map-message { margin: 12px; color: #526071; }
+  .leaflet-popup-content-wrapper, .map-legend { border-radius: 8px; }
+  .leaflet-popup-content { min-width: 150px; overflow-wrap: anywhere; }
+  .team-name { font-size: 16px; font-weight: 800; margin-bottom: 5px; }
+  .team-type { display: inline-block; border-radius: 20px; padding: 1px 7px;
+    border: 1px solid #E5E7EB; font-size: 11px; font-weight: 700; }
+  .team-meta { color: #526071; margin-top: 5px; }
+  .team-section { border-top: 1px solid #E5E7EB; margin-top: 8px; padding-top: 6px; }
+  .team-inquiry { white-space: pre-wrap; }
+  .map-legend { background: #fff; border: 1px solid #E5E7EB; padding: 6px 9px;
+    font-size: 11px; box-shadow: 0 2px 8px #11182714; }
+  .legend-dot { display: inline-block; box-sizing: border-box; width: 8px; height: 8px;
+    border-radius: 50%; margin-right: 6px; }
+  .legend-record { background: #fff; border: 2px solid #111827; }
+</style>
+<div id="map" aria-label="전국 농구팀 지도"><p id="map-message">지도를 불러오는 중입니다.</p></div>
+<script id="team-map-data" type="application/json">__MAP_DATA__</script>
+<script>
+  const message = document.getElementById("map-message");
+  if (!window.L) {
+    message.textContent = "지도를 불러올 수 없습니다. 아래 팀 디렉토리를 이용해 주세요.";
+  } else {
+    message.remove();
+    const data = JSON.parse(document.getElementById("team-map-data").textContent);
+    const map = L.map("map", { scrollWheelZoom: false }).setView([36.3, 127.8], 6);
+    const osmCredit = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+    L.tileLayer(data.tileUrl, {
+      maxZoom: 19,
+      attribution: osmCredit + (data.carto ? ' &copy; <a href="https://carto.com/attributions">CARTO</a>' : '')
+    }).addTo(map);
+
+    function addText(parent, tag, value, className = "") {
+      const node = document.createElement(tag);
+      node.className = className;
+      node.textContent = value;
+      parent.appendChild(node);
+      return node;
+    }
+
+    function makePopup(team) {
+      const popup = document.createElement("div");
+      addText(popup, "div", team.name, "team-name");
+      addText(popup, "span", team.type, "team-type").style.color = team.color;
+      addText(popup, "div", team.category, "team-meta");
+      addText(popup, "div", team.address, "team-meta");
+      const record = addText(popup, "div", "", "team-section");
+      addText(record, "strong", "HoopStat 전적");
+      addText(record, "div", team.record);
+      const inquiry = addText(popup, "div", "", "team-section");
+      addText(inquiry, "strong", "진학 · 입단 안내");
+      addText(inquiry, "div", team.inquiry, "team-inquiry");
+      return popup;
+    }
+
+    const points = data.markers.map(team => {
+      L.circleMarker(team.coords, {
+        radius: team.hasRecord ? 8 : 5,
+        fillColor: team.color,
+        fillOpacity: team.hasRecord ? 0.92 : 0.78,
+        color: team.hasRecord ? "#111827" : "#fff",
+        weight: team.hasRecord ? 2.2 : 1
+      }).bindPopup(makePopup(team), { maxWidth: 285, maxHeight: 290 }).addTo(map);
+      return team.coords;
+    });
+
+    const legend = L.control({ position: "bottomright" });
+    legend.onAdd = () => {
+      const box = L.DomUtil.create("div", "map-legend");
+      for (const [label, color] of Object.entries(data.legend)) {
+        const row = addText(box, "div", "");
+        addText(row, "span", "", "legend-dot").style.backgroundColor = color;
+        addText(row, "span", label);
+      }
+      const record = addText(box, "div", "");
+      addText(record, "span", "", "legend-dot legend-record");
+      addText(record, "span", "HoopStat 전적 있음");
+      L.DomEvent.disableClickPropagation(box);
+      return box;
+    };
+    legend.addTo(map);
+
+    // 탭이 화면에 나타나거나 화면 폭이 바뀌면 지도 크기를 다시 계산한다.
+    new ResizeObserver(([entry]) => {
+      if (!entry.contentRect.width) return;
+      map.invalidateSize();
+      if (points.length === 1) map.setView(points[0], 13);
+      if (points.length > 1) map.fitBounds(points, { padding: [28, 28], maxZoom: 13 });
+    }).observe(map.getContainer());
+  }
+</script>
+</html>"""
+    components.html(document.replace("__MAP_DATA__", data), height=480)
 
 
 # 반코트 SVG 좌표계 (viewBox 0 0 500 420, 림 중심 = (250, 56))
