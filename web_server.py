@@ -64,10 +64,16 @@ def serve_home():
         return HTMLResponse(f.read())
 
 
+def _is_summary_placeholder(g: dict) -> bool:
+    ta = str(g.get("team_a") or "")
+    tb = str(g.get("team_b") or "")
+    return ("공식기록" in ta) or ("공식집계" in tb) or (ta == "KBA 3x3 공식등록") or (tb == "KBA 생활체육")
+
+
 @app.get("/api/overview")
 def api_overview():
-    tours = db.get_tournaments_summary()
-    games = db.get_filtered_games()
+    tours = [t for t in db.get_tournaments_summary() if "공식 시즌기록" not in t["tournament"] and "공식 랭킹" not in t["tournament"] and "공식 리그" not in t["tournament"]]
+    games = [g for g in db.get_filtered_games() if not _is_summary_placeholder(g)]
     all_players = [_attach_pro_badge(p) for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균")]
     # 기본 전국 득점 리더는 2026 현역 시즌 기준 (프로 진출 선배 제외)
     players_2026 = [
@@ -108,8 +114,8 @@ def api_games(
     format: str = "전체",
     year: str = "전체",
 ):
-    games = db.get_filtered_games(sido=sido, category=category, query=query, date_str=date)
-    all_filtered = db.get_filtered_games(sido=sido, category=category, query=query)
+    games = [g for g in db.get_filtered_games(sido=sido, category=category, query=query, date_str=date) if not _is_summary_placeholder(g)]
+    all_filtered = [g for g in db.get_filtered_games(sido=sido, category=category, query=query) if not _is_summary_placeholder(g)]
     if year and year != "전체":
         games = [g for g in games if str(g.get("game_date", "")).startswith(year)]
         all_filtered = [g for g in all_filtered if str(g.get("game_date", "")).startswith(year)]
