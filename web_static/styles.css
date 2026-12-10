@@ -345,8 +345,8 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 
 /* 모달 */
 .modal-backdrop {
-  display: none; position: fixed; inset: 0; z-index: 200;
-  background: rgba(15, 20, 25, 0.55); align-items: center; justify-content: center; padding: 16px;
+  display: none; position: fixed; inset: 0; z-index: 9999; isolation: isolate;
+  background: rgba(15, 20, 25, 0.62); align-items: center; justify-content: center; padding: 16px;
 }
 .modal-backdrop.open { display: flex; }
 .modal-box {

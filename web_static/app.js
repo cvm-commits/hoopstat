@@ -889,9 +889,10 @@ function renderShareCardCanvas(p, allEvents) {
   ctx.fillText(`출전 ${p.games_played || 1}경기 기준  ·  AI 멀티앵글 영상 기록`, 196, 236);
 
   // 6대 스탯 KPI 박스 (3x2)
+  const fgPctCalc = p.fg_att ? ((p.fg_made * 100) / p.fg_att).toFixed(1) : '0.0';
   const kpis = [
     ['PTS (평균)', `${p.ppg}`, `총 ${p.total_pts}득점`, true],
-    ['FG% (야투)', `${p.fg_pct || 0}%`, `${p.fg_made}/${p.fg_att}`, false],
+    ['FG% (야투)', `${fgPctCalc}%`, `${p.fg_made}/${p.fg_att}`, false],
     ['EFF (공헌도)', `${p.eff}`, `평균 ${p.eff_pg || p.eff}`, true],
     ['REB (리바)', `${p.reb}`, `평균 ${p.rpg}`, false],
     ['AST (어시)', `${p.ast}`, `평균 ${p.apg}`, false],
