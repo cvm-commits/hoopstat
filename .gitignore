@@ -11,3 +11,7 @@ backfill_*.py
 check_*.py
 patch_*.py
 update_*.py
+
+api_usage_log.json
+.env
+youtube_token.json
