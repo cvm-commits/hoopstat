@@ -281,22 +281,18 @@ def render_game_card(game: dict):
     note = "협회 공식 기록 선반영" if waiting else f"AI 분석 장면 {game['event_count']}건 · 3초 전 바로보기"
     round_label = esc(game.get("round_label") or "")
     rows = _scoreboard_rows(game["team_a"], game["score_a"], game["team_b"], game["score_b"], game["winner"])
-    st.markdown(
-        f"""
-        <div class="hs-score-card">
-            <div class="hs-meta-line">
-                <strong>{esc(game['game_date'])} · {esc(game['tournament'])}</strong>
-                {category_badge(game['category'])}
-                {f'<span class="hs-pill">{round_label}</span>' if round_label else ''}
-                <span class="hs-pill">{esc(game.get('host_region') or '개최 지역 미지정')}</span>
-                <span class="hs-pill {status_class}">{status}</span>
-            </div>
-            <div class="hs-matchup">{rows}</div>
-            <div class="hs-card-note">{note}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    round_pill = f'<span class="hs-pill">{round_label}</span>' if round_label else ""
+    host_pill = f'<span class="hs-pill">{esc(game.get("host_region") or "개최 지역 미지정")}</span>'
+    status_pill = f'<span class="hs-pill {status_class}">{status}</span>'
+    card_html = (
+        '<div class="hs-score-card">'
+        f'<div class="hs-meta-line"><strong>{esc(game["game_date"])} · {esc(game["tournament"])}</strong>'
+        f'{category_badge(game["category"])}{round_pill}{host_pill}{status_pill}</div>'
+        f'<div class="hs-matchup">{rows}</div>'
+        f'<div class="hs-card-note">{note}</div>'
+        '</div>'
     )
+    st.markdown(card_html, unsafe_allow_html=True)
 
 
 inject_pro_css()
