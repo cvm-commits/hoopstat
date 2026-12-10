@@ -1252,6 +1252,15 @@ with tab1:
         st.markdown("### 경기 달력 · 대회 목록")
         st.caption("달력에서 날짜를 누르면 해당 날짜의 경기를 바로 조회할 수 있으며, 지역·종별·팀명·선수명으로 필터링할 수 있습니다.")
 
+        # 종목 구분 (5대5 / 3x3 분리)
+        f_format = st.radio(
+            "종목 구분",
+            ["전체", "5대5 농구", "3x3 농구"],
+            horizontal=True,
+            key="cal_filter_format",
+            label_visibility="collapsed",
+        )
+
         # 상단 통합 필터 (지역 / 종별 / 팀명·선수명·대회명)
         all_teams_t1 = db.get_all_teams()
         all_games_raw = db.get_all_games()
@@ -1261,7 +1270,12 @@ with tab1:
             if (g.get("host_region") or "").strip()
         }
         sido_opts_t1 = ["전체"] + sorted(list({t["region_sido"] for t in all_teams_t1} | host_sidos))
-        cat_opts_t1 = ["전체"] + db.sort_categories({g["category"] for g in all_games_raw})
+        if f_format == "3x3 농구":
+            cat_opts_t1 = ["3x3"]
+        elif f_format == "5대5 농구":
+            cat_opts_t1 = ["전체"] + [c for c in db.sort_categories({g["category"] for g in all_games_raw}) if c != "3x3"]
+        else:
+            cat_opts_t1 = ["전체"] + db.sort_categories({g["category"] for g in all_games_raw})
 
         fc1, fc2, fc3 = st.columns([1.0, 1.0, 2.2])
         with fc1:
@@ -1276,6 +1290,10 @@ with tab1:
             )
 
         filtered_games = db.get_filtered_games(sido=f_sido, category=f_cat, query=f_query)
+        if f_format == "5대5 농구":
+            filtered_games = [g for g in filtered_games if g["category"] != "3x3"]
+        elif f_format == "3x3 농구":
+            filtered_games = [g for g in filtered_games if g["category"] == "3x3"]
 
         # 날짜별 경기 매핑 (필터 결과 기준)
         games_by_date = {}

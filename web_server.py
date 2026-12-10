@@ -87,9 +87,16 @@ def api_games(
     category: str = "전체",
     query: str = "",
     date: Optional[str] = None,
+    format: str = "전체",
 ):
     games = db.get_filtered_games(sido=sido, category=category, query=query, date_str=date)
     all_filtered = db.get_filtered_games(sido=sido, category=category, query=query)
+    if format == "3x3":
+        games = [g for g in games if g["category"] == "3x3"]
+        all_filtered = [g for g in all_filtered if g["category"] == "3x3"]
+    elif format == "5x5":
+        games = [g for g in games if g["category"] != "3x3"]
+        all_filtered = [g for g in all_filtered if g["category"] != "3x3"]
     date_counts = {}
     for g in all_filtered:
         d = g["game_date"]
@@ -97,7 +104,7 @@ def api_games(
     dates_sorted = sorted(date_counts.items(), key=lambda x: x[0], reverse=True)
     tournaments = db.get_tournaments_summary()
     matched_t = {g["tournament"] for g in all_filtered}
-    if sido != "전체" or category != "전체" or query.strip():
+    if sido != "전체" or category != "전체" or query.strip() or format != "전체":
         tournaments = [t for t in tournaments if t["tournament"] in matched_t]
     for t in tournaments:
         t["categories"] = db.sort_categories(t["categories"])

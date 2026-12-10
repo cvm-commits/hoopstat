@@ -3,6 +3,7 @@ const STATE = {
   view: 'games',
   prevView: 'games',
   selectedDate: null,
+  gameFormat: '전체',
   calYear: 2026,
   calMonth: 12,
   datesMap: {},
@@ -178,11 +179,22 @@ async function initApp() {
 }
 
 /* ==================== VIEW 1: 경기 · 일정 & 달력 ==================== */
+function setGameFormat(fmt, btn) {
+  STATE.gameFormat = fmt;
+  STATE.selectedDate = null;
+  document.querySelectorAll('#format-tabs .subtab-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  if (fmt === '3x3') {
+    document.getElementById('g-cat').value = '전체';
+  }
+  loadGames();
+}
+
 async function loadGames() {
   const sido = document.getElementById('g-sido').value;
   const cat = document.getElementById('g-cat').value;
   const q = document.getElementById('g-query').value.trim();
-  const params = new URLSearchParams({ sido, category: cat, query: q });
+  const params = new URLSearchParams({ sido, category: cat, query: q, format: STATE.gameFormat || '전체' });
   if (STATE.selectedDate) params.set('date', STATE.selectedDate);
 
   const data = await apiGet('/api/games?' + params.toString());
