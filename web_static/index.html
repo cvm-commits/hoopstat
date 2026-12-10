@@ -414,6 +414,16 @@
           </div>
         </div>
 
+        <!-- 마커 색상 범례 (클릭 시 해당 유형 필터링) -->
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:14px; padding:8px 12px; margin-bottom:12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-size:12.5px; font-weight:700; color:var(--ink-2);">
+          <span style="color:var(--ink-3); font-size:11.5px;">마커 색상</span>
+          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='학교운동부'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#C83226; display:inline-block;"></i>엘리트 학교</span>
+          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='전문클럽'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#6D28D9; display:inline-block;"></i>엘리트 클럽</span>
+          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='유소년클럽'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#1D4ED8; display:inline-block;"></i>유소년 클럽</span>
+          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='학교스포츠클럽'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#D97706; display:inline-block;"></i>학교스포츠클럽</span>
+          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='동호회'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#047857; display:inline-block;"></i>동호회</span>
+        </div>
+
         <div class="map-layout">
           <div id="leaflet-map"></div>
           <div class="card" style="margin:0;" id="map-selected-panel">
