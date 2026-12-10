@@ -73,8 +73,8 @@ def _analyze_chunk(
     end_sec: int,
     part_idx: int,
     total_parts: int,
-    model_name: str = "gemini-3.5-flash-lite",
-    fps: float = 0.5,
+    model_name: str = "gemini-3.8-flash",
+    fps: float = 1.0,
 ) -> dict:
     """유튜브 URL의 특정 시간 구간(start_sec ~ end_sec)만 직통 분석한다."""
     client = genai.Client(api_key=api_key)
@@ -144,9 +144,9 @@ def _analyze_chunk(
 
 def analyze_game_parallel(
     game_id: int,
-    model_name: str = "gemini-3.5-flash-lite",
-    fps: float = 0.5,
-    n_parts: int = 3,
+    model_name: str = "gemini-3.8-flash",
+    fps: float = 1.0,
+    n_parts: int = 4,
 ) -> dict:
     """1경기를 3구간 동시 병렬 직통 분석하고 hoopstat.db에 적재한다."""
     api_key = _get_api_key()
