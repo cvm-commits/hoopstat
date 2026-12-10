@@ -78,9 +78,16 @@ def _analyze_chunk(
 ) -> dict:
     """유튜브 URL의 특정 시간 구간(start_sec ~ end_sec)만 직통 분석한다."""
     client = genai.Client(api_key=api_key)
+    is_3x3 = ("3x3" in category.lower())
+    rule_note = (
+        "이 경기는 **3x3 농구**입니다! 안쪽(아크 내) 득점은 '1점', 바깥(외곽) 득점은 '2점', 자유투는 '자유투'(1점)로 기록하세요."
+        if is_3x3
+        else "이 경기는 5대5 농구입니다. 2점, 3점, 자유투(1점)로 기록하세요."
+    )
     prompt = f"""이 농구 경기 유튜브 영상의 Part {part_idx}/{total_parts} ({start_sec}초 ~ {end_sec}초 구간)를 정밀 분석해 주세요.
 - 종별: {category}
 - 팀 A: {team_a} / 팀 B: {team_b}
+- 득점 규칙: {rule_note}
 
 [중요 규칙]
 1. 중계 점수판의 좌/우 팀 배치를 반드시 확인하고, 이 구간 시작 점수(`start_score_a`, `start_score_b`)와 구간 종료 시점 점수(`end_score_a`, `end_score_b`)를 정확히 적으세요.

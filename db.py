@@ -447,23 +447,25 @@ def _enrich_kbl_stats(r: dict):
 
 
 def sort_categories(categories) -> list:
-    """종별 목록을 유소년(U연령순) → 동호회 → 초등부 → 중등부 → 고등부 → 대학부 순으로 정렬한다."""
+    """종별 목록을 유소년(U연령순) → 동호회 → 3x3 → 초등부 → 중등부 → 고등부 → 대학부 순으로 정렬한다."""
     def _cat_key(c: str):
         c_str = str(c or "").strip()
         if "유소년" in c_str or re.match(r"^U\d+", c_str, re.IGNORECASE):
             m = re.search(r"(\d+)", c_str)
             age = int(m.group(1)) if m else 99
             return (0, age, c_str)
-        if any(k in c_str for k in ("동호회", "사회인", "일반부", "D3", "D4", "D5")):
+        if any(k in c_str for k in ("동호회", "사회인", "일반부", "D3", "D4", "D5", "D6")):
             return (1, 0, c_str)
-        if "초등" in c_str:
+        if "3x3" in c_str.lower() or "3대3" in c_str:
             return (2, 0, c_str)
-        if "중등" in c_str or "중학" in c_str:
+        if "초등" in c_str:
             return (3, 0, c_str)
-        if "고등" in c_str:
+        if "중등" in c_str or "중학" in c_str:
             return (4, 0, c_str)
-        if "대학" in c_str:
+        if "고등" in c_str:
             return (5, 0, c_str)
+        if "대학" in c_str:
+            return (6, 0, c_str)
         return (9, 0, c_str)
 
     return sorted(list(set(categories)), key=_cat_key)
@@ -1415,8 +1417,8 @@ def update_game_scoresheet(game_id: int, scoresheet_path: str = "", scoresheet_m
 
 
 def add_event(game_id: int, team_name: str, jersey_no: str, event_type: str, timestamp_sec: int, memo: str = "", source: str = "직접입력"):
-    """스탯 이벤트 1건을 추가한다."""
-    pts_map = {"2점": 2, "3점": 3, "자유투": 1}
+    """스탯 이벤트 1건을 추가한다. (5대5 및 3x3 1점/2점 모두 지원)"""
+    pts_map = {"1점": 1, "2점": 2, "3점": 3, "자유투": 1}
     points = pts_map.get(event_type, 0)
     player_id = get_or_create_player(team_name, jersey_no)
     conn = get_connection()
