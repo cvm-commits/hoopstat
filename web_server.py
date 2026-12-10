@@ -5,6 +5,7 @@ HoopStat 프로덕션 웹 서버 (FastAPI + Antigravity 시안 풀기능 SPA + G
 """
 from datetime import datetime
 import os
+import re
 import shutil
 import tempfile
 from typing import Optional
@@ -126,22 +127,73 @@ def api_games(
         games = [g for g in games if g["category"] != "3x3"]
         all_filtered = [g for g in all_filtered if g["category"] != "3x3"]
     date_counts = {}
+    date_tours = {}
     for g in all_filtered:
         d = g["game_date"]
         date_counts[d] = date_counts.get(d, 0) + 1
+        tmap = date_tours.setdefault(d, {})
+        tn = g["tournament"]
+        if tn not in tmap:
+            # 달력 칸에 깔끔하게 들어가는 짧은 대회명
+            short = re.sub(r"^(202[4-6]\s*|제\d+회\s*|하나은행\s*|자연치유도시제천\s*|하늘내린인제\s*)", "", tn).strip()
+            tmap[tn] = {"tournament": tn, "short": short[:12], "count": 0, "category": g["category"]}
+        tmap[tn]["count"] += 1
     dates_sorted = sorted(date_counts.items(), key=lambda x: x[0], reverse=True)
+    date_tours_out = {
+        d: sorted(tmap.values(), key=lambda x: -x["count"])[:3]
+        for d, tmap in date_tours.items()
+    }
     tournaments = db.get_tournaments_summary()
     matched_t = {g["tournament"] for g in all_filtered}
     if sido != "전체" or category != "전체" or query.strip() or format != "전체" or year != "전체":
         tournaments = [t for t in tournaments if t["tournament"] in matched_t]
     for t in tournaments:
         t["categories"] = db.sort_categories(t["categories"])
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    upcoming = [
+        {"date": g["game_date"], "tournament": g["tournament"], "team_a": g["team_a"], "team_b": g["team_b"], "category": g["category"], "id": g["id"]}
+        for g in all_filtered if g["game_date"] >= today_str
+    ][:8]
+    # 예정 경기가 없으면 최근 다가오는/진행중 KBA 공식 일정 안내 제공
+    upcoming_schedule = [
+        {"date": "2026-12-12 ~ 12-13", "tournament": "2026 농구 i-League 연말 챔피언십", "category": "유소년 U12", "status": "예정"},
+        {"date": "2026-12-19 ~ 12-20", "tournament": "2026 KBA 디비전리그 전국 왕중왕전", "category": "동호회", "status": "예정"},
+        {"date": "2027-01-23 ~ 01-31", "tournament": "2027 춘계 한국초등학교농구연맹전", "category": "초등부", "status": "접수예정"},
+    ]
+
     return {
         "total_filtered": len(all_filtered),
         "games": games[:60],
         "dates": [{"date": d, "count": c} for d, c in dates_sorted],
+        "date_tournaments": date_tours_out,
         "tournaments": tournaments,
+        "upcoming": upcoming,
+        "upcoming_schedule": upcoming_schedule,
     }
+
+
+@app.get("/api/tournaments/bracket")
+def api_tournament_bracket(tournament: str):
+    """특정 대회의 일자·라운드별 대진표 매치업을 반환한다."""
+    all_g = [g for g in db.get_filtered_games(query=tournament) if not _is_summary_placeholder(g) and g["tournament"] == tournament]
+    by_date = {}
+    for g in all_g:
+        by_date.setdefault(g["game_date"], []).append(g)
+    rounds = []
+    sorted_dates = sorted(by_date.keys(), reverse=True)
+    for idx, d in enumerate(sorted_dates):
+        glist = by_date[d]
+        if idx == 0 and len(glist) <= 2:
+            rlabel = "결승 / 최종 라운드"
+        elif idx == 0 and len(glist) <= 4:
+            rlabel = "결선 / 4강 라운드"
+        elif idx == 1 and len(glist) <= 8:
+            rlabel = "본선 토너먼트"
+        else:
+            rlabel = f"{d} 매치업"
+        rounds.append({"date": d, "label": rlabel, "games": glist})
+    return {"tournament": tournament, "total_games": len(all_g), "rounds": rounds}
 
 
 @app.get("/api/games/{game_id}")

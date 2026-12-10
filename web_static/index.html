@@ -93,18 +93,27 @@
                 </div>
               </div>
 
-              <!-- ESPN 스타일 날짜 칩 스트립 -->
-              <div class="chip-scroll" id="date-strip"></div>
+              <!-- 다가오는 대회 · 예정 일정 -->
+              <div id="upcoming-strip" style="margin-bottom:12px; padding:10px 12px; border:1px solid #FDD4C6; border-radius:10px; background:var(--accent-soft);"></div>
 
-              <!-- 접이식 월간 달력 -->
-              <div id="calendar-wrap" style="display:none; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-sub); margin-bottom:14px;">
+              <!-- 메인 상시 노출 월간 대회·경기 달력 -->
+              <div id="calendar-wrap" style="display:block; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-sub); margin-bottom:14px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                   <button class="btn-ghost btn-sm" onclick="shiftMonth(-1)">◀ 이전 달</button>
-                  <strong id="cal-month-title" style="font-size:14px;">2026년 12월</strong>
-                  <button class="btn-ghost btn-sm" onclick="shiftMonth(1)">다음 달 ▶</button>
+                  <strong id="cal-month-title" style="font-size:15px;">2026년 11월</strong>
+                  <div style="display:flex; gap:6px;">
+                    <button class="btn-ghost btn-sm" onclick="selectDate(null)">전체 날짜</button>
+                    <button class="btn-ghost btn-sm" onclick="shiftMonth(1)">다음 달 ▶</button>
+                  </div>
                 </div>
                 <div class="cal-grid" id="cal-grid"></div>
               </div>
+
+              <!-- 선택 대회 대진표 패널 -->
+              <div id="tournament-bracket-wrap" style="display:none; margin-bottom:14px;"></div>
+
+              <!-- ESPN 스타일 날짜 칩 스트립 -->
+              <div class="chip-scroll" id="date-strip"></div>
 
               <div class="games-grid" id="games-grid"></div>
             </div>

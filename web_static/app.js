@@ -263,7 +263,25 @@ async function loadGames() {
 
   const data = await apiGet('/api/games?' + params.toString());
   STATE.datesMap = {};
+  STATE.dateToursMap = data.date_tournaments || {};
   data.dates.forEach(d => { STATE.datesMap[d.date] = d.count; });
+
+  // 다가오는 대회 · 예정 일정
+  const upBox = document.getElementById('upcoming-strip');
+  if (upBox) {
+    const items = (data.upcoming && data.upcoming.length)
+      ? data.upcoming.map(u => `<span class="chip" style="background:#fff;border-color:#FDD4C6;" onclick="openGameDetail(${u.id})"><strong>${esc(u.date.slice(5))}</strong> ${esc(u.team_a)} vs ${esc(u.team_b)}</span>`).join('')
+      : (data.upcoming_schedule || []).map(u => `<span class="chip" style="background:#fff;border-color:#FDD4C6;"><strong>${esc(u.date)}</strong> ${esc(u.tournament)} <em style="color:var(--accent);font-style:normal;">(${esc(u.status)})</em></span>`).join('');
+    upBox.innerHTML = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><strong style="font-size:12.5px;color:var(--accent);white-space:nowrap;">📅 다가오는 일정</strong>${items}</div>`;
+  }
+
+  // 최초 로드 시 가장 최근 경기가 있는 월로 달력 자동 맞춤
+  if (!STATE._calInitDone && data.dates.length) {
+    STATE._calInitDone = true;
+    const latest = data.dates[0].date;
+    STATE.calYear = parseInt(latest.slice(0, 4), 10);
+    STATE.calMonth = parseInt(latest.slice(5, 7), 10);
+  }
 
   // 날짜 칩 스트립
   const strip = document.getElementById('date-strip');
@@ -314,12 +332,47 @@ async function loadGames() {
   `).join('');
 }
 
-function selectDate(d) { STATE.selectedDate = d; loadGames(); }
-function filterByTournament(name) {
+function selectDate(d) {
+  STATE.selectedDate = d;
+  document.getElementById('tournament-bracket-wrap').style.display = 'none';
+  loadGames();
+}
+async function filterByTournament(name) {
   document.getElementById('g-query').value = name;
   STATE.selectedDate = null;
-  loadGames();
+  await loadGames();
+  await openTournamentBracket(name);
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+async function openTournamentBracket(name) {
+  const wrap = document.getElementById('tournament-bracket-wrap');
+  const data = await apiGet(`/api/tournaments/bracket?tournament=${encodeURIComponent(name)}`);
+  if (!data.rounds || !data.rounds.length) { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'block';
+  wrap.innerHTML = `
+    <div style="padding:14px; border:1.5px solid var(--ink); border-radius:12px; background:#fff;">
+      <div class="sec-head" style="margin-bottom:10px;">
+        <div>
+          <strong style="font-size:15px;">🏆 ${esc(data.tournament)} — 대진표 · 라운드별 매치업</strong>
+          <div class="sec-sub">총 ${data.total_games}경기 · 경기 카드 클릭 시 박스스코어 이동</div>
+        </div>
+        <button class="btn-ghost btn-sm" onclick="document.getElementById('tournament-bracket-wrap').style.display='none'; document.getElementById('g-query').value=''; loadGames();">대진표 닫기</button>
+      </div>
+      <div style="display:flex; gap:12px; overflow-x:auto; padding-bottom:6px;">
+        ${data.rounds.slice(0, 5).map(rd => `
+          <div style="min-width:230px; flex:0 0 230px; background:var(--surface-sub); border:1px solid var(--line); border-radius:10px; padding:10px;">
+            <div style="font-size:12px; font-weight:800; color:var(--accent); margin-bottom:8px;">${esc(rd.label)} (${rd.games.length})</div>
+            ${rd.games.slice(0, 6).map(g => {
+              const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
+              return `<div onclick="openGameDetail(${g.id})" style="background:#fff; border:1px solid var(--line); border-radius:7px; padding:7px 9px; margin-bottom:6px; cursor:pointer; font-size:12px;">
+                <div style="display:flex; justify-content:space-between; font-weight:${aW?'800':'500'}; color:${aW?'var(--ink)':'var(--ink-2)'};"><span>${esc(g.team_a)}</span><span>${g.score_a}</span></div>
+                <div style="display:flex; justify-content:space-between; font-weight:${bW?'800':'500'}; color:${bW?'var(--ink)':'var(--ink-2)'}; margin-top:2px;"><span>${esc(g.team_b)}</span><span>${g.score_b}</span></div>
+              </div>`;
+            }).join('')}
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
 }
 function toggleCalendar() {
   const el = document.getElementById('calendar-wrap');
@@ -336,12 +389,17 @@ function renderCalendar() {
   const firstDow = new Date(STATE.calYear, STATE.calMonth - 1, 1).getDay();
   const daysInMonth = new Date(STATE.calYear, STATE.calMonth, 0).getDate();
   let html = ['일','월','화','수','목','금','토'].map(d => `<div class="cal-dow">${d}</div>`).join('');
-  for (let i = 0; i < firstDow; i++) html += `<button class="cal-day empty"></button>`;
+  for (let i = 0; i < firstDow; i++) html += `<button class="cal-day empty" style="background:transparent;border-color:transparent;"></button>`;
   for (let d = 1; d <= daysInMonth; d++) {
     const ds = `${STATE.calYear}-${String(STATE.calMonth).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const cnt = STATE.datesMap[ds] || 0;
+    const tours = (STATE.dateToursMap && STATE.dateToursMap[ds]) || [];
     const cls = STATE.selectedDate === ds ? 'selected' : (cnt > 0 ? 'has-game' : '');
-    html += `<button class="cal-day ${cls}" onclick="selectDate('${ds}')">${d}${cnt > 0 ? ' · ' + cnt : ''}</button>`;
+    const pills = tours.slice(0, 2).map(t => `<span class="cal-tour-pill" title="${esc(t.tournament)}">${esc(t.short)}</span>`).join('');
+    html += `<button class="cal-day ${cls}" onclick="selectDate('${ds}')">
+      <div class="cal-day-top"><span>${d}</span>${cnt > 0 ? `<span class="cal-day-cnt">${cnt}</span>` : ''}</div>
+      ${pills}
+    </button>`;
   }
   document.getElementById('cal-grid').innerHTML = html;
 }

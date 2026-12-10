@@ -336,6 +336,17 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 .draw-toolbar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
 #tactical-canvas { width: 100%; max-width: 560px; border-radius: 10px; border: 1px solid var(--line); cursor: crosshair; display: block; background: #F8FAFC; }
 
+/* 달력 대회 뱃지 고도화 */
+.cal-day {
+  min-height: 62px !important; padding: 5px 4px !important; border-radius: 8px; border: 1px solid var(--line);
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; overflow: hidden;
+}
+.cal-day-top { width: 100%; display: flex; justify-content: space-between; align-items: center; }
+.cal-day-cnt { font-size: 10px; padding: 1px 4px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-weight: 800; }
+.cal-tour-pill { width: 100%; font-size: 9.5px; line-height: 1.25; padding: 2px 4px; border-radius: 4px; background: #EFF6FF; color: #1D4ED8; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-day.selected .cal-tour-pill { background: rgba(255,255,255,0.22); color: #fff; }
+.cal-day.selected .cal-day-cnt { background: rgba(255,255,255,0.25); color: #fff; }
+
 /* 푸터 & 관리자 바 */
 .footer-bar {
   max-width: 1280px; margin: 24px auto 0; padding: 16px 24px 36px;
