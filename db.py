@@ -860,14 +860,15 @@ def get_team_rankings(
 
     team_agg = {}
     for g in games:
+        g_cat = g["category"]
+        if category_filter != "전체" and g_cat != category_filter:
+            continue
         for tname, opp in ((g["team_a"], g["team_b"]), (g["team_b"], g["team_a"])):
             meta = teams_meta.get(
                 tname,
-                {"region_sido": "경기도", "region_sigungu": "미지정", "category": g["category"]},
+                {"region_sido": "경기도", "region_sigungu": "미지정", "category": g_cat},
             )
             region_full = f"{meta['region_sido']} {meta['region_sigungu']}"
-            if category_filter != "전체" and meta["category"] != category_filter:
-                continue
             if region_filter != "전체" and region_filter not in (meta["region_sido"], region_full):
                 continue
             if sido_filter != "전체" and meta["region_sido"] != sido_filter:
@@ -875,11 +876,12 @@ def get_team_rankings(
             if sigungu_filter != "전체" and meta["region_sigungu"] != sigungu_filter:
                 continue
 
+            agg_key = (tname, g_cat)
             entry = team_agg.setdefault(
-                tname,
+                agg_key,
                 {
                     "team_name": tname,
-                    "category": meta["category"],
+                    "category": g_cat,
                     "region_sido": meta["region_sido"],
                     "region_sigungu": meta["region_sigungu"],
                     "region_full": region_full,
