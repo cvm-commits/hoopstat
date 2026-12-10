@@ -990,18 +990,18 @@ if st.session_state.is_admin:
         [
             "대회 · 경기 일정",
             "순위 · 선수 검색",
-            "경기·스탯 등록 (관리자)",
+            "영상 · 기록지 등록",
             "수정 제안 & 이름 관리 (관리자)",
         ]
     )
 else:
-    tab1, tab2 = st.tabs(
+    tab1, tab2, tab4 = st.tabs(
         [
             "대회 · 경기 일정",
             "순위 · 선수 검색",
+            "영상 · 기록지 등록",
         ]
     )
-    tab4 = None
     tab5 = None
 
 # ==============================================================================
@@ -1101,6 +1101,26 @@ with tab1:
                 "협회 공식 기록지(kba-il.kr)에서 수집된 경기 결과·박스스코어 스탯은 아래에서 바로 조회하실 수 있으며, "
                 "영상 분석이 완료되면 각 기록 클릭 시 유튜브 해당 장면 바로보기 기능이 활성화됩니다."
             )
+
+        # 첨부된 공식 기록지(사진/PDF/엑셀) 또는 메모가 있는 경우 바로 확인
+        _ss_path = (game_info.get("scoresheet_path") or "").strip()
+        _ss_memo = (game_info.get("scoresheet_memo") or "").strip()
+        if _ss_path or _ss_memo:
+            with st.expander("📋 첨부된 공식 기록지 보기", expanded=False):
+                if _ss_memo:
+                    st.markdown(f"**기록지 메모:** {_ss_memo}")
+                if _ss_path and os.path.exists(_ss_path):
+                    ext = os.path.splitext(_ss_path)[1].lower()
+                    with open(_ss_path, "rb") as _sf:
+                        _ss_bytes = _sf.read()
+                    if ext in (".png", ".jpg", ".jpeg", ".webp"):
+                        st.image(_ss_bytes, caption=os.path.basename(_ss_path), use_container_width=True)
+                    st.download_button(
+                        "📥 첨부 기록지 파일 다운로드",
+                        data=_ss_bytes,
+                        file_name=os.path.basename(_ss_path),
+                        key=f"dl_ss_{game_info['id']}",
+                    )
 
         sc1, sc2 = st.columns([1.2, 1.5])
         with sc1:
@@ -1668,73 +1688,160 @@ with tab2:
 
 
 # ==============================================================================
-# 탭 3~4: 관리자 전용 (경기·스탯 등록 / 수정 제안 승인 & 선수 이름 관리)
+# 탭 3: 유저 영상 · 공식 기록지 등록 (학부모·감독·선수 누구나 이용 가능)
 # ==============================================================================
-if st.session_state.is_admin and tab4 is not None and tab5 is not None:
-    with tab4:
-        c_left, c_right = st.columns(2)
-        with c_left:
-            st.subheader("새 경기 등록 (유튜브 링크 + 지역·종별)")
-            with st.form("add_game_form"):
-                f_tour = st.text_input("대회명", placeholder="예: 2026 제천 HOOPCITY 유스챌린지")
+def _save_uploaded_scoresheet(uploaded_file, tag: str) -> str:
+    """업로드된 기록지 파일(사진/PDF/엑셀/CSV)을 uploads/scoresheets 폴더에 안전하게 저장한다."""
+    if uploaded_file is None:
+        return ""
+    up_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads", "scoresheets")
+    os.makedirs(up_dir, exist_ok=True)
+    ext = os.path.splitext(uploaded_file.name)[1].lower() or ".bin"
+    safe_ext = ext if ext in (".png", ".jpg", ".jpeg", ".webp", ".pdf", ".csv", ".xlsx", ".xls") else ".bin"
+    fname = f"scoresheet_{tag}_{int(datetime.now().timestamp())}{safe_ext}"
+    out_path = os.path.join(up_dir, fname)
+    with open(out_path, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    return out_path
+
+
+with tab4:
+    c_left, c_right = st.columns([1.25, 1.0])
+    with c_left:
+        st.subheader("새 경기 영상 · 기록지 함께 등록")
+        st.caption("유튜브 경기 영상 링크를 등록하면 일정에 바로 올라가고, 공식 기록지(사진·PDF·엑셀)를 함께 첨부하면 AI 분석 정확도가 크게 높아집니다.")
+        with st.form("add_game_form"):
+            f_tour = st.text_input("대회명 *", placeholder="예: 2026 아산시협회장기 농구대회")
+            d_c1, d_c2, d_c3 = st.columns([1.0, 1.0, 1.2])
+            with d_c1:
                 f_date = st.date_input("경기 날짜")
+            with d_c2:
                 f_cat = st.selectbox(
-                    "종별",
-                    ["유소년 U9", "유소년 U10", "유소년 U11", "유소년 U12", "유소년 U15", "동호회", "초등부", "중등부", "고등부", "대학부"],
+                    "종별 *",
+                    ["유소년 U8", "유소년 U9", "유소년 U10", "유소년 U11", "유소년 U12", "유소년 U15", "동호회", "초등부", "중등부", "고등부", "대학부"],
+                    index=2,
                 )
-                col_a1, col_a2, col_a3 = st.columns(3)
-                with col_a1:
-                    f_ta = st.text_input("팀 A", placeholder="예: 부산 더그릿")
-                with col_a2:
-                    f_ta_sido = st.text_input("팀 A 시·도", value="", placeholder="예: 부산광역시")
-                with col_a3:
-                    f_ta_sig = st.text_input("팀 A 시·군·구", value="", placeholder="예: 해운대구")
-                col_b1, col_b2, col_b3 = st.columns(3)
-                with col_b1:
-                    f_tb = st.text_input("팀 B", placeholder="예: 양주 삼성")
-                with col_b2:
-                    f_tb_sido = st.text_input("팀 B 시·도", value="", placeholder="예: 경기도")
-                with col_b3:
-                    f_tb_sig = st.text_input("팀 B 시·군·구", value="", placeholder="예: 양주시")
-                f_url = st.text_input("유튜브 영상 URL", placeholder="https://www.youtube.com/watch?v=...")
-                if st.form_submit_button("경기 등록", type="primary"):
+            with d_c3:
+                f_host_reg = st.text_input("개최 지역", placeholder="예: 충청남도 아산시")
+
+            col_a1, col_a2, col_a3 = st.columns(3)
+            with col_a1:
+                f_ta = st.text_input("팀 A *", placeholder="예: 양주 삼성")
+            with col_a2:
+                f_ta_sido = st.text_input("팀 A 시·도", value="", placeholder="예: 경기도")
+            with col_a3:
+                f_ta_sig = st.text_input("팀 A 시·군·구", value="", placeholder="예: 양주시")
+
+            col_b1, col_b2, col_b3 = st.columns(3)
+            with col_b1:
+                f_tb = st.text_input("팀 B *", placeholder="예: 부산 더그릿")
+            with col_b2:
+                f_tb_sido = st.text_input("팀 B 시·도", value="", placeholder="예: 부산광역시")
+            with col_b3:
+                f_tb_sig = st.text_input("팀 B 시·군·구", value="", placeholder="예: 해운대구")
+
+            f_url = st.text_input("유튜브 영상 URL *", placeholder="https://www.youtube.com/watch?v=...")
+            f_ss_file = st.file_uploader(
+                "공식 기록지 첨부 (선택 · 사진/PDF/엑셀/CSV)",
+                type=["png", "jpg", "jpeg", "webp", "pdf", "csv", "xlsx", "xls"],
+                key="new_game_scoresheet_file",
+            )
+            f_ss_memo = st.text_area(
+                "기록지 메모 · 최종 점수 · 선수 명단 (선택)",
+                placeholder="예: 최종 양주삼성 28:24 부산더그릿 / #10 홍길동 12점, #7 김철수 8점",
+                height=72,
+            )
+            f_submitter = st.selectbox("등록자 구분", ["학부모", "감독·코치", "선수 본인", "대회 운영진", "기타"])
+
+            if st.form_submit_button("영상 · 기록지 등록하기", type="primary", use_container_width=True):
+                if not f_tour.strip() or not f_ta.strip() or not f_tb.strip() or not f_url.strip():
+                    st.warning("대회명, 팀 A, 팀 B, 유튜브 영상 URL은 필수 입력 항목입니다.")
+                else:
                     try:
+                        saved_ss = _save_uploaded_scoresheet(f_ss_file, "new")
                         gid = db.add_game(
-                            f_tour, str(f_date), f_cat, f_ta, f_tb, f_url,
-                            region_a=(f_ta_sido, f_ta_sig), region_b=(f_tb_sido, f_tb_sig),
+                            f_tour,
+                            str(f_date),
+                            f_cat,
+                            f_ta,
+                            f_tb,
+                            f_url,
+                            region_a=(f_ta_sido, f_ta_sig),
+                            region_b=(f_tb_sido, f_tb_sig),
+                            host_region=f_host_reg,
+                            scoresheet_path=saved_ss,
+                            scoresheet_memo=f_ss_memo,
+                            submitted_by=f_submitter,
+                            analysis_status="분석중",
                         )
-                        st.success(f"경기 등록 완료! (ID: {gid})")
+                        st.success(f"등록 완료! (경기 ID #{gid}) — 대회·일정 탭에 '분석 진행중'으로 바로 올라갔습니다.")
                         st.rerun()
                     except Exception as ex:
                         st.error(f"등록 실패: {ex}")
 
-        with c_right:
-            st.subheader("스탯 이벤트 1건 추가")
-            games_list = db.get_all_games()
-            if games_list:
-                g_map = {f"[{g['game_date']}] {g['tournament']} ({g['team_a']} vs {g['team_b']})": g for g in games_list}
-                picked_g = g_map[st.selectbox("대상 경기", list(g_map.keys()), key="add_ev_game")]
-                with st.form("add_event_form"):
-                    e_team = st.selectbox("팀", [picked_g["team_a"], picked_g["team_b"]])
-                    e_no = st.text_input("등번호", placeholder="예: 10")
-                    e_type = st.selectbox(
-                        "기록 종류",
-                        ["2점", "2점실패", "3점", "3점실패", "자유투", "자유투실패", "리바운드", "어시스트", "스틸", "블록", "턴오버", "파울유도", "파울"],
-                    )
-                    ec1, ec2 = st.columns(2)
-                    with ec1:
-                        e_min = st.number_input("분", min_value=0, max_value=180, value=20)
-                    with ec2:
-                        e_sec = st.number_input("초", min_value=0, max_value=59, value=0)
-                    e_memo = st.text_input("메모", placeholder="예: 2Q 탑 3점슛 성공")
-                    if st.form_submit_button("기록 추가", type="primary"):
-                        if not e_no.strip():
-                            st.warning("등번호를 입력해 주세요.")
-                        else:
-                            db.add_event(picked_g["id"], e_team, e_no, e_type, int(e_min) * 60 + int(e_sec), e_memo)
-                            st.success("스탯 기록 추가 완료!")
-                            st.rerun()
+    with c_right:
+        st.subheader("기존 경기에 기록지 추가 첨부")
+        st.caption("이미 등록된 경기의 공식 기록지(사진·PDF·엑셀)나 선수 명단을 가지고 계시면 바로 덧붙여 주실 수 있습니다.")
+        games_list = db.get_all_games()
+        if games_list:
+            g_map = {
+                f"[{g['game_date']}] {g['tournament']} ({g['team_a']} vs {g['team_b']}){' · 기록지있음' if g.get('scoresheet_path') else ''}": g
+                for g in games_list
+            }
+            picked_g_ss = g_map[st.selectbox("기록지를 첨부할 경기 선택", list(g_map.keys()), key="attach_ss_game")]
+            with st.form("attach_scoresheet_form"):
+                att_file = st.file_uploader(
+                    "기록지 파일 업로드 (사진/PDF/엑셀/CSV)",
+                    type=["png", "jpg", "jpeg", "webp", "pdf", "csv", "xlsx", "xls"],
+                    key="attach_ss_file",
+                )
+                att_memo = st.text_area(
+                    "기록지 메모 · 선수 명단",
+                    value=picked_g_ss.get("scoresheet_memo") or "",
+                    placeholder="예: #12 김민준, #7 이서준 등 등번호별 선수명 또는 공식 점수 메모",
+                    height=80,
+                )
+                if st.form_submit_button("기록지 첨부 저장", type="primary", use_container_width=True):
+                    if att_file is None and not att_memo.strip():
+                        st.warning("기록지 파일이나 메모 중 하나 이상 입력해 주세요.")
+                    else:
+                        saved_att = _save_uploaded_scoresheet(att_file, f"g{picked_g_ss['id']}")
+                        db.update_game_scoresheet(picked_g_ss["id"], saved_att, att_memo)
+                        st.success("해당 경기에 공식 기록지가 안전하게 첨부되었습니다!")
+                        st.rerun()
 
+        # 관리자 모드일 때만 우측 하단에 스탯 1건 수동 추가 도구 노출
+        if st.session_state.is_admin and games_list:
+            st.divider()
+            st.subheader("스탯 이벤트 1건 수동 추가 (관리자)")
+            g_map_ev = {f"[{g['game_date']}] {g['tournament']} ({g['team_a']} vs {g['team_b']})": g for g in games_list}
+            picked_g = g_map_ev[st.selectbox("대상 경기", list(g_map_ev.keys()), key="add_ev_game")]
+            with st.form("add_event_form"):
+                e_team = st.selectbox("팀", [picked_g["team_a"], picked_g["team_b"]])
+                e_no = st.text_input("등번호", placeholder="예: 10")
+                e_type = st.selectbox(
+                    "기록 종류",
+                    ["2점", "2점실패", "3점", "3점실패", "자유투", "자유투실패", "리바운드", "어시스트", "스틸", "블록", "턴오버", "파울유도", "파울"],
+                )
+                ec1, ec2 = st.columns(2)
+                with ec1:
+                    e_min = st.number_input("분", min_value=0, max_value=180, value=20)
+                with ec2:
+                    e_sec = st.number_input("초", min_value=0, max_value=59, value=0)
+                e_memo = st.text_input("메모", placeholder="예: 2Q 탑 3점슛 성공")
+                if st.form_submit_button("기록 추가", type="primary"):
+                    if not e_no.strip():
+                        st.warning("등번호를 입력해 주세요.")
+                    else:
+                        db.add_event(picked_g["id"], e_team, e_no, e_type, int(e_min) * 60 + int(e_sec), e_memo)
+                        st.success("스탯 기록 추가 완료!")
+                        st.rerun()
+
+
+# ==============================================================================
+# 탭 4: 관리자 전용 (수정 제안 승인 & 선수 이름 관리)
+# ==============================================================================
+if st.session_state.is_admin and tab5 is not None:
     with tab5:
         st.subheader("학부모·코치 등번호 수정 제안")
         if message := st.session_state.pop("correction_result", None):

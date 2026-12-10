@@ -157,13 +157,16 @@ def init_db():
         """
     )
 
-    # games/players 테이블 확장 컬럼 마이그레이션 (분석 상태, 공식 스코어, 라운드 라벨, 개최 지역, 출생연도)
+    # games/players 테이블 확장 컬럼 마이그레이션 (분석 상태, 공식 스코어, 라운드 라벨, 개최 지역, 출생연도, 기록지 첨부)
     for col_sql in [
         "ALTER TABLE games ADD COLUMN analysis_status TEXT DEFAULT '완료'",
         "ALTER TABLE games ADD COLUMN score_a_official INTEGER DEFAULT NULL",
         "ALTER TABLE games ADD COLUMN score_b_official INTEGER DEFAULT NULL",
         "ALTER TABLE games ADD COLUMN round_label TEXT DEFAULT ''",
         "ALTER TABLE games ADD COLUMN host_region TEXT DEFAULT ''",
+        "ALTER TABLE games ADD COLUMN scoresheet_path TEXT DEFAULT ''",
+        "ALTER TABLE games ADD COLUMN scoresheet_memo TEXT DEFAULT ''",
+        "ALTER TABLE games ADD COLUMN submitted_by TEXT DEFAULT ''",
         "ALTER TABLE players ADD COLUMN birth_year INTEGER DEFAULT NULL",
     ]:
         try:
@@ -1191,20 +1194,52 @@ def get_game_events(game_id: int):
     return [dict(r) for r in rows]
 
 
-def add_game(tournament, game_date, category, team_a, team_b, youtube_url, region_a=("경기도", "미지정"), region_b=("경기도", "미지정")) -> int:
-    """새 경기와 팀 지역 메타데이터를 DB에 추가한다."""
+def add_game(
+    tournament,
+    game_date,
+    category,
+    team_a,
+    team_b,
+    youtube_url,
+    region_a=("", ""),
+    region_b=("", ""),
+    host_region="",
+    scoresheet_path="",
+    scoresheet_memo="",
+    submitted_by="",
+    analysis_status="분석중",
+) -> int:
+    """새 경기와 팀 지역 메타데이터·첨부 기록지 정보를 DB에 추가한다."""
     yt_id = extract_youtube_id(youtube_url)
     if not yt_id:
         raise ValueError("올바른 유튜브 URL이 아닙니다.")
-    upsert_team(team_a, region_a[0], region_a[1], category)
-    upsert_team(team_b, region_b[0], region_b[1], category)
 
+    # 시·도가 입력된 경우에만 팀 지역을 업데이트하고, 비어있으면 기존 팀 정보를 보존한다.
     conn = get_connection()
     cur = conn.cursor()
+    for tname, reg in [(team_a.strip(), region_a), (team_b.strip(), region_b)]:
+        sido = (reg[0] or "").strip() if reg else ""
+        sigungu = (reg[1] or "").strip() if reg else ""
+        existing = cur.execute("SELECT id FROM teams WHERE team_name = ?", (tname,)).fetchone()
+        if existing:
+            if sido:
+                cur.execute(
+                    "UPDATE teams SET region_sido = ?, region_sigungu = ? WHERE team_name = ?",
+                    (sido, sigungu or "미지정", tname),
+                )
+        else:
+            cur.execute(
+                "INSERT INTO teams (team_name, region_sido, region_sigungu, category) VALUES (?, ?, ?, ?)",
+                (tname, sido or "미지정", sigungu or "미지정", category.strip()),
+            )
+
     cur.execute(
         """
-        INSERT INTO games (tournament, game_date, category, team_a, team_b, youtube_url, youtube_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO games (
+            tournament, game_date, category, team_a, team_b, youtube_url, youtube_id,
+            created_at, analysis_status, host_region, scoresheet_path, scoresheet_memo, submitted_by
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             tournament.strip(),
@@ -1215,12 +1250,34 @@ def add_game(tournament, game_date, category, team_a, team_b, youtube_url, regio
             youtube_url.strip(),
             yt_id,
             datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            analysis_status,
+            (host_region or "").strip(),
+            (scoresheet_path or "").strip(),
+            (scoresheet_memo or "").strip(),
+            (submitted_by or "").strip(),
         ),
     )
     gid = cur.lastrowid
     conn.commit()
     conn.close()
     return gid
+
+
+def update_game_scoresheet(game_id: int, scoresheet_path: str = "", scoresheet_memo: str = ""):
+    """기존 등록 경기에 공식 기록지 파일 경로와 메모를 첨부한다."""
+    conn = get_connection()
+    if scoresheet_path:
+        conn.execute(
+            "UPDATE games SET scoresheet_path = ?, scoresheet_memo = CASE WHEN ? != '' THEN ? ELSE scoresheet_memo END WHERE id = ?",
+            (scoresheet_path.strip(), scoresheet_memo.strip(), scoresheet_memo.strip(), game_id),
+        )
+    elif scoresheet_memo.strip():
+        conn.execute(
+            "UPDATE games SET scoresheet_memo = ? WHERE id = ?",
+            (scoresheet_memo.strip(), game_id),
+        )
+    conn.commit()
+    conn.close()
 
 
 def add_event(game_id: int, team_name: str, jersey_no: str, event_type: str, timestamp_sec: int, memo: str = "", source: str = "직접입력"):
