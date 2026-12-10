@@ -314,10 +314,13 @@ def get_teams_directory(
     teams = get_all_teams()
     rankings = get_team_rankings(category_filter="전체", sido_filter="전체")
 
-    # 팀명별 전체 전적 합산 (다연령 클럽의 경우 모든 종별 경기 합산)
+    # 팀명별 전체 전적 + 실제 출전 종별 집합(다연령 클럽의 U10/U12/U15 검색 지원)
     rec_map = {}
+    team_cats_map = {}
     for r in rankings:
         t = r["team_name"]
+        if r.get("category"):
+            team_cats_map.setdefault(t, set()).add(r["category"])
         entry = rec_map.setdefault(
             t,
             {"games": 0, "wins": 0, "losses": 0, "draws": 0, "pts_for": 0, "pts_against": 0},
@@ -336,6 +339,7 @@ def get_teams_directory(
         tsido = (t.get("region_sido") or "미지정").strip()
         tsig = (t.get("region_sigungu") or "").strip()
         tcat = (t.get("category") or "").strip()
+        played_cats = team_cats_map.get(t["team_name"], set()) | ({tcat} if tcat else set())
         if team_type != "전체":
             if team_type == "엘리트 (학교운동부·전문클럽)":
                 if ttype not in ("학교운동부", "전문클럽"):
@@ -344,7 +348,7 @@ def get_teams_directory(
                 continue
         if sido != "전체" and tsido != sido:
             continue
-        if category != "전체" and tcat != category:
+        if category != "전체" and category not in played_cats:
             continue
         reg_full = f"{tsido} {tsig}".strip() if tsig and tsig != "미지정" else tsido
         if q:

@@ -28,6 +28,14 @@ TEAM_TYPE_COLORS = {
     "동호회": "#047857",
 }
 
+TEAM_TYPE_LABELS = {
+    "학교운동부": "엘리트 학교 (농구부)",
+    "전문클럽": "엘리트 클럽 (전문등록)",
+    "유소년클럽": "유소년 클럽 (농구교실)",
+    "학교스포츠클럽": "학교스포츠클럽",
+    "동호회": "동호회 (사회인)",
+}
+
 
 def render_teams_map(teams: list):
     """검색된 팀의 위치와 전적을 Leaflet 지도에 표시한다."""
@@ -42,12 +50,13 @@ def render_teams_map(teams: list):
 
         has_record = team["games"] > 0
         average = f" · 평균 {team['avg_pts']:.1f}점" if has_record else ""
+        t_raw = team["team_type"]
         markers.append({
             "coords": [lat, lng],
-            "color": TEAM_TYPE_COLORS.get(team["team_type"], "#526071"),
+            "color": TEAM_TYPE_COLORS.get(t_raw, "#526071"),
             "hasRecord": has_record,
             "name": team["team_name"],
-            "type": team["team_type"],
+            "type": TEAM_TYPE_LABELS.get(t_raw, t_raw),
             "category": f"{team['category'] or '종별 미지정'} · {team['gender']}",
             "address": team["address"],
             "record": team["record_str"] + average,
@@ -60,10 +69,11 @@ def render_teams_map(teams: list):
     else:
         tile_url = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 
+    legend_display = {TEAM_TYPE_LABELS.get(k, k): v for k, v in TEAM_TYPE_COLORS.items()}
     # JSON이 스크립트 태그를 닫지 못하게 하고 팝업에는 텍스트 노드로 넣는다.
     data = json.dumps({
         "markers": markers,
-        "legend": TEAM_TYPE_COLORS,
+        "legend": legend_display,
         "tileUrl": tile_url,
         "carto": bool(carto_key),
     }).replace("<", r"\u003c")

@@ -1730,22 +1730,58 @@ with tab2:
 # ==============================================================================
 with tab3:
     team_types = list(pro_features.TEAM_TYPE_COLORS)
+    type_label_map = {
+        "전체": "전체",
+        "엘리트 학교 (초·중·고·대 농구부)": "학교운동부",
+        "엘리트 클럽 (전문선수 등록)": "전문클럽",
+        "유소년 클럽 (농구교실)": "유소년클럽",
+        "학교스포츠클럽 (학교 동아리)": "학교스포츠클럽",
+        "동호회 (사회인)": "동호회",
+    }
     directory_teams = db.get_all_teams()
     regions = sorted({(team.get("region_sido") or "미지정").strip() for team in directory_teams})
-    categories = sorted({(team.get("category") or "").strip() for team in directory_teams} - {""})
-    type_col, region_col, category_col, search_col = st.columns([1.35, 1, 1, 1.3])
-    dir_type = type_col.selectbox("소속 유형", ["전체", "엘리트 (학교운동부·전문클럽)", *team_types], key="map_type")
+
+    type_col, category_col, region_col, search_col = st.columns([1.45, 1.15, 1.0, 1.25])
+    dir_type_lbl = type_col.selectbox("소속 유형", list(type_label_map.keys()), key="map_type")
+    dir_type = type_label_map[dir_type_lbl]
+
+    # 소속 유형에 맞춰 엘리트(초·중·고·대학부) / 클럽(U8~U15 연령별) 전용 세부 필터 자동 제공
+    if dir_type == "학교운동부":
+        cat_label = "엘리트 종별 (초·중·고·대)"
+        cat_choices = ["전체", "초등부", "중등부", "고등부", "대학부"]
+    elif dir_type in ("전문클럽", "유소년클럽"):
+        cat_label = "클럽 연령대 (U별)"
+        cat_choices = ["전체", "유소년 U8", "유소년 U9", "유소년 U10", "유소년 U11", "유소년 U12", "유소년 U15"]
+    elif dir_type == "학교스포츠클럽":
+        cat_label = "세부 종별"
+        cat_choices = ["전체", "유소년 U12", "유소년 U15", "학교스포츠클럽"]
+    elif dir_type == "동호회":
+        cat_label = "세부 종별"
+        cat_choices = ["전체", "동호회"]
+    else:
+        cat_label = "세부 종별 · 연령 (초/중/고/대 · U별)"
+        cat_choices = [
+            "전체",
+            "초등부", "중등부", "고등부", "대학부",
+            "유소년 U8", "유소년 U9", "유소년 U10", "유소년 U11", "유소년 U12", "유소년 U15",
+            "학교스포츠클럽", "동호회",
+        ]
+
+    dir_category = category_col.selectbox(cat_label, cat_choices, key="map_category")
     dir_sido = region_col.selectbox("지역 (시·도)", ["전체", *regions], key="map_region")
-    dir_category = category_col.selectbox("종별", ["전체", *categories], key="map_category")
-    dir_query = search_col.text_input("팀명 · 지역 검색", key="map_query")
+    dir_query = search_col.text_input("팀명 · 지역 검색", placeholder="예: 용산고, 아산, 삼성", key="map_query")
 
     dir_teams = db.get_teams_directory(dir_type, dir_sido, dir_category, dir_query)
     type_counts = {team_type: 0 for team_type in team_types}
     for team in dir_teams:
         team_type = team["team_type"]
         type_counts[team_type] = type_counts.get(team_type, 0) + 1
-    count_line = " · ".join(f"{team_type} {count}팀" for team_type, count in type_counts.items())
-    st.caption(f"**검색 결과 {len(dir_teams)}팀** · {count_line}")
+    count_line = " · ".join(
+        f"{pro_features.TEAM_TYPE_LABELS.get(team_type, team_type)} {count}팀"
+        for team_type, count in type_counts.items()
+        if count > 0
+    )
+    st.caption(f"**검색 결과 {len(dir_teams)}팀**" + (f" · {count_line}" if count_line else ""))
     pro_features.render_teams_map(dir_teams)
 
     st.subheader("팀 디렉토리 & 전적 · 입단/진학 안내")
@@ -1756,7 +1792,7 @@ with tab3:
             pd.DataFrame([
                 {
                     "팀명": team["team_name"],
-                    "소속 유형": team["team_type"],
+                    "소속 유형": pro_features.TEAM_TYPE_LABELS.get(team["team_type"], team["team_type"]),
                     "종별": team["category"] or "—",
                     "성별": team["gender"],
                     "지역": team["region_full"],
