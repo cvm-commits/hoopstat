@@ -885,6 +885,18 @@ async function openPlayerDetail(playerId, gameId = null) {
     </div>`;
   } else offMount.innerHTML = '';
 
+  // 선수 출전 경기 선택 바 (2경기 이상일 때 상단에 노출해 경기별 스탯/타임라인 전환)
+  const gpBox = document.getElementById('player-game-picker');
+  const gl = data.game_log || [];
+  if (gl.length > 1) {
+    gpBox.style.display = 'block';
+    document.getElementById('player-game-chips').innerHTML =
+      `<button class="chip ${!gameId ? 'accent-active' : ''}" onclick="openPlayerDetail(${playerId}, null)">전체 경기 (${gl.length}경기)</button>` +
+      gl.map(g => `<button class="chip ${String(gameId) === String(g.game_id) ? 'accent-active' : ''}" onclick="openPlayerDetail(${playerId}, ${g.game_id})">${esc(g.game_date.slice(5))} vs ${esc(g.opponent)} (${g.total_pts}점)</button>`).join('');
+  } else {
+    gpBox.style.display = 'none';
+  }
+
   renderPlayerStatFilterButtons();
   renderPlayerTimeline();
   renderPlayerCamBar();
@@ -932,6 +944,18 @@ function renderPlayerStatFilterButtons() {
 
 function setPlayerStatFilter(code) {
   STATE.playerStatFilter = (STATE.playerStatFilter === code && code !== '전체') ? '전체' : code;
+  // 선수 출전 경기 선택 바 (2경기 이상일 때 상단에 노출해 경기별 스탯/타임라인 전환)
+  const gpBox = document.getElementById('player-game-picker');
+  const gl = data.game_log || [];
+  if (gl.length > 1) {
+    gpBox.style.display = 'block';
+    document.getElementById('player-game-chips').innerHTML =
+      `<button class="chip ${!gameId ? 'accent-active' : ''}" onclick="openPlayerDetail(${playerId}, null)">전체 경기 (${gl.length}경기)</button>` +
+      gl.map(g => `<button class="chip ${String(gameId) === String(g.game_id) ? 'accent-active' : ''}" onclick="openPlayerDetail(${playerId}, ${g.game_id})">${esc(g.game_date.slice(5))} vs ${esc(g.opponent)} (${g.total_pts}점)</button>`).join('');
+  } else {
+    gpBox.style.display = 'none';
+  }
+
   renderPlayerStatFilterButtons();
   renderPlayerTimeline();
 }
