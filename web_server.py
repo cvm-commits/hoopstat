@@ -289,6 +289,43 @@ def api_team_rankings(category: str = "전체", sido: str = "전체"):
     }
 
 
+@app.get("/api/teams/roster")
+def api_team_roster(category: str = "전체", team_name: str = "", query: str = ""):
+    """단계별 3단 선수 선택기(종별 -> 팀 -> 팀 로스터)용 초고속 API."""
+    conn = db.get_conn()
+    if not team_name.strip():
+        params = []
+        where = ["p.jersey_no NOT IN ('미상','벤치','팀')"]
+        if category and category != "전체":
+            where.append("COALESCE(t.category,'') = ?")
+            params.append(category)
+        if query.strip():
+            where.append("p.team_name LIKE ?")
+            params.append(f"%{query.strip()}%")
+        sql = f"""
+            SELECT p.team_name, COALESCE(t.category,'미지정') AS category,
+                   COUNT(DISTINCT p.id) AS player_cnt
+            FROM players p
+            LEFT JOIN teams t ON p.team_name = t.team_name
+            WHERE {' AND '.join(where)}
+            GROUP BY p.team_name
+            ORDER BY player_cnt DESC, p.team_name ASC
+            LIMIT 80
+        """
+        teams = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        conn.close()
+        return {"teams": teams}
+    conn.close()
+    rows = db.get_player_stats_summary(
+        team_filter=team_name.strip(),
+        include_unknown=False,
+        sort_by="득점순",
+        rank_mode="평균",
+    )
+    rows = [_attach_pro_badge(r) for r in rows]
+    return {"team_name": team_name.strip(), "players": rows}
+
+
 @app.get("/api/rankings/regions")
 def api_region_rankings(level: str = "시·도별", category: str = "전체", sido: str = "전체"):
     rows = db.get_region_rankings(category_filter=category, sido_filter=sido, level=level)

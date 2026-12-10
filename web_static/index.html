@@ -244,15 +244,19 @@
 
         <!-- 2-2.5. 반코트 샷 차트 탐색기 -->
         <div id="rsub-shotchart" class="rsub-pane" style="display:none;">
-          <div class="sec-sub" style="margin-bottom:10px;">선수명·팀명·등번호로 바로 검색해서 선택하면 반코트 야투 분포와 구역별 성공률을 즉시 확인합니다.</div>
-          <div class="filter-bar-3" style="margin-bottom:8px;">
+          <div class="sec-sub" style="margin-bottom:10px;"><strong>종별 → 우리 팀 → 등번호</strong> 순서로 고르거나, 선수명을 바로 검색해서 반코트 샷 차트를 확인하세요.</div>
+          <div class="filter-bar" style="margin-bottom:8px;">
             <div class="field">
-              <label>선수 · 팀 검색</label>
-              <input id="rsc-search" type="text" placeholder="예: 윤지원, 에디, 용산고, 송림초" oninput="debouncedShotSearch()">
+              <label>1. 종별 선택</label>
+              <select id="rsc-cat" onchange="loadStepTeams('rsc')"><option value="전체">전체</option></select>
             </div>
             <div class="field">
-              <label>종별</label>
-              <select id="rsc-cat" onchange="searchShotPlayers()"><option value="전체">전체</option></select>
+              <label>2. 팀 선택 (로스터 보기)</label>
+              <select id="rsc-team" onchange="loadStepRoster('rsc')"><option value="">-- 팀을 고르세요 --</option></select>
+            </div>
+            <div class="field">
+              <label>또는 빠른 이름 검색</label>
+              <input id="rsc-search" type="text" placeholder="예: 윤지원, 에디, 송림초" oninput="debouncedShotSearch()">
             </div>
             <div class="field">
               <label>슛 유형</label>
@@ -261,7 +265,7 @@
           </div>
           <div id="rsc-results" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;"></div>
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
-            <div id="rsc-selected-label" style="font-size:14px; font-weight:800;">선수를 검색해 선택하세요</div>
+            <div id="rsc-selected-label" style="font-size:14px; font-weight:800;">팀을 고르거나 선수를 검색해 선택하세요</div>
             <button class="btn-dark btn-sm" onclick="openSelectedRankShotPlayer()">선택 선수 상세 스튜디오 →</button>
           </div>
           <div class="studio-grid">
@@ -273,24 +277,28 @@
         <!-- 2-3. 팀 · 선수 6각 레이더 비교 -->
         <div id="rsub-radar" class="rsub-pane" style="display:none;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-            <div class="sec-sub">비교할 선수를 검색해서 최대 4명까지 추가하면 6각 레이더 차트(득점·야투·리바·어시·스틸·공헌도)로 바로 비교합니다.</div>
+            <div class="sec-sub"><strong>종별 → 팀 → 선수 클릭</strong>으로 최대 4명을 담거나, 순위표·경기 박스스코어의 <strong>[+ 비교]</strong> 버튼으로 담아 바로 비교하세요.</div>
             <button class="btn-primary btn-sm" onclick="presetProMatchup()">PRO 선배(에디 다니엘) vs 내 스탯 세팅</button>
           </div>
           <!-- 선택된 비교 선수 칩 -->
           <div id="radar-selected-chips" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:10px; min-height:46px; align-items:center;"></div>
-          <!-- 실시간 선수 검색 추가 바 -->
-          <div class="filter-bar-3" style="grid-template-columns:2fr 1fr auto; margin-bottom:8px;">
+          <!-- 3단 팀->로스터 선택 + 빠른 검색 바 -->
+          <div class="filter-bar" style="margin-bottom:8px;">
             <div class="field">
-              <label>비교할 선수 검색 (이름 · 팀명 · 등번호)</label>
-              <input id="radar-search" type="text" placeholder="예: 에디 다니엘, 윤지원, 김서진, 경복고" oninput="debouncedRadarSearch()">
+              <label>1. 종별 선택</label>
+              <select id="radar-cat" onchange="loadStepTeams('radar')"><option value="전체">전체</option></select>
             </div>
             <div class="field">
-              <label>종별 필터</label>
-              <select id="radar-cat" onchange="searchRadarPlayers()"><option value="전체">전체</option></select>
+              <label>2. 팀 선택 (로스터 보기)</label>
+              <select id="radar-team" onchange="loadStepRoster('radar')"><option value="">-- 팀을 고르세요 --</option></select>
             </div>
             <div class="field">
-              <label>&nbsp;</label>
-              <button class="btn-ghost" onclick="clearRadarSelection()">초기화</button>
+              <label>또는 빠른 이름 검색</label>
+              <input id="radar-search" type="text" placeholder="예: 에디, 윤지원, 김서진" oninput="debouncedRadarSearch()">
+            </div>
+            <div class="field">
+              <label>비교함 관리</label>
+              <button class="btn-ghost" style="width:100%;" onclick="clearRadarSelection()">선택 초기화</button>
             </div>
           </div>
           <div id="radar-search-results" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;"></div>
@@ -662,6 +670,13 @@
       <button class="btn-ghost" style="width:100%; margin-bottom:10px;" onclick="copyKakaoStatText()">카톡 텍스트 + 링크 복사</button>
       <pre id="share-kakao-preview" style="margin:0; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-family:inherit; font-size:12px; color:var(--ink-2); white-space:pre-wrap; line-height:1.5;"></pre>
     </div>
+  </div>
+
+  <!-- 하단 플로팅 비교함 트레이 (어디서나 [+ 비교] 클릭 시 노출) -->
+  <div id="floating-compare-bar" style="display:none; position:fixed; left:50%; bottom:20px; transform:translateX(-50%); z-index:900; background:#14181F; color:#fff; padding:10px 16px; border-radius:99px; box-shadow:0 12px 32px rgba(0,0,0,0.32); align-items:center; gap:12px; max-width:92vw; flex-wrap:wrap;">
+    <span id="fcb-text" style="font-size:13px; font-weight:700;">비교함 0명</span>
+    <button class="btn-primary btn-sm" onclick="goCompareFromTray()">6각 레이더 비교하기 →</button>
+    <button class="btn-ghost btn-sm" style="background:transparent; color:#9AA2AC; border-color:#334155;" onclick="clearRadarSelection()">비우기</button>
   </div>
 
   <div class="toast" id="toast"></div>
