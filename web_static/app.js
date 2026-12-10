@@ -357,9 +357,41 @@ function switchRankSub(name, btn) {
   document.getElementById('rsub-' + name).style.display = 'block';
   if (name === 'players') loadPlayerRankings();
   if (name === 'teams') loadTeamRankings();
+  if (name === 'shotchart') initRankShotChart();
   if (name === 'radar') initRadarCompare();
   if (name === 'regions') loadRegionRankings();
   if (name === 'official') loadOfficialRecords();
+}
+
+/* 2-2.5. 순위 탭 내 반코트 샷 차트 탐색기 */
+async function initRankShotChart() {
+  if (!STATE.allRankedPlayers.length) await loadPlayerRankings();
+  const sel = document.getElementById('rsc-player');
+  const prev = sel.value;
+  const list = STATE.allRankedPlayers.slice(0, 60);
+  sel.innerHTML = list.map(p => `<option value="${p.player_id}">${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)} (${p.total_pts}점 · ${esc(p.category)})</option>`).join('');
+  if (prev && list.some(p => String(p.player_id) === String(prev))) sel.value = prev;
+  await loadRankShotChart();
+}
+async function loadRankShotChart() {
+  const pid = document.getElementById('rsc-player').value;
+  if (!pid) return;
+  const data = await apiGet(`/api/players/${pid}`);
+  STATE.rankShotPlayerData = data;
+  renderRankShotChart();
+}
+function renderRankShotChart() {
+  const data = STATE.rankShotPlayerData;
+  if (!data) return;
+  const stype = document.getElementById('rsc-type').value;
+  let evs = (data.all_events_for_shot || []).filter(e => ['2점','2점실패','3점','3점실패'].includes(e.event_type));
+  if (stype === '2pt') evs = evs.filter(e => e.event_type.startsWith('2점'));
+  if (stype === '3pt') evs = evs.filter(e => e.event_type.startsWith('3점'));
+  renderShotChartInto(evs, 'rsc-svg-mount', 'rsc-zone-table', data.player);
+}
+function openSelectedRankShotPlayer() {
+  const pid = document.getElementById('rsc-player').value;
+  if (pid) openPlayerDetail(parseInt(pid, 10));
 }
 
 async function loadPlayerRankings() {
@@ -660,7 +692,10 @@ function renderShotChart() {
   if (mode === 'game' && sub !== 'all') evs = evs.filter(e => String(e.game_id) === String(sub));
   if (stype === '2pt') evs = evs.filter(e => e.event_type.startsWith('2점'));
   if (stype === '3pt') evs = evs.filter(e => e.event_type.startsWith('3점'));
+  renderShotChartInto(evs, 'shot-svg-mount', 'shot-zone-table');
+}
 
+function renderShotChartInto(evs, svgMountId, tableMountId, playerMeta) {
   const zones = { '페인트존': {m:0,a:0}, '미들레인지': {m:0,a:0}, '3점 윙/코너': {m:0,a:0}, '3점 탑': {m:0,a:0} };
   const dots = evs.map((e, i) => {
     const made = e.event_type === '2점' || e.event_type === '3점';
@@ -686,7 +721,7 @@ function renderShotChart() {
       : `<text x="${x}" y="${y+4}" text-anchor="middle" font-size="11" font-weight="900" fill="#64748B">×</text>`;
   }).join('');
 
-  document.getElementById('shot-svg-mount').innerHTML = `
+  document.getElementById(svgMountId).innerHTML = `
     <svg viewBox="0 0 360 280" style="width:100%; max-width:400px; background:#F8FAFC; border:1px solid #E5E8EB; border-radius:10px;">
       <rect x="10" y="10" width="340" height="260" fill="none" stroke="#94A3B8" stroke-width="2"/>
       <rect x="125" y="10" width="110" height="110" fill="#FFF2ED" stroke="#94A3B8" stroke-width="1.5"/>
@@ -696,7 +731,10 @@ function renderShotChart() {
     </svg>
     <div class="sec-sub" style="margin-top:6px;">● 성공 (오렌지) · × 실패 (회색) · 총 ${evs.length}개 야투</div>`;
 
-  document.getElementById('shot-zone-table').innerHTML = `
+  const hdr = playerMeta ? `<div style="margin-bottom:10px; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-size:13px;">
+    <strong>#${esc(playerMeta.jersey_no)} ${esc(playerMeta.name_display)}</strong> · ${esc(playerMeta.team_name)} (${esc(playerMeta.category)}) · 야투 <strong>${esc(playerMeta.fg_str)}</strong> · 3점 <strong>${esc(playerMeta.fg3_str)}</strong>
+  </div>` : '';
+  document.getElementById(tableMountId).innerHTML = hdr + `
     <table class="box">
       <thead><tr><th class="l">구역</th><th>성공 / 시도</th><th>성공률</th></tr></thead>
       <tbody>${Object.entries(zones).map(([k, v]) => `<tr><td class="l"><strong>${k}</strong></td><td>${v.m} / ${v.a}</td><td class="pts-b">${v.a ? (v.m*100/v.a).toFixed(1) + '%' : '-'}</td></tr>`).join('')}</tbody>
@@ -781,6 +819,178 @@ function renderPlayerGameLog() {
     </table>` : '';
 }
 
+/* 스탯카드 공유 미리보기 모달 (바이럴 트레이딩 카드) */
+function openShareCardModal() {
+  const data = STATE.currentPlayerData;
+  if (!data) return;
+  const p = data.player;
+  renderShareCardCanvas(p, data.all_events_for_shot || []);
+  const url = `${window.location.origin}/?player_id=${p.player_id}`;
+  document.getElementById('share-kakao-preview').textContent =
+    `🏀 [HoopStat 공식 스탯카드]\n${p.team_name} #${p.jersey_no} ${p.name_display} (${p.category})\n• 득점 ${p.total_pts}점 (평균 ${p.ppg}점) | 야투 ${p.fg_str}\n• 리바 ${p.reb} | 어시 ${p.ast} | 스틸 ${p.stl} | 공헌도 EFF ${p.eff}\n▶ 영상 하이라이트 & 샷차트 보기:\n${url}`;
+  document.getElementById('modal-share-card').classList.add('open');
+}
+
+function renderShareCardCanvas(p, allEvents) {
+  const cvs = document.getElementById('share-card-canvas');
+  const ctx = cvs.getContext('2d');
+  const W = cvs.width, H = cvs.height;
+
+  // 다크 코트 그라데이션 배경
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#0F1419');
+  bg.addColorStop(1, '#1B2330');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // 상단 코트 오렌지 포인트 바
+  ctx.fillStyle = '#E8501A';
+  ctx.fillRect(0, 0, W, 14);
+
+  // 배경 미세 농구 코트 라인 워터마크
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(W - 90, 150, 140, 0, Math.PI * 2); ctx.stroke();
+
+  // 상단 브랜드 & 종별 배지
+  ctx.fillStyle = '#E8501A';
+  ctx.font = '900 22px Pretendard, sans-serif';
+  ctx.fillText('HOOPSTAT', 44, 64);
+  ctx.fillStyle = '#9AA2AC';
+  ctx.font = '700 16px Pretendard, sans-serif';
+  ctx.fillText('OFFICIAL PLAYER CARD', 176, 63);
+
+  // 종별 태그 우측 상단
+  const catTxt = p.category || '농구';
+  ctx.font = '800 18px Pretendard, sans-serif';
+  const cw = ctx.measureText(catTxt).width + 28;
+  ctx.fillStyle = 'rgba(232,80,26,0.22)';
+  ctx.fillRect(W - 44 - cw, 38, cw, 34);
+  ctx.fillStyle = '#FF8A65';
+  ctx.fillText(catTxt, W - 44 - cw + 14, 61);
+
+  // 등번호 빅 배지 + 선수명
+  ctx.fillStyle = '#E8501A';
+  ctx.fillRect(44, 108, 128, 128);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 62px Pretendard, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('#' + String(p.jersey_no || '0'), 108, 194);
+  ctx.textAlign = 'left';
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 54px Pretendard, sans-serif';
+  ctx.fillText(String(p.name_display || '미등록').slice(0, 8), 196, 166);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '700 24px Pretendard, sans-serif';
+  ctx.fillText(`${p.team_name}  ·  ${p.region_full || '대한민국'}`, 196, 206);
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 18px Pretendard, sans-serif';
+  ctx.fillText(`출전 ${p.games_played || 1}경기 기준  ·  AI 멀티앵글 영상 기록`, 196, 236);
+
+  // 6대 스탯 KPI 박스 (3x2)
+  const kpis = [
+    ['PTS (평균)', `${p.ppg}`, `총 ${p.total_pts}득점`, true],
+    ['FG% (야투)', `${p.fg_pct || 0}%`, `${p.fg_made}/${p.fg_att}`, false],
+    ['EFF (공헌도)', `${p.eff}`, `평균 ${p.eff_pg || p.eff}`, true],
+    ['REB (리바)', `${p.reb}`, `평균 ${p.rpg}`, false],
+    ['AST (어시)', `${p.ast}`, `평균 ${p.apg}`, false],
+    ['STL / BLK', `${p.stl} / ${p.blk}`, `3점 ${p.fg3}/${p.fg3_att}`, false],
+  ];
+  kpis.forEach((k, idx) => {
+    const col = idx % 3, row = Math.floor(idx / 3);
+    const x = 44 + col * 230, y = 276 + row * 124;
+    ctx.fillStyle = k[3] ? 'rgba(232,80,26,0.16)' : 'rgba(255,255,255,0.06)';
+    ctx.fillRect(x, y, 214, 108);
+    ctx.strokeStyle = k[3] ? 'rgba(232,80,26,0.55)' : 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, 214, 108);
+
+    ctx.fillStyle = '#9AA2AC';
+    ctx.font = '700 16px Pretendard, sans-serif';
+    ctx.fillText(k[0], x + 16, y + 30);
+    ctx.fillStyle = k[3] ? '#FF7849' : '#FFFFFF';
+    ctx.font = '900 36px Pretendard, sans-serif';
+    ctx.fillText(k[1], x + 16, y + 72);
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '600 15px Pretendard, sans-serif';
+    ctx.fillText(k[2], x + 16, y + 96);
+  });
+
+  // 미니 반코트 샷 차트 박스
+  const cx = 44, cy = 544, cw2 = W - 88, ch2 = 304;
+  ctx.fillStyle = 'rgba(255,255,255,0.04)';
+  ctx.fillRect(cx, cy, cw2, ch2);
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.strokeRect(cx, cy, cw2, ch2);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '800 17px Pretendard, sans-serif';
+  ctx.fillText('SHOT CHART (반코트 야투 분포)', cx + 18, cy + 32);
+
+  // 코트 라인
+  const ox = cx + 160, oy = cy + 48, scale = 1.0;
+  ctx.strokeStyle = 'rgba(148,163,184,0.45)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(ox, oy, 352, 236);
+  ctx.fillStyle = 'rgba(232,80,26,0.10)';
+  ctx.fillRect(ox + 120, oy, 112, 102);
+  ctx.strokeRect(ox + 120, oy, 112, 102);
+  ctx.beginPath();
+  ctx.moveTo(ox + 34, oy); ctx.lineTo(ox + 34, oy + 96);
+  ctx.arc(ox + 176, oy + 96, 142, Math.PI, 0, true);
+  ctx.lineTo(ox + 318, oy); ctx.stroke();
+  ctx.strokeStyle = '#E8501A';
+  ctx.beginPath(); ctx.arc(ox + 176, oy + 32, 9, 0, Math.PI * 2); ctx.stroke();
+
+  const shots = allEvents.filter(e => ['2점','2점실패','3점','3점실패'].includes(e.event_type));
+  shots.forEach((e, i) => {
+    const made = e.event_type === '2점' || e.event_type === '3점';
+    const is3 = e.event_type.startsWith('3점');
+    const memo = e.memo || '';
+    let sx = 176, sy = 62;
+    if (is3) {
+      if (memo.includes('코너') || memo.includes('왼쪽') || memo.includes('오른쪽')) {
+        sx = memo.includes('왼쪽') ? 40 + (i * 17 % 35) : 275 + (i * 19 % 35);
+        sy = 128 + (i * 23 % 60);
+      } else {
+        sx = 130 + (i * 29 % 90); sy = 195 + (i * 13 % 25);
+      }
+    } else if (memo.includes('미들') || memo.includes('점프')) {
+      sx = 90 + (i * 31 % 170); sy = 120 + (i * 17 % 42);
+    } else {
+      sx = 136 + (i * 23 % 80); sy = 40 + (i * 19 % 50);
+    }
+    if (made) {
+      ctx.fillStyle = '#E8501A';
+      ctx.beginPath(); ctx.arc(ox + sx, oy + sy, 6.5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.5; ctx.stroke();
+    } else {
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '900 14px Pretendard, sans-serif';
+      ctx.fillText('×', ox + sx - 4, oy + sy + 5);
+    }
+  });
+
+  // 하단 푸터 서명
+  ctx.fillStyle = '#64748B';
+  ctx.font = '700 16px Pretendard, sans-serif';
+  ctx.fillText('HOOPSTAT · 대한민국 농구 AI 기록 · 스카우팅 플랫폼', 44, H - 34);
+  ctx.fillStyle = '#E8501A';
+  ctx.textAlign = 'right';
+  ctx.fillText(`PLAYER #${p.player_id}`, W - 44, H - 34);
+  ctx.textAlign = 'left';
+}
+
+function downloadShareCardPng() {
+  const p = STATE.currentPlayerData.player;
+  const a = document.createElement('a');
+  a.download = `HoopStat_스탯카드_${p.team_name}_${p.jersey_no}_${p.name_display}.png`;
+  a.href = document.getElementById('share-card-canvas').toDataURL('image/png');
+  a.click();
+  toast('스탯카드 이미지(PNG)가 저장되었습니다!');
+}
+
 function copyPlayerShareLink() {
   const p = STATE.currentPlayerData.player;
   const url = `${window.location.origin}/?player_id=${p.player_id}`;
@@ -789,9 +999,10 @@ function copyPlayerShareLink() {
 }
 function copyKakaoStatText() {
   const p = STATE.currentPlayerData.player;
-  const txt = `[HoopStat 선수 기록]\n${p.team_name} #${p.jersey_no} ${p.name_display} (${p.category})\n득점 ${p.total_pts}점 | 야투 ${p.fg_str} | 리바 ${p.reb} | 어시 ${p.ast} | 공헌도 ${p.eff}\n▶ ${window.location.origin}/?player_id=${p.player_id}`;
+  const txt = document.getElementById('share-kakao-preview').textContent ||
+    `🏀 [HoopStat 공식 스탯카드]\n${p.team_name} #${p.jersey_no} ${p.name_display} (${p.category})\n득점 ${p.total_pts}점 | 야투 ${p.fg_str} | 리바 ${p.reb} | 어시 ${p.ast} | 공헌도 ${p.eff}\n▶ ${window.location.origin}/?player_id=${p.player_id}`;
   navigator.clipboard.writeText(txt);
-  toast('카톡 공유 텍스트가 복사되었습니다!');
+  toast('카톡 공유 텍스트와 링크가 복사되었습니다!');
 }
 function downloadPlayerCsv() {
   const gl = STATE.currentPlayerData.game_log || [];

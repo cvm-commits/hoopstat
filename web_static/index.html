@@ -163,6 +163,7 @@
         <div class="subtabs" id="rank-subtabs">
           <button class="subtab-btn active" onclick="switchRankSub('players', this)">선수별 순위 · 검색</button>
           <button class="subtab-btn" onclick="switchRankSub('teams', this)">팀별 순위</button>
+          <button class="subtab-btn" onclick="switchRankSub('shotchart', this)">반코트 샷 차트</button>
           <button class="subtab-btn" onclick="switchRankSub('radar', this)">팀 · 선수 비교 (레이더)</button>
           <button class="subtab-btn" onclick="switchRankSub('regions', this)">지역별 순위</button>
           <button class="subtab-btn" onclick="switchRankSub('official', this)">KBA 공식 기록 비교</button>
@@ -218,6 +219,20 @@
           <div id="rt-groups"></div>
         </div>
 
+        <!-- 2-2.5. 반코트 샷 차트 탐색기 -->
+        <div id="rsub-shotchart" class="rsub-pane" style="display:none;">
+          <div class="sec-sub" style="margin-bottom:12px;">선수를 선택하면 AI가 분석한 실제 야투 위치(페인트존 · 미들 · 3점 윙/코너 · 3점 탑)와 구역별 성공률을 반코트 차트로 바로 확인합니다.</div>
+          <div class="filter-bar-3">
+            <div class="field"><label>선수 선택</label><select id="rsc-player" onchange="loadRankShotChart()"></select></div>
+            <div class="field"><label>슛 유형</label><select id="rsc-type" onchange="renderRankShotChart()"><option value="all">전체 야투</option><option value="2pt">2점슛만</option><option value="3pt">3점슛만</option></select></div>
+            <div class="field"><label>바로가기</label><button class="btn-dark" style="width:100%;" onclick="openSelectedRankShotPlayer()">선택 선수 상세 스튜디오 →</button></div>
+          </div>
+          <div class="studio-grid" style="margin-top:8px;">
+            <div id="rsc-svg-mount" style="text-align:center;"></div>
+            <div id="rsc-zone-table"></div>
+          </div>
+        </div>
+
         <!-- 2-3. 팀 · 선수 6각 레이더 비교 -->
         <div id="rsub-radar" class="rsub-pane" style="display:none;">
           <div class="sec-sub" style="margin-bottom:12px;">비교할 선수 2~4명을 선택하면 6각 레이더 차트(득점·야투·리바·어시·스틸·공헌도)로 한눈에 비교합니다.</div>
@@ -255,10 +270,9 @@
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
         <button class="btn-dark btn-sm" onclick="goBackFromPlayer()">← 돌아가기</button>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button class="btn-ghost btn-sm" onclick="copyPlayerShareLink()">공유 링크 복사</button>
-          <button class="btn-ghost btn-sm" onclick="copyKakaoStatText()">카톡 스탯 복사</button>
+          <button class="btn-primary btn-sm" onclick="openShareCardModal()">스탯카드 공유 · 링크</button>
           <button class="btn-ghost btn-sm" onclick="downloadPlayerCsv()">기록지 CSV</button>
-          <button class="btn-primary btn-sm" id="btn-admin-edit-player" style="display:none;" onclick="openPlayerEditModal()">선수 이름 수정</button>
+          <button class="btn-dark btn-sm" id="btn-admin-edit-player" style="display:none;" onclick="openPlayerEditModal()">선수 이름 수정</button>
         </div>
       </div>
 
@@ -562,6 +576,23 @@
         <button class="btn-ghost" onclick="closeModal('modal-event-action')">닫기</button>
         <button class="btn-primary" id="ea-submit-btn">저장</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 스탯카드 공유 미리보기 모달 -->
+  <div class="modal-backdrop" id="modal-share-card" onclick="if(event.target===this) closeModal('modal-share-card')">
+    <div class="modal-box" style="max-width:460px; max-height:92vh; overflow-y:auto;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:16px;">스탯카드 공유 미리보기</h3>
+        <button class="btn-ghost btn-sm" onclick="closeModal('modal-share-card')">닫기</button>
+      </div>
+      <canvas id="share-card-canvas" width="760" height="940" style="width:100%; border-radius:14px; display:block; box-shadow:0 12px 32px rgba(0,0,0,0.22); margin-bottom:12px;"></canvas>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+        <button class="btn-primary" onclick="downloadShareCardPng()">카드 이미지 저장 (PNG)</button>
+        <button class="btn-dark" onclick="copyPlayerShareLink()">공유 링크 복사</button>
+      </div>
+      <button class="btn-ghost" style="width:100%; margin-bottom:10px;" onclick="copyKakaoStatText()">카톡 텍스트 + 링크 복사</button>
+      <pre id="share-kakao-preview" style="margin:0; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-family:inherit; font-size:12px; color:var(--ink-2); white-space:pre-wrap; line-height:1.5;"></pre>
     </div>
   </div>
 
