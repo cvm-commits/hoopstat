@@ -366,7 +366,17 @@ async function reloadCurrentGame() {
   document.getElementById('gd-breadcrumb').textContent = `${g.tournament} › ${g.team_a} vs ${g.team_b}`;
   const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
 
-  const renderBox = (tname, tscore, list) => `
+  const renderBox = (tname, tscore, list) => !list.length ? `
+    <div class="card">
+      <div class="sec-head" style="margin-bottom:6px;">
+        <h3 class="sec-title">${esc(tname)} — ${tscore}점</h3>
+        <span class="tag">공식 스코어 등록</span>
+      </div>
+      <div class="sec-sub" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <span>공식 최종 스코어만 등록된 경기입니다. 유튜브 경기 영상을 연결하면 선수별 박스스코어·하이라이트·샷 차트가 자동 생성됩니다.</span>
+        <button class="btn-primary btn-sm" onclick="switchView('upload')">이 경기 영상 등록 / AI 분석 요청 →</button>
+      </div>
+    </div>` : `
     <div class="card">
       <div class="sec-head">
         <h3 class="sec-title">${esc(tname)} — ${tscore}점</h3>
