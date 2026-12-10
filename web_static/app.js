@@ -194,6 +194,8 @@ async function initApp() {
   fillOpts('rt-sido', ov.filters.sidos);
   fillOpts('rt-cat', ov.filters.categories);
   fillOpts('rr-cat', ov.filters.categories);
+  fillOpts('rsc-cat', ov.filters.categories);
+  fillOpts('radar-cat', ov.filters.categories);
   fillOpts('m-sido', ov.filters.sidos);
 
   // 최상단 스코어 티커
@@ -416,22 +418,36 @@ function switchRankSub(name, btn) {
   if (name === 'official') loadOfficialRecords();
 }
 
-/* 2-2.5. 순위 탭 내 반코트 샷 차트 탐색기 */
+/* 2-2.5. 순위 탭 내 반코트 샷 차트 탐색기 (검색 자동완성 칩 방식) */
 async function initRankShotChart() {
-  if (!STATE.allRankedPlayers.length) await loadPlayerRankings();
-  const sel = document.getElementById('rsc-player');
-  const prev = sel.value;
-  const list = STATE.allRankedPlayers.slice(0, 60);
-  sel.innerHTML = list.map(p => `<option value="${p.player_id}">${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)} (${p.total_pts}점 · ${esc(p.category)})</option>`).join('');
-  if (prev && list.some(p => String(p.player_id) === String(prev))) sel.value = prev;
-  await loadRankShotChart();
+  await searchShotPlayers();
+  if (!STATE.rankShotPlayerData && STATE.shotSearchPool?.length) {
+    await selectShotPlayer(STATE.shotSearchPool[0].player_id);
+  }
 }
-async function loadRankShotChart() {
-  const pid = document.getElementById('rsc-player').value;
-  if (!pid) return;
+function debouncedShotSearch() {
+  clearTimeout(window._shotSearchT);
+  window._shotSearchT = setTimeout(searchShotPlayers, 200);
+}
+async function searchShotPlayers() {
+  const q = (document.getElementById('rsc-search')?.value || '').trim();
+  const cat = document.getElementById('rsc-cat')?.value || '전체';
+  const data = await apiGet(`/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=all&category=${encodeURIComponent(cat)}&query=${encodeURIComponent(q)}`);
+  STATE.shotSearchPool = (data.players || []).slice(0, 12);
+  const curId = STATE.rankShotPlayerData?.player?.player_id;
+  document.getElementById('rsc-results').innerHTML = STATE.shotSearchPool.map(p => `
+    <button class="chip ${String(p.player_id) === String(curId) ? 'accent-active' : ''}" onclick="selectShotPlayer(${p.player_id})">
+      ${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)} (${p.ppg}점)
+    </button>`).join('') || '<span class="sec-sub">검색 결과가 없습니다. 다른 이름이나 팀명을 입력해 보세요.</span>';
+}
+async function selectShotPlayer(pid) {
   const data = await apiGet(`/api/players/${pid}`);
   STATE.rankShotPlayerData = data;
+  const p = data.player;
+  document.getElementById('rsc-selected-label').innerHTML =
+    `선택된 선수: <span style="color:var(--accent);">#${esc(p.jersey_no)} ${esc(p.name_display)}</span> (${esc(p.team_name)} · ${esc(p.category)})${proBadgeHtml(p)}`;
   renderRankShotChart();
+  searchShotPlayers();
 }
 function renderRankShotChart() {
   const data = STATE.rankShotPlayerData;
@@ -443,7 +459,7 @@ function renderRankShotChart() {
   renderShotChartInto(evs, 'rsc-svg-mount', 'rsc-zone-table', data.player);
 }
 function openSelectedRankShotPlayer() {
-  const pid = document.getElementById('rsc-player').value;
+  const pid = STATE.rankShotPlayerData?.player?.player_id;
   if (pid) openPlayerDetail(parseInt(pid, 10));
 }
 
@@ -506,42 +522,103 @@ async function loadTeamRankings() {
   `).join('') || '<div class="sec-sub">조건에 맞는 팀 순위가 없습니다.</div>';
 }
 
-/* 6각 레이더 차트 비교 (PRO 선배 포함 전체 풀 지원) */
+/* 6각 레이더 차트 비교 (검색 자동완성 + 최대 4명 칩 선택 방식) */
+const RADAR_COLORS = ['#E8501A', '#1D4ED8', '#117A4B', '#6D28D9'];
+
 async function initRadarCompare(proPreset = false, targetPid = null) {
   if (!STATE.allTimePlayers.length) {
     const allData = await apiGet('/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=all');
     STATE.allTimePlayers = allData.players || [];
   }
-  const pool = STATE.allTimePlayers.slice(0, 80);
-  // drawRadar가 참조할 수 있도록 병합
-  const byId = new Map();
-  [...STATE.allTimePlayers, ...STATE.allRankedPlayers].forEach(p => byId.set(String(p.player_id), p));
-  STATE.allRankedPlayers = Array.from(byId.values());
-
-  const selWrap = document.getElementById('radar-selectors');
-  const opts = '<option value="">(선택 안 함)</option>' + pool.map(p => {
-    const proTag = p.pro_badge ? `[${p.pro_badge}] ` : '';
-    return `<option value="${p.player_id}">${esc(proTag)}${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)} (${p.ppg}점)</option>`;
-  }).join('');
-  selWrap.innerHTML = [0, 1, 2, 3].map(i => `
-    <div class="field"><label>비교 선수 ${i + 1}</label><select id="radar-p-${i}" onchange="drawRadar()">${opts}</select></div>
-  `).join('');
-
+  const pool = STATE.allTimePlayers;
   const proPlayer = pool.find(p => p.pro_badge);
+
   if (proPreset && proPlayer) {
-    document.getElementById('radar-p-0').value = proPlayer.player_id;
     const second = (targetPid && pool.find(p => String(p.player_id) === String(targetPid))) || pool.find(p => p.player_id !== proPlayer.player_id);
-    if (second) document.getElementById('radar-p-1').value = second.player_id;
-  } else {
-    if (pool[0]) document.getElementById('radar-p-0').value = pool[0].player_id;
-    if (pool[1]) document.getElementById('radar-p-1').value = pool[1].player_id;
+    STATE.radarPicked = [proPlayer, ...(second ? [second] : [])];
+  } else if (!STATE.radarPicked || !STATE.radarPicked.length) {
+    STATE.radarPicked = pool.slice(0, 2);
   }
+  renderRadarChips();
   drawRadar();
+  await searchRadarPlayers();
 }
+
+function debouncedRadarSearch() {
+  clearTimeout(window._radarSearchT);
+  window._radarSearchT = setTimeout(searchRadarPlayers, 200);
+}
+
+async function searchRadarPlayers() {
+  const q = (document.getElementById('radar-search')?.value || '').trim();
+  const cat = document.getElementById('radar-cat')?.value || '전체';
+  const data = await apiGet(`/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=all&category=${encodeURIComponent(cat)}&query=${encodeURIComponent(q)}`);
+  STATE.radarSearchResults = (data.players || []).slice(0, 12);
+  const pickedIds = new Set((STATE.radarPicked || []).map(p => String(p.player_id)));
+  document.getElementById('radar-search-results').innerHTML = STATE.radarSearchResults.map(p => {
+    const isPicked = pickedIds.has(String(p.player_id));
+    const proTag = p.pro_badge ? `[PRO] ` : '';
+    return `<button class="chip ${isPicked ? 'accent-active' : ''}" onclick="toggleRadarPlayer(${p.player_id})">
+      ${isPicked ? '✓ ' : '+ '}${esc(proTag)}${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)} (${p.ppg}점)
+    </button>`;
+  }).join('') || '<span class="sec-sub">검색 결과가 없습니다.</span>';
+}
+
+function toggleRadarPlayer(pid) {
+  STATE.radarPicked = STATE.radarPicked || [];
+  const idx = STATE.radarPicked.findIndex(p => String(p.player_id) === String(pid));
+  if (idx >= 0) {
+    STATE.radarPicked.splice(idx, 1);
+  } else {
+    if (STATE.radarPicked.length >= 4) {
+      toast('최대 4명까지 비교할 수 있습니다. 기존 선수를 ×로 빼고 추가해 주세요.');
+      return;
+    }
+    const found = (STATE.radarSearchResults || []).find(p => String(p.player_id) === String(pid))
+      || (STATE.allTimePlayers || []).find(p => String(p.player_id) === String(pid));
+    if (found) STATE.radarPicked.push(found);
+  }
+  renderRadarChips();
+  drawRadar();
+  searchRadarPlayers();
+}
+
+function removeRadarPlayer(pid) {
+  STATE.radarPicked = (STATE.radarPicked || []).filter(p => String(p.player_id) !== String(pid));
+  renderRadarChips();
+  drawRadar();
+  searchRadarPlayers();
+}
+
+function clearRadarSelection() {
+  STATE.radarPicked = [];
+  renderRadarChips();
+  drawRadar();
+  searchRadarPlayers();
+}
+
+function renderRadarChips() {
+  const list = STATE.radarPicked || [];
+  const box = document.getElementById('radar-selected-chips');
+  if (!list.length) {
+    box.innerHTML = '<span class="sec-sub">아래 검색창에서 비교할 선수를 클릭해 추가하세요 (최대 4명)</span>';
+    return;
+  }
+  box.innerHTML = list.map((p, i) => `
+    <span style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;background:#fff;border:1.5px solid ${RADAR_COLORS[i]};font-size:12.5px;font-weight:800;">
+      <i style="width:9px;height:9px;border-radius:50%;background:${RADAR_COLORS[i]};display:inline-block;"></i>
+      ${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)}${proBadgeHtml(p)}
+      <button onclick="removeRadarPlayer(${p.player_id})" style="border:0;background:transparent;cursor:pointer;font-weight:900;color:var(--ink-3);padding:0 2px;">×</button>
+    </span>`).join('');
+}
+
 function drawRadar() {
-  const picked = [0,1,2,3].map(i => document.getElementById('radar-p-' + i)?.value).filter(Boolean)
-    .map(id => STATE.allRankedPlayers.find(p => String(p.player_id) === String(id))).filter(Boolean);
-  if (!picked.length) return;
+  const picked = STATE.radarPicked || [];
+  if (!picked.length) {
+    document.getElementById('radar-svg-wrap').innerHTML = '<div class="sec-sub" style="padding:40px 12px;">비교할 선수를 1명 이상 선택해 주세요.</div>';
+    document.getElementById('radar-table-wrap').innerHTML = '';
+    return;
+  }
   const axes = [
     { k: 'ppg', lbl: '득점', max: 35 },
     { k: 'fg_pct_val', lbl: '야투%', max: 100 },
@@ -550,7 +627,7 @@ function drawRadar() {
     { k: 'spg', lbl: '스틸', max: 6 },
     { k: 'eff_pg', lbl: '공헌도', max: 50 },
   ];
-  const colors = ['#E8501A', '#1D4ED8', '#117A4B', '#6D28D9'];
+  const colors = RADAR_COLORS;
   const cx = 160, cy = 155, r = 105;
   const pt = (idx, ratio) => {
     const a = (-90 + idx * 60) * Math.PI / 180;
@@ -573,7 +650,7 @@ function drawRadar() {
   document.getElementById('radar-table-wrap').innerHTML = `
     <table class="box">
       <thead><tr><th class="l">선수</th><th>평균득점</th><th>야투%</th><th>리바</th><th>어시</th><th>스틸</th><th>공헌도</th></tr></thead>
-      <tbody>${picked.map(p => `<tr><td class="l"><strong>${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)}</strong></td><td class="pts-b">${p.ppg}</td><td>${p.fg_pct_val}%</td><td>${p.rpg}</td><td>${p.apg}</td><td>${p.spg}</td><td><strong>${p.eff_pg}</strong></td></tr>`).join('')}</tbody>
+      <tbody>${picked.map(p => `<tr><td class="l"><strong>${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)}</strong>${proBadgeHtml(p)}</td><td class="pts-b">${p.ppg}</td><td>${p.fg_pct_val}%</td><td>${p.rpg}</td><td>${p.apg}</td><td>${p.spg}</td><td><strong>${p.eff_pg}</strong></td></tr>`).join('')}</tbody>
     </table>`;
 }
 

@@ -244,13 +244,27 @@
 
         <!-- 2-2.5. 반코트 샷 차트 탐색기 -->
         <div id="rsub-shotchart" class="rsub-pane" style="display:none;">
-          <div class="sec-sub" style="margin-bottom:12px;">선수를 선택하면 AI가 분석한 실제 야투 위치(페인트존 · 미들 · 3점 윙/코너 · 3점 탑)와 구역별 성공률을 반코트 차트로 바로 확인합니다.</div>
-          <div class="filter-bar-3">
-            <div class="field"><label>선수 선택</label><select id="rsc-player" onchange="loadRankShotChart()"></select></div>
-            <div class="field"><label>슛 유형</label><select id="rsc-type" onchange="renderRankShotChart()"><option value="all">전체 야투</option><option value="2pt">2점슛만</option><option value="3pt">3점슛만</option></select></div>
-            <div class="field"><label>바로가기</label><button class="btn-dark" style="width:100%;" onclick="openSelectedRankShotPlayer()">선택 선수 상세 스튜디오 →</button></div>
+          <div class="sec-sub" style="margin-bottom:10px;">선수명·팀명·등번호로 바로 검색해서 선택하면 반코트 야투 분포와 구역별 성공률을 즉시 확인합니다.</div>
+          <div class="filter-bar-3" style="margin-bottom:8px;">
+            <div class="field">
+              <label>선수 · 팀 검색</label>
+              <input id="rsc-search" type="text" placeholder="예: 윤지원, 에디, 용산고, 송림초" oninput="debouncedShotSearch()">
+            </div>
+            <div class="field">
+              <label>종별</label>
+              <select id="rsc-cat" onchange="searchShotPlayers()"><option value="전체">전체</option></select>
+            </div>
+            <div class="field">
+              <label>슛 유형</label>
+              <select id="rsc-type" onchange="renderRankShotChart()"><option value="all">전체 야투</option><option value="2pt">2점슛만</option><option value="3pt">3점슛만</option></select>
+            </div>
           </div>
-          <div class="studio-grid" style="margin-top:8px;">
+          <div id="rsc-results" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;"></div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+            <div id="rsc-selected-label" style="font-size:14px; font-weight:800;">선수를 검색해 선택하세요</div>
+            <button class="btn-dark btn-sm" onclick="openSelectedRankShotPlayer()">선택 선수 상세 스튜디오 →</button>
+          </div>
+          <div class="studio-grid">
             <div id="rsc-svg-mount" style="text-align:center;"></div>
             <div id="rsc-zone-table"></div>
           </div>
@@ -258,12 +272,29 @@
 
         <!-- 2-3. 팀 · 선수 6각 레이더 비교 -->
         <div id="rsub-radar" class="rsub-pane" style="display:none;">
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-            <div class="sec-sub">비교할 선수 2~4명을 선택하면 6각 레이더 차트(득점·야투·리바·어시·스틸·공헌도)로 한눈에 비교합니다.</div>
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <div class="sec-sub">비교할 선수를 검색해서 최대 4명까지 추가하면 6각 레이더 차트(득점·야투·리바·어시·스틸·공헌도)로 바로 비교합니다.</div>
             <button class="btn-primary btn-sm" onclick="presetProMatchup()">PRO 선배(에디 다니엘) vs 내 스탯 세팅</button>
           </div>
-          <div class="filter-bar" id="radar-selectors"></div>
-          <div class="studio-grid" style="margin-top:12px;">
+          <!-- 선택된 비교 선수 칩 -->
+          <div id="radar-selected-chips" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:10px; min-height:46px; align-items:center;"></div>
+          <!-- 실시간 선수 검색 추가 바 -->
+          <div class="filter-bar-3" style="grid-template-columns:2fr 1fr auto; margin-bottom:8px;">
+            <div class="field">
+              <label>비교할 선수 검색 (이름 · 팀명 · 등번호)</label>
+              <input id="radar-search" type="text" placeholder="예: 에디 다니엘, 윤지원, 김서진, 경복고" oninput="debouncedRadarSearch()">
+            </div>
+            <div class="field">
+              <label>종별 필터</label>
+              <select id="radar-cat" onchange="searchRadarPlayers()"><option value="전체">전체</option></select>
+            </div>
+            <div class="field">
+              <label>&nbsp;</label>
+              <button class="btn-ghost" onclick="clearRadarSelection()">초기화</button>
+            </div>
+          </div>
+          <div id="radar-search-results" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;"></div>
+          <div class="studio-grid" style="margin-top:8px;">
             <div class="card" style="margin:0; text-align:center;" id="radar-svg-wrap"></div>
             <div class="tbl-wrap" id="radar-table-wrap"></div>
           </div>
