@@ -37,6 +37,18 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 ADMIN_PIN = os.environ.get("HOOPSTAT_ADMIN_PIN", "2026").strip()
 
+# 프로(KBL/WKBL) 진출 선배 라벨 매핑 (현 시즌 순위에서는 제외하고 역대 기록·레이더 비교에 PRO 배지 노출)
+PRO_ALUMNI = {
+    "에디 다니엘": "PRO · 현 서울 SK",
+    "에디다니엘": "PRO · 현 서울 SK",
+}
+
+
+def _attach_pro_badge(p: dict) -> dict:
+    name = (p.get("real_name") or p.get("name_display") or "").strip()
+    p["pro_badge"] = PRO_ALUMNI.get(name, "")
+    return p
+
 
 def _check_admin(pin: str):
     if (pin or "").strip() != ADMIN_PIN:
@@ -56,7 +68,13 @@ def serve_home():
 def api_overview():
     tours = db.get_tournaments_summary()
     games = db.get_filtered_games()
-    players = db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균")
+    all_players = [_attach_pro_badge(p) for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균")]
+    # 기본 전국 득점 리더는 2026 현역 시즌 기준 (프로 진출 선배 제외)
+    players_2026 = [
+        _attach_pro_badge(p)
+        for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균", season_filter="2026")
+        if not PRO_ALUMNI.get((p.get("real_name") or p.get("name_display") or "").strip())
+    ]
     teams = db.get_all_teams()
     seasons = db.get_available_seasons()
     sidos = sorted({t["region_sido"] for t in teams if (t.get("region_sido") or "").strip()})
@@ -67,12 +85,12 @@ def api_overview():
         "kpi": {
             "tournaments": len(tours),
             "games": len(games),
-            "players": len(players),
+            "players": len(all_players),
             "events": events_cnt,
             "teams": len(teams),
         },
         "ticker": games[:10],
-        "top_scorers": players[:8],
+        "top_scorers": players_2026[:8],
         "filters": {
             "sidos": sidos,
             "categories": cats,
@@ -199,7 +217,7 @@ def api_player_detail(player_id: int, game_id: Optional[int] = None):
     angle_videos = db.get_game_videos(active_gid, primary_only=True) if active_gid else []
 
     return {
-        "player": player,
+        "player": _attach_pro_badge(player),
         "events": enriched_events,
         "all_events_for_shot": events,
         "game_log": game_log,
@@ -217,8 +235,10 @@ def api_player_rankings(
     sido: str = "전체",
     min_games: int = 1,
     season: str = "전체",
+    period: str = "2026",
     query: str = "",
 ):
+    eff_season = "2026" if period == "2026" else season
     rows = db.get_player_stats_summary(
         search_text=query,
         category_filter=category,
@@ -227,9 +247,33 @@ def api_player_rankings(
         sort_by=sort_by,
         rank_mode=rank_mode,
         min_games=min_games,
-        season_filter=season,
+        season_filter=eff_season,
     )
-    return {"total": len(rows), "players": rows[:150]}
+    rows = [_attach_pro_badge(r) for r in rows]
+
+    # 2026 현역 시즌 기본 조회 시 프로 진출 선배 제외 (역대 전체 'all'에서는 PRO 배지와 함께 노출)
+    if period == "2026":
+        rows = [r for r in rows if not r.get("pro_badge")]
+    elif period == "30d":
+        # DB 내 가장 최근 경기일 기준 최근 30일 경기 출전 선수 필터
+        all_g = db.get_filtered_games()
+        if all_g:
+            from datetime import timedelta
+            latest_dt = datetime.strptime(all_g[0]["game_date"][:10], "%Y-%m-%d")
+            cutoff = (latest_dt - timedelta(days=30)).strftime("%Y-%m-%d")
+            recent_gids = {g["id"] for g in all_g if g["game_date"][:10] >= cutoff}
+            conn = db.get_conn()
+            recent_pids = {
+                row[0]
+                for row in conn.execute(
+                    f"SELECT DISTINCT player_id FROM events WHERE game_id IN ({','.join('?'*len(recent_gids))})",
+                    list(recent_gids),
+                ).fetchall()
+            } if recent_gids else set()
+            conn.close()
+            rows = [r for r in rows if r["player_id"] in recent_pids and not r.get("pro_badge")]
+
+    return {"total": len(rows), "period": period, "players": rows[:150]}
 
 
 @app.get("/api/rankings/teams")

@@ -4,6 +4,8 @@ const STATE = {
   prevView: 'games',
   selectedDate: null,
   gameFormat: '전체',
+  rankPeriod: '2026',
+  allTimePlayers: [],
   calYear: 2026,
   calMonth: 12,
   datesMap: {},
@@ -70,6 +72,57 @@ function catTagClass(cat) {
   if (c.includes('대학') || c.includes('초등')) return 'tag tag-accent';
   if (c.includes('동호회')) return 'tag tag-green';
   return 'tag tag-blue';
+}
+function proBadgeHtml(p) {
+  if (!p || !p.pro_badge) return '';
+  return ` <span style="display:inline-block;padding:2px 6px;border-radius:4px;background:#14181F;color:#FBBF24;font-size:10.5px;font-weight:800;vertical-align:middle;margin-left:4px;">${esc(p.pro_badge)}</span>`;
+}
+
+async function loadSideScorers(period, btn) {
+  document.querySelectorAll('#side-period-btns .chip').forEach(b => b.classList.remove('accent-active'));
+  if (btn) btn.classList.add('accent-active');
+  const lblMap = { '2026': '2026 시즌', '30d': '최근 30일', 'all': '역대 전체' };
+  document.getElementById('side-period-tag').textContent = lblMap[period] || period;
+  const data = await apiGet(`/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=${encodeURIComponent(period)}`);
+  const top = (data.players || []).slice(0, 8);
+  document.getElementById('side-top-scorers').innerHTML = top.map((p, idx) => `
+    <div class="leader-item" onclick="openPlayerDetail(${p.player_id})">
+      <div class="l-rank ${idx < 3 ? 'top' : ''}">${idx + 1}</div>
+      <div class="l-info">
+        <strong>#${esc(p.jersey_no)} ${esc(p.name_display)}${proBadgeHtml(p)}</strong>
+        <span>${esc(p.team_name)} · ${esc(p.category)}</span>
+      </div>
+      <div class="l-stat"><strong>${p.ppg}</strong><span>PPG</span></div>
+    </div>`).join('') || '<div class="sec-sub" style="padding:12px;">해당 기간 기록이 없습니다.</div>';
+}
+
+function setRankPeriod(period, btn) {
+  STATE.rankPeriod = period;
+  document.querySelectorAll('#rp-period-tabs .chip').forEach(b => b.classList.remove('accent-active'));
+  if (btn) btn.classList.add('accent-active');
+  loadPlayerRankings();
+}
+
+async function openProCompare(targetPid) {
+  switchView('rankings');
+  const radarBtn = Array.from(document.querySelectorAll('#rank-subtabs .subtab-btn')).find(b => b.textContent.includes('레이더'));
+  if (radarBtn) {
+    document.querySelectorAll('#rank-subtabs .subtab-btn').forEach(b => b.classList.remove('active'));
+    radarBtn.classList.add('active');
+    document.querySelectorAll('.rsub-pane').forEach(p => p.style.display = 'none');
+    document.getElementById('rsub-radar').style.display = 'block';
+  }
+  await initRadarCompare(true, targetPid);
+}
+
+function compareCurrentPlayerWithPro() {
+  const pid = STATE.currentPlayerData?.player?.player_id;
+  openProCompare(pid);
+}
+
+async function presetProMatchup() {
+  await initRadarCompare(true, null);
+  toast('KBL 프로 선배(에디 다니엘 고교 시절)와 비교 세팅 완료!');
 }
 
 async function apiGet(url) {
@@ -400,17 +453,19 @@ async function loadPlayerRankings() {
   const cat = document.getElementById('rp-cat').value;
   const sido = document.getElementById('rp-sido').value;
   const query = document.getElementById('rp-query').value.trim();
-  const data = await apiGet(`/api/rankings/players?rank_mode=${encodeURIComponent(mode)}&sort_by=${encodeURIComponent(sort)}&category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&query=${encodeURIComponent(query)}`);
+  const period = STATE.rankPeriod || '2026';
+  const data = await apiGet(`/api/rankings/players?rank_mode=${encodeURIComponent(mode)}&sort_by=${encodeURIComponent(sort)}&category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&period=${encodeURIComponent(period)}&query=${encodeURIComponent(query)}`);
   STATE.allRankedPlayers = data.players;
   const avg = mode === '평균';
-  document.getElementById('rp-summary').textContent = `검색된 선수 ${data.total.toLocaleString()}명 (상위 ${data.players.length}명 표시 · 클릭 시 개인 타임라인 이동)`;
+  const pLbl = period === '2026' ? '2026 시즌 현역' : (period === '30d' ? '최근 30일' : '역대 전체(PRO 포함)');
+  document.getElementById('rp-summary').textContent = `[${pLbl}] 검색된 선수 ${data.total.toLocaleString()}명 (상위 ${data.players.length}명 표시 · 클릭 시 개인 타임라인 이동)`;
   document.getElementById('rp-table-wrap').innerHTML = `
     <table class="box">
       <thead><tr><th>순위</th><th class="l">선수</th><th class="l">소속팀</th><th>종별</th><th>경기</th><th>${avg?'평균득점':'득점'}</th><th>야투</th><th>3점</th><th>FT</th><th>${avg?'평균리바':'리바'}</th><th>${avg?'평균어시':'어시'}</th><th>${avg?'평균스틸':'스틸'}</th><th>${avg?'평균공헌도':'공헌도'}</th></tr></thead>
       <tbody>
         ${data.players.map((p, i) => `<tr>
           <td><strong>${i + 1}위</strong></td>
-          <td class="l"><button class="p-link-btn" onclick="openPlayerDetail(${p.player_id})"><span class="jno">#${esc(p.jersey_no)}</span>${esc(p.name_display)}</button></td>
+          <td class="l"><button class="p-link-btn" onclick="openPlayerDetail(${p.player_id})"><span class="jno">#${esc(p.jersey_no)}</span>${esc(p.name_display)}</button>${proBadgeHtml(p)}</td>
           <td class="l"><strong>${esc(p.team_name)}</strong> <span style="color:var(--ink-3);font-size:11px;">${esc(p.region_full)}</span></td>
           <td><span class="${catTagClass(p.category)}">${esc(p.category)}</span></td>
           <td>${p.games_played}</td>
@@ -451,17 +506,36 @@ async function loadTeamRankings() {
   `).join('') || '<div class="sec-sub">조건에 맞는 팀 순위가 없습니다.</div>';
 }
 
-/* 6각 레이더 차트 비교 */
-async function initRadarCompare() {
-  if (!STATE.allRankedPlayers.length) await loadPlayerRankings();
-  const top = STATE.allRankedPlayers.slice(0, 40);
+/* 6각 레이더 차트 비교 (PRO 선배 포함 전체 풀 지원) */
+async function initRadarCompare(proPreset = false, targetPid = null) {
+  if (!STATE.allTimePlayers.length) {
+    const allData = await apiGet('/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=all');
+    STATE.allTimePlayers = allData.players || [];
+  }
+  const pool = STATE.allTimePlayers.slice(0, 80);
+  // drawRadar가 참조할 수 있도록 병합
+  const byId = new Map();
+  [...STATE.allTimePlayers, ...STATE.allRankedPlayers].forEach(p => byId.set(String(p.player_id), p));
+  STATE.allRankedPlayers = Array.from(byId.values());
+
   const selWrap = document.getElementById('radar-selectors');
-  const opts = '<option value="">(선택 안 함)</option>' + top.map(p => `<option value="${p.player_id}">${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)} (${p.ppg}점)</option>`).join('');
+  const opts = '<option value="">(선택 안 함)</option>' + pool.map(p => {
+    const proTag = p.pro_badge ? `[${p.pro_badge}] ` : '';
+    return `<option value="${p.player_id}">${esc(proTag)}${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)} (${p.ppg}점)</option>`;
+  }).join('');
   selWrap.innerHTML = [0, 1, 2, 3].map(i => `
     <div class="field"><label>비교 선수 ${i + 1}</label><select id="radar-p-${i}" onchange="drawRadar()">${opts}</select></div>
   `).join('');
-  if (top[0]) document.getElementById('radar-p-0').value = top[0].player_id;
-  if (top[1]) document.getElementById('radar-p-1').value = top[1].player_id;
+
+  const proPlayer = pool.find(p => p.pro_badge);
+  if (proPreset && proPlayer) {
+    document.getElementById('radar-p-0').value = proPlayer.player_id;
+    const second = (targetPid && pool.find(p => String(p.player_id) === String(targetPid))) || pool.find(p => p.player_id !== proPlayer.player_id);
+    if (second) document.getElementById('radar-p-1').value = second.player_id;
+  } else {
+    if (pool[0]) document.getElementById('radar-p-0').value = pool[0].player_id;
+    if (pool[1]) document.getElementById('radar-p-1').value = pool[1].player_id;
+  }
   drawRadar();
 }
 function drawRadar() {
@@ -539,7 +613,7 @@ async function openPlayerDetail(playerId, gameId = null) {
       <div class="ph-id">
         <div class="ph-jersey">#${esc(p.jersey_no)}</div>
         <div>
-          <div class="ph-meta"><strong>${esc(p.team_name)}</strong><span class="${catTagClass(p.category)}">${esc(p.category)}</span><span>${esc(p.region_full)}</span></div>
+          <div class="ph-meta"><strong>${esc(p.team_name)}</strong><span class="${catTagClass(p.category)}">${esc(p.category)}</span><span>${esc(p.region_full)}</span>${proBadgeHtml(p)}</div>
           <h1 class="ph-name">${esc(p.name_display)}</h1>
         </div>
       </div>

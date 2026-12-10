@@ -22,6 +22,7 @@
       <nav class="nav-links" aria-label="주 메뉴">
         <button class="nav-btn active" data-view="games" onclick="switchView('games')">경기 · 일정</button>
         <button class="nav-btn" data-view="rankings" onclick="switchView('rankings')">순위 · 선수 검색</button>
+        <button class="nav-btn" data-view="compare" onclick="openProCompare()">스탯 비교</button>
         <button class="nav-btn" data-view="map" onclick="switchView('map')">전국 팀 지도</button>
         <button class="nav-btn" data-view="upload" onclick="switchView('upload')">영상 · 기록지 등록</button>
         <button class="nav-btn" data-view="admin" id="nav-admin-btn" style="display:none;" onclick="switchView('admin')">관리자</button>
@@ -111,12 +112,29 @@
 
           <aside>
             <div class="card">
-              <div class="sec-head">
+              <div class="sec-head" style="margin-bottom:8px;">
                 <h2 class="sec-title">전국 득점 리더</h2>
-                <span class="tag">평균 기준</span>
+                <span class="tag" id="side-period-tag">2026 시즌</span>
+              </div>
+              <div style="display:flex; gap:4px; margin-bottom:10px;" id="side-period-btns">
+                <button class="chip accent-active" style="flex:1; padding:4px 6px; font-size:11.5px;" onclick="loadSideScorers('2026', this)">2026 시즌</button>
+                <button class="chip" style="flex:1; padding:4px 6px; font-size:11.5px;" onclick="loadSideScorers('30d', this)">최근 30일</button>
+                <button class="chip" style="flex:1; padding:4px 6px; font-size:11.5px;" onclick="loadSideScorers('all', this)">역대 전체</button>
               </div>
               <div id="side-top-scorers"></div>
               <button class="btn-ghost" style="width:100%; margin-top:12px;" onclick="switchView('rankings')">전체 순위 · 검색 보기 ›</button>
+            </div>
+
+            <div class="card" style="background:linear-gradient(135deg,#14181F,#1E2633); color:#fff; border-color:#262C36;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span style="font-size:11px; font-weight:800; color:#FF8A65; letter-spacing:0.04em;">PRO VS ME</span>
+                <span class="tag" style="background:rgba(232,80,26,0.25); color:#FF8A65;">6각 레이더</span>
+              </div>
+              <h2 style="margin:0 0 6px; font-size:16px; font-weight:900;">KBL 프로 선배 vs 내 스탯 비교</h2>
+              <p style="margin:0 0 12px; font-size:12.5px; color:#CBD5E1; line-height:1.5;">
+                에디 다니엘(현 서울 SK)의 고교 시절 기록과 내 기록·우리 아이 기록을 6각 레이더로 바로 비교해 보세요.
+              </p>
+              <button class="btn-primary" style="width:100%;" onclick="openProCompare()">지금 바로 비교하기 ›</button>
             </div>
 
             <div class="card">
@@ -171,6 +189,11 @@
 
         <!-- 2-1. 선수별 순위 -->
         <div id="rsub-players" class="rsub-pane">
+          <div style="display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; align-items:center;" id="rp-period-tabs">
+            <button class="chip accent-active" onclick="setRankPeriod('2026', this)">2026 시즌 (현역)</button>
+            <button class="chip" onclick="setRankPeriod('30d', this)">최근 30일 (이달의 HOT)</button>
+            <button class="chip" onclick="setRankPeriod('all', this)">역대 전체 (PRO 선배 포함)</button>
+          </div>
           <div class="filter-bar-5">
             <div class="field">
               <label>집계 기준</label>
@@ -235,7 +258,10 @@
 
         <!-- 2-3. 팀 · 선수 6각 레이더 비교 -->
         <div id="rsub-radar" class="rsub-pane" style="display:none;">
-          <div class="sec-sub" style="margin-bottom:12px;">비교할 선수 2~4명을 선택하면 6각 레이더 차트(득점·야투·리바·어시·스틸·공헌도)로 한눈에 비교합니다.</div>
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+            <div class="sec-sub">비교할 선수 2~4명을 선택하면 6각 레이더 차트(득점·야투·리바·어시·스틸·공헌도)로 한눈에 비교합니다.</div>
+            <button class="btn-primary btn-sm" onclick="presetProMatchup()">PRO 선배(에디 다니엘) vs 내 스탯 세팅</button>
+          </div>
           <div class="filter-bar" id="radar-selectors"></div>
           <div class="studio-grid" style="margin-top:12px;">
             <div class="card" style="margin:0; text-align:center;" id="radar-svg-wrap"></div>
@@ -271,6 +297,7 @@
         <button class="btn-dark btn-sm" onclick="goBackFromPlayer()">← 돌아가기</button>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn-primary btn-sm" onclick="openShareCardModal()">스탯카드 공유 · 링크</button>
+          <button class="btn-dark btn-sm" onclick="compareCurrentPlayerWithPro()">PRO 선배와 비교</button>
           <button class="btn-ghost btn-sm" onclick="downloadPlayerCsv()">기록지 CSV</button>
           <button class="btn-dark btn-sm" id="btn-admin-edit-player" style="display:none;" onclick="openPlayerEditModal()">선수 이름 수정</button>
         </div>
