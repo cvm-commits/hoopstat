@@ -191,6 +191,44 @@ def init_db():
             (tname, sido, sigungu, cat),
         )
 
+    # 8. 1경기 다중 영상 (멀티앵글 & 화질 업그레이드 백업 보존) 테이블
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS game_videos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_id INTEGER NOT NULL,
+            youtube_url TEXT NOT NULL,
+            youtube_id TEXT NOT NULL,
+            camera_angle TEXT NOT NULL DEFAULT '중앙 풀코트',
+            quality_score INTEGER NOT NULL DEFAULT 720,
+            time_offset_sec INTEGER NOT NULL DEFAULT 0,
+            best_for_team TEXT DEFAULT '전체',
+            best_for_half TEXT DEFAULT '전체',
+            is_primary INTEGER NOT NULL DEFAULT 1,
+            source_type TEXT DEFAULT '유튜브링크',
+            uploader_name TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (game_id) REFERENCES games(id)
+        )
+        """
+    )
+
+    # 기존 games에 등록된 기본 영상을 game_videos로 1회 자동 동기화
+    cur.execute(
+        """
+        INSERT INTO game_videos (
+            game_id, youtube_url, youtube_id, camera_angle, quality_score,
+            time_offset_sec, best_for_team, best_for_half, is_primary, source_type, created_at
+        )
+        SELECT
+            g.id, g.youtube_url, g.youtube_id, '중앙 풀코트', 720,
+            0, '전체', '전체', 1, '유튜브링크', COALESCE(g.created_at, datetime('now'))
+        FROM games g
+        WHERE g.youtube_id IS NOT NULL AND g.youtube_id != ''
+          AND NOT EXISTS (SELECT 1 FROM game_videos gv WHERE gv.game_id = g.id)
+        """
+    )
+
     conn.commit()
     conn.close()
 
@@ -1547,3 +1585,175 @@ def delete_coach_feedback(feedback_id: int):
     conn.execute("DELETE FROM coach_feedbacks WHERE id = ?", (feedback_id,))
     conn.commit()
     conn.close()
+
+
+def register_game_video(
+    game_id: int,
+    youtube_url: str,
+    camera_angle: str = "중앙 풀코트",
+    quality_score: int = 1080,
+    time_offset_sec: int = 0,
+    best_for_team: str = "전체",
+    best_for_half: str = "전체",
+    source_type: str = "유튜브링크",
+    uploader_name: str = "",
+) -> dict:
+    """
+    동일 경기에 새 영상을 등록한다.
+    1) 같은 각도(camera_angle)에 기존 영상이 있을 때:
+       - 더 좋은 화질(quality_score > 기존)이면 새 영상을 해당 각도 대표(is_primary=1)로 교체하고,
+         기존 영상은 삭제하지 않고 백업(is_primary=0)으로 보존한다.
+       - 화질이 같거나 낮으면 백업(is_primary=0)으로 보관한다.
+    2) 다른 각도이면 해당 각도의 대표(is_primary=1) 멀티앵글 영상으로 추가 등록한다.
+    """
+    yt_id = extract_youtube_id(youtube_url)
+    if not yt_id:
+        raise ValueError("올바른 유튜브 URL이 아닙니다.")
+
+    conn = get_connection()
+    cur = conn.cursor()
+    existing_same_angle = cur.execute(
+        "SELECT id, quality_score, youtube_id FROM game_videos WHERE game_id = ? AND camera_angle = ? AND is_primary = 1",
+        (game_id, camera_angle),
+    ).fetchone()
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    action_code = "multi_angle_added"
+    action_msg = f"새 각도({camera_angle}) 멀티앵글 영상으로 추가 등록되었습니다."
+
+    if existing_same_angle:
+        old_q = int(existing_same_angle["quality_score"] or 720)
+        if int(quality_score) > old_q:
+            cur.execute("UPDATE game_videos SET is_primary = 0 WHERE id = ?", (existing_same_angle["id"],))
+            is_primary = 1
+            if camera_angle == "중앙 풀코트":
+                cur.execute(
+                    "UPDATE games SET youtube_url = ?, youtube_id = ? WHERE id = ?",
+                    (youtube_url.strip(), yt_id, game_id),
+                )
+            action_code = "upgraded_primary"
+            action_msg = (
+                f"같은 각도({camera_angle})에서 더 높은 화질({old_q}p → {quality_score}p)이 확인되어 "
+                "사이트 기본 연결 영상을 자동 교체했습니다. (기존 유튜브 영상은 삭제 없이 백업 보관)"
+            )
+        else:
+            is_primary = 0
+            action_code = "saved_backup"
+            action_msg = (
+                f"같은 각도({camera_angle})에 기존 고화질 영상({old_q}p)이 이미 있어 "
+                f"새 영상({quality_score}p)은 백업 영상으로 안전 보관했습니다."
+            )
+    else:
+        is_primary = 1
+
+    cur.execute(
+        """
+        INSERT INTO game_videos (
+            game_id, youtube_url, youtube_id, camera_angle, quality_score,
+            time_offset_sec, best_for_team, best_for_half, is_primary, source_type, uploader_name, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            game_id,
+            youtube_url.strip(),
+            yt_id,
+            camera_angle,
+            int(quality_score),
+            int(time_offset_sec),
+            best_for_team or "전체",
+            best_for_half or "전체",
+            is_primary,
+            source_type,
+            (uploader_name or "").strip(),
+            now_str,
+        ),
+    )
+    vid_pk = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return {"video_id": vid_pk, "action": action_code, "message": action_msg, "is_primary": bool(is_primary)}
+
+
+def get_game_videos(game_id: int, primary_only: bool = False) -> list:
+    """특정 경기에 등록된 멀티앵글·백업 영상 목록을 반환한다."""
+    conn = get_connection()
+    sql = "SELECT * FROM game_videos WHERE game_id = ?"
+    if primary_only:
+        sql += " AND is_primary = 1"
+    sql += " ORDER BY is_primary DESC, CASE camera_angle WHEN '중앙 풀코트' THEN 0 WHEN '왼쪽 코트' THEN 1 WHEN '오른쪽 코트' THEN 2 ELSE 3 END, quality_score DESC"
+    rows = [dict(r) for r in conn.execute(sql, (game_id,)).fetchall()]
+    conn.close()
+    return rows
+
+
+def pick_best_video_for_event(
+    game_id: int,
+    team_name: str,
+    memo: str,
+    default_yt_id: str,
+    timestamp_sec: int,
+) -> dict:
+    """
+    멀티앵글 영상이 여러 개 등록된 경기에서 해당 이벤트(공격 방향·쿼터·팀)에 가장 잘 보이는 카메라 각도 영상을 자동 선택한다.
+    예: 전반(1~2Q) 왼쪽 공격이면 '왼쪽 코트' 캠, 후반(3~4Q) 오른쪽 공격이면 '오른쪽 코트' 캠 우선 선택.
+    """
+    videos = get_game_videos(game_id, primary_only=True)
+    if not videos:
+        return {
+            "youtube_id": default_yt_id,
+            "timestamp_sec": timestamp_sec,
+            "camera_angle": "기본 영상",
+            "reason": "",
+            "videos": [],
+        }
+
+    if len(videos) == 1:
+        v = videos[0]
+        return {
+            "youtube_id": v["youtube_id"],
+            "timestamp_sec": max(0, int(timestamp_sec) + int(v.get("time_offset_sec") or 0)),
+            "camera_angle": v["camera_angle"],
+            "reason": "",
+            "videos": videos,
+        }
+
+    m = (memo or "").strip()
+    is_left = ("왼쪽" in m) or ("좌측" in m)
+    is_right = ("오른쪽" in m) or ("우측" in m)
+    is_first_half = ("1Q" in m) or ("2Q" in m) or ("1쿼터" in m) or ("2쿼터" in m)
+    is_second_half = ("3Q" in m) or ("4Q" in m) or ("3쿼터" in m) or ("4쿼터" in m) or ("연장" in m)
+
+    def _score_video(v):
+        score = 0
+        angle = v["camera_angle"]
+        if is_left and angle == "왼쪽 코트":
+            score += 50
+        elif is_right and angle == "오른쪽 코트":
+            score += 50
+        bh = v.get("best_for_half") or "전체"
+        bt = v.get("best_for_team") or "전체"
+        if is_first_half and bh == "전반(1~2Q)":
+            score += 30
+        elif is_second_half and bh == "후반(3~4Q)":
+            score += 30
+        if bt != "전체" and bt == team_name:
+            score += 20
+        if angle == "중앙 풀코트":
+            score += 5
+        return (score, int(v.get("quality_score") or 720))
+
+    best = max(videos, key=_score_video)
+    reason = ""
+    if best["camera_angle"] in ("왼쪽 코트", "오른쪽 코트"):
+        if is_left or is_right:
+            reason = f"공격 방향({'왼쪽' if is_left else '오른쪽'})에 맞춰 '{best['camera_angle']}' 캠 자동 선택"
+        elif is_first_half or is_second_half:
+            reason = f"{'전반(1~2Q)' if is_first_half else '후반(3~4Q)'} 공격 코트에 맞춰 '{best['camera_angle']}' 캠 자동 선택"
+    return {
+        "youtube_id": best["youtube_id"],
+        "timestamp_sec": max(0, int(timestamp_sec) + int(best.get("time_offset_sec") or 0)),
+        "camera_angle": best["camera_angle"],
+        "reason": reason,
+        "videos": videos,
+    }

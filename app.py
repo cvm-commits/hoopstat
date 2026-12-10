@@ -8,11 +8,12 @@ HoopStat V3 — 대회·일정 중심 UX · 평균/합산 전국 랭킹 · 유�
 """
 
 import calendar
-from datetime import date
+from datetime import date, datetime
 import html as html_lib
 import importlib
 import io
 import os
+import tempfile
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
@@ -20,9 +21,12 @@ import streamlit.components.v1 as components
 
 import db
 import pro_features
+import video_pipeline
 
 # 개발 중 모듈 수정 시 서버 재시작 없이 즉시 반영
 importlib.reload(db)
+importlib.reload(pro_features)
+importlib.reload(video_pipeline)
 importlib.reload(pro_features)
 
 st.set_page_config(
@@ -678,12 +682,33 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
         vid_col, tl_col = st.columns([1.15, 1.25])
         with vid_col:
             st.markdown("#### 유튜브 해당 장면 플레이어")
+            # 해당 경기에 멀티앵글 영상이 2개 이상 있으면 각도 전환 바 표시
+            _cur_gid = game_id_filter or st.session_state.get("active_game_id_for_vid") or (events[0]["game_id"] if events else None)
+            _angle_vids = db.get_game_videos(_cur_gid, primary_only=True) if _cur_gid else []
+            if len(_angle_vids) >= 2:
+                st.caption(f"🎥 멀티앵글 지원 경기 ({len(_angle_vids)}개 각도) — 공격 방향·쿼터에 맞춰 자동 전환됩니다.")
+                a_cols = st.columns(len(_angle_vids))
+                for _i, _av in enumerate(_angle_vids):
+                    _is_cur = (_av["youtube_id"] == st.session_state.active_yt_id)
+                    if a_cols[_i].button(
+                        f"{_av['camera_angle']} ({_av['quality_score']}p)",
+                        key=f"{key_prefix}_ang_{pid}_{_av['id']}",
+                        type="primary" if _is_cur else "secondary",
+                        use_container_width=True,
+                    ):
+                        st.session_state.active_yt_id = _av["youtube_id"]
+                        st.session_state.active_angle_label = _av["camera_angle"]
+                        st.session_state.active_angle_reason = f"수동 전환: {_av['camera_angle']} ({_av['quality_score']}p)"
+                        st.session_state.active_autoplay = True
+                        st.rerun()
+            if st.session_state.get("active_angle_reason"):
+                st.info(f"🎥 {st.session_state.active_angle_reason}")
             render_youtube_player(
                 st.session_state.active_yt_id,
                 st.session_state.active_start_sec,
                 st.session_state.active_autoplay,
             )
-            st.caption("💡 오른쪽(모바일은 아래) 타임라인에서 `▶ 보기`를 누르면 3초 전 장면부터 바로 재생됩니다.")
+            st.caption("💡 오른쪽(모바일은 아래) 타임라인에서 `보기`를 누르면 공격 방향에 맞는 각도 영상의 3초 전 장면부터 바로 재생됩니다.")
 
         with tl_col:
             allowed_types = STAT_FILTER_MAP.get(active_tl_filter)
@@ -731,9 +756,20 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                         )
                 with c2:
                     if st.button("보기", key=f"{key_prefix}_play_{ev['id']}", use_container_width=True):
-                        st.session_state.active_yt_id = ev["youtube_id"]
-                        st.session_state.active_start_sec = ev["timestamp_sec"]
+                        picked_v = db.pick_best_video_for_event(
+                            ev["game_id"],
+                            ev["team_name"],
+                            ev.get("memo", ""),
+                            ev["youtube_id"],
+                            ev["timestamp_sec"],
+                        )
+                        st.session_state.active_yt_id = picked_v["youtube_id"]
+                        st.session_state.active_start_sec = picked_v["timestamp_sec"]
+                        st.session_state.active_angle_label = picked_v["camera_angle"]
+                        st.session_state.active_angle_reason = picked_v["reason"]
+                        st.session_state.active_game_id_for_vid = ev["game_id"]
                         st.session_state.active_autoplay = True
+                        st.rerun()
                 with c3:
                     with st.popover("코치", use_container_width=True):
                         st.markdown(f"**[{db.format_mmss(ev['timestamp_sec'])}] 감독·코치 피드백**")
@@ -1851,9 +1887,117 @@ with tab4:
                         st.error(f"등록 실패: {ex}")
 
     with c_right:
+        games_list = db.get_all_games()
+        st.subheader("동일 경기 멀티앵글 · 고화질 영상 추가")
+        st.caption("같은 각도의 더 좋은 화질 영상이 들어오면 기본 영상을 자동 교체(기존 유튜브 영상은 삭제 없이 백업 유지)하고, 다른 각도(왼쪽/오른쪽 코트)는 멀티앵글로 함께 제공합니다.")
+        if games_list:
+            g_map_mv = {
+                f"[{g['game_date']}] {g['tournament']} ({g['team_a']} vs {g['team_b']})": g
+                for g in games_list
+            }
+            picked_g_mv = g_map_mv[st.selectbox("영상을 추가할 경기 선택", list(g_map_mv.keys()), key="mv_pick_game")]
+
+            # 현재 이 경기에 등록된 영상 목록 표시
+            cur_vids = db.get_game_videos(picked_g_mv["id"], primary_only=False)
+            if cur_vids:
+                v_df = pd.DataFrame([
+                    {
+                        "상태": "대표 재생" if v["is_primary"] else "백업 보관",
+                        "카메라 각도": v["camera_angle"],
+                        "화질": f"{v['quality_score']}p",
+                        "선호 전/후반": v.get("best_for_half") or "전체",
+                        "선호 팀": v.get("best_for_team") or "전체",
+                        "방식": v.get("source_type") or "유튜브링크",
+                    }
+                    for v in cur_vids
+                ])
+                st.dataframe(v_df, use_container_width=True, hide_index=True)
+
+            mv_tab_url, mv_tab_file = st.tabs(["유튜브 링크 추가", "직접 촬영 파일 AI 검수 · 자동 업로드"])
+            with mv_tab_url:
+                with st.form("add_multi_angle_url_form"):
+                    mv_url = st.text_input("추가 유튜브 영상 URL *", placeholder="https://www.youtube.com/watch?v=...")
+                    mc1, mc2 = st.columns(2)
+                    with mc1:
+                        mv_angle = st.selectbox("카메라 각도", ["중앙 풀코트", "왼쪽 코트", "오른쪽 코트", "골대 뒤"])
+                        mv_team = st.selectbox("잘 보이는 팀 (선택)", ["전체", picked_g_mv["team_a"], picked_g_mv["team_b"]])
+                    with mc2:
+                        mv_qual = st.selectbox("영상 화질", [("4K (2160p)", 2160), ("FHD (1080p)", 1080), ("HD (720p)", 720), ("SD (480p)", 480)], index=1, format_func=lambda x: x[0])[1]
+                        mv_half = st.selectbox("잘 보이는 쿼터", ["전체", "전반(1~2Q)", "후반(3~4Q)"])
+                    mv_offset = st.number_input("기준 영상 대비 시작 시간 차이 (초, 보통 0)", value=0, step=1)
+                    mv_up = st.text_input("등록자 (선택)", placeholder="예: 학부모 / 코치")
+                    if st.form_submit_button("멀티앵글 · 화질 비교 등록", type="primary", use_container_width=True):
+                        if not mv_url.strip():
+                            st.warning("유튜브 영상 URL을 입력해 주세요.")
+                        else:
+                            try:
+                                res = db.register_game_video(
+                                    picked_g_mv["id"],
+                                    mv_url,
+                                    camera_angle=mv_angle,
+                                    quality_score=mv_qual,
+                                    time_offset_sec=int(mv_offset),
+                                    best_for_team=mv_team,
+                                    best_for_half=mv_half,
+                                    source_type="유튜브링크",
+                                    uploader_name=mv_up,
+                                )
+                                st.success(res["message"])
+                                st.rerun()
+                            except Exception as ex:
+                                st.error(f"등록 실패: {ex}")
+
+            with mv_tab_file:
+                st.caption("직접 촬영한 MP4/MOV 파일을 올리면 AI가 실제 농구 경기 영상인지 자동 검수한 뒤, 통과 시 HoopStat 공식 유튜브 채널에 자동 업로드합니다.")
+                with st.form("upload_direct_video_form"):
+                    up_vid = st.file_uploader("직접 촬영한 농구 영상 (MP4 / MOV)", type=["mp4", "mov"], key="direct_vid_file")
+                    dc1, dc2 = st.columns(2)
+                    with dc1:
+                        dv_angle = st.selectbox("촬영 각도", ["자동 판별 (AI)", "중앙 풀코트", "왼쪽 코트", "오른쪽 코트", "골대 뒤"])
+                    with dc2:
+                        dv_half = st.selectbox("잘 보이는 쿼터", ["전체", "전반(1~2Q)", "후반(3~4Q)"], key="dv_half")
+                    dv_consent = st.checkbox("본인이 직접 촬영한 경기 영상이며, HoopStat 공식 유튜브 채널 게시 및 AI 분석에 동의합니다. (필수)")
+                    if st.form_submit_button("AI 농구 영상 검수 & 유튜브 자동 업로드", type="primary", use_container_width=True):
+                        if up_vid is None:
+                            st.warning("영상 파일(MP4/MOV)을 선택해 주세요.")
+                        elif not dv_consent:
+                            st.warning("직접 촬영 및 유튜브 게시 동의 체크박스를 선택해 주세요.")
+                        else:
+                            tmp_vpath = None
+                            try:
+                                with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(up_vid.name)[1] or ".mp4") as tf:
+                                    tf.write(up_vid.getbuffer())
+                                    tmp_vpath = tf.name
+                                with st.spinner("AI가 실제 농구 경기 영상인지 자동 검수 중입니다..."):
+                                    chk = video_pipeline.verify_basketball_video(tmp_vpath)
+                                if not chk["passed"]:
+                                    st.error(f"AI 검수 반려: {chk['reason']}")
+                                else:
+                                    final_angle = chk["detected_angle"] if dv_angle == "자동 판별 (AI)" else dv_angle
+                                    st.success(f"AI 검수 통과 ({chk.get('verifier', 'AI')}) — 판별 각도: **{final_angle}** · 화질: **{chk['meta']['quality_score']}p** · {chk['reason']}")
+                                    yt_title = f"[HoopStat] {picked_g_mv['game_date']} {picked_g_mv['tournament']} {picked_g_mv['team_a']} vs {picked_g_mv['team_b']} ({final_angle})"
+                                    yt_desc = f"HoopStat 자동 검수·등록 경기 영상 ({picked_g_mv['category']})"
+                                    up_res = video_pipeline.upload_to_youtube_channel(tmp_vpath, yt_title, yt_desc)
+                                    if up_res["uploaded"] and up_res["youtube_url"]:
+                                        reg = db.register_game_video(
+                                            picked_g_mv["id"],
+                                            up_res["youtube_url"],
+                                            camera_angle=final_angle,
+                                            quality_score=chk["meta"]["quality_score"],
+                                            best_for_half=dv_half,
+                                            source_type="직접업로드(자동)",
+                                        )
+                                        st.success(f"{up_res['message']} | {reg['message']}")
+                                        st.rerun()
+                                    else:
+                                        st.info(up_res["message"])
+                            finally:
+                                if tmp_vpath and os.path.exists(tmp_vpath):
+                                    os.remove(tmp_vpath)
+
+        st.divider()
         st.subheader("기존 경기에 기록지 추가 첨부")
         st.caption("이미 등록된 경기의 공식 기록지(사진·PDF·엑셀)나 선수 명단을 가지고 계시면 바로 덧붙여 주실 수 있습니다.")
-        games_list = db.get_all_games()
         if games_list:
             g_map = {
                 f"[{g['game_date']}] {g['tournament']} ({g['team_a']} vs {g['team_b']}){' · 기록지있음' if g.get('scoresheet_path') else ''}": g
