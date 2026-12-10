@@ -161,7 +161,7 @@ function switchView(name) {
     setTimeout(() => { if (STATE.leafletMap) STATE.leafletMap.invalidateSize(); }, 180);
   }
   if (name === 'upload') populateUploadGameSelect();
-  if (name === 'admin') loadAdminCorrections();
+  if (name === 'admin') { loadAdminMerges('대기'); loadAdminCorrections(); }
 }
 
 /* ==================== 초기 로드 ==================== */
@@ -858,13 +858,21 @@ async function openPlayerDetail(playerId, gameId = null) {
   switchView('player');
 
   const p = data.player;
+  const affHtml = (p.affiliations && p.affiliations.length)
+    ? p.affiliations.map(a => a.status === 'former'
+        ? `<span class="tag" style="opacity:0.75;">전 소속: ${esc(a.team_name)}</span>`
+        : `<strong style="background:var(--surface-sub);padding:2px 8px;border-radius:6px;border:1px solid var(--line);">${esc(a.team_name)}</strong>`
+      ).join(' ')
+    : `<strong>${esc(p.team_name)}</strong>`;
+  const playUpCnt = (p.play_up_games || []).length;
+  const playUpHtml = playUpCnt > 0 ? `<span class="tag tag-accent">🔥 올려치기 ${playUpCnt}경기</span>` : '';
   document.getElementById('btn-admin-edit-player').style.display = STATE.adminPin ? 'inline-flex' : 'none';
   document.getElementById('player-hero-mount').innerHTML = `
     <div class="player-header">
       <div class="ph-id">
         <div class="ph-jersey">#${esc(p.jersey_no)}</div>
         <div>
-          <div class="ph-meta"><strong>${esc(p.team_name)}</strong><span class="${catTagClass(p.category)}">${esc(p.category)}</span><span>${esc(p.region_full)}</span>${proBadgeHtml(p)}</div>
+          <div class="ph-meta" style="flex-wrap:wrap;gap:6px;">${affHtml}<span class="${catTagClass(p.category)}">${esc(p.category)}</span><span>${esc(p.region_full)}</span>${proBadgeHtml(p)}${playUpHtml}</div>
           <h1 class="ph-name">${esc(p.name_display)}</h1>
         </div>
       </div>
@@ -1593,6 +1601,128 @@ async function savePlayerEdit() {
   closeModal('modal-edit-player');
   toast('선수 정보가 저장되었습니다!');
   openPlayerDetail(p.player_id);
+}
+
+/* ==================== 선수 기록 병합 · 복수 소속 · 이적 관리 ==================== */
+async function openPlayerMergeModal() {
+  const data = STATE.currentPlayerData;
+  if (!data) return;
+  const p = data.player;
+  document.getElementById('pm-note').value = '';
+  document.getElementById('pm-manual-q').value = '';
+  document.getElementById('pm-manual-list').innerHTML = '';
+
+  // 1. 현재 등록된 소속 라벨 표시
+  const affs = p.affiliations || [{ team_name: p.team_name, category: p.category, status: 'active', is_primary: 1 }];
+  document.getElementById('pm-affiliations-list').innerHTML = affs.map(a => {
+    const badge = a.status === 'active'
+      ? '<span class="tag tag-green">현재 소속</span>'
+      : (a.status === 'former' ? '<span class="tag">이전 소속(이적)</span>' : '<span class="tag">숨김</span>');
+    const adminBtns = STATE.adminPin ? `
+      <div style="display:flex;gap:4px;">
+        <button class="btn-ghost btn-sm" style="height:24px;font-size:11px;" onclick="adminChangeAffiliation(${p.player_id}, '${esc(a.team_name)}', 'active')">현재</button>
+        <button class="btn-ghost btn-sm" style="height:24px;font-size:11px;" onclick="adminChangeAffiliation(${p.player_id}, '${esc(a.team_name)}', 'former')">이적(전소속)</button>
+        <button class="btn-ghost btn-sm" style="height:24px;font-size:11px;" onclick="adminChangeAffiliation(${p.player_id}, '${esc(a.team_name)}', 'hidden')">숨김</button>
+      </div>` : '';
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:#fff;border:1px solid var(--line);border-radius:7px;font-size:13px;">
+      <span><strong>${esc(a.team_name)}</strong> ${badge}</span>${adminBtns}
+    </div>`;
+  }).join('');
+
+  // 2. 유사 선수 자동 추천 조회
+  document.getElementById('pm-similar-list').innerHTML = '<div class="sec-sub">유사 기록 찾는 중...</div>';
+  document.getElementById('modal-player-merge').classList.add('open');
+  try {
+    const res = await apiGet(`/api/players/${p.player_id}/similar`);
+    const cands = res.candidates || [];
+    document.getElementById('pm-similar-list').innerHTML = cands.length ? cands.map(c => renderMergeCandidateCard(p.player_id, c)).join('')
+      : '<div class="sec-sub">동명이인·유사 이름의 다른 팀 기록이 발견되지 않았습니다. 아래 검색으로 직접 찾을 수 있습니다.</div>';
+  } catch (err) {
+    document.getElementById('pm-similar-list').innerHTML = `<div class="sec-sub">${esc(err.message)}</div>`;
+  }
+}
+
+function renderMergeCandidateCard(primaryPid, c) {
+  return `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 11px;background:#fff;border:1px solid var(--line);border-radius:8px;font-size:12.5px;">
+    <div>
+      <strong>${esc(c.team_name)}</strong> #${esc(c.jersey_no)} ${esc(c.real_name || c.name_display || '미등록')}
+      <span class="${catTagClass(c.category)}">${esc(c.category || '미지정')}</span>
+      <div class="sec-sub">${c.games_played || 0}경기 · 총 ${c.total_pts || 0}득점</div>
+    </div>
+    <div style="display:flex;gap:5px;">
+      <button class="btn-primary btn-sm" onclick="submitPlayerMergeRequest(${primaryPid}, ${c.player_id}, 'merge')">복수 소속 병합</button>
+      <button class="btn-dark btn-sm" onclick="submitPlayerMergeRequest(${primaryPid}, ${c.player_id}, 'transfer')">팀 이적 신청</button>
+    </div>
+  </div>`;
+}
+
+async function searchManualMergeCandidates() {
+  const q = document.getElementById('pm-manual-q').value.trim();
+  const pid = STATE.currentPlayerData?.player?.player_id;
+  if (!q || !pid) return;
+  const data = await apiGet(`/api/rankings/players?period=all&query=${encodeURIComponent(q)}`);
+  const list = (data.players || []).filter(x => x.player_id !== pid).slice(0, 8);
+  document.getElementById('pm-manual-list').innerHTML = list.length
+    ? list.map(c => renderMergeCandidateCard(pid, c)).join('')
+    : '<div class="sec-sub">검색 결과가 없습니다.</div>';
+}
+
+async function submitPlayerMergeRequest(primaryPid, secondaryPid, actionType) {
+  const note = document.getElementById('pm-note').value.trim();
+  try {
+    await apiPostJson('/api/players/merge-request', {
+      primary_player_id: primaryPid,
+      secondary_player_id: secondaryPid,
+      action_type: actionType,
+      requester_note: note,
+    });
+    toast(actionType === 'merge' ? '복수 소속 기록 병합 요청이 접수되었습니다! (관리자 승인 시 합산)' : '팀 이적(기존 라벨 이전) 요청이 접수되었습니다!');
+    closeModal('modal-player-merge');
+  } catch (err) { toast(err.message); }
+}
+
+async function adminChangeAffiliation(playerId, teamName, status) {
+  await apiPostJson(`/api/admin/players/${playerId}/affiliation`, { pin: STATE.adminPin, team_name: teamName, status });
+  toast(`소속 라벨 상태가 '${status}'로 변경되었습니다.`);
+  await openPlayerDetail(playerId);
+  openPlayerMergeModal();
+}
+
+async function loadAdminMerges(status = '대기', btn = null) {
+  if (!STATE.adminPin) return;
+  if (btn) {
+    document.querySelectorAll('#admin-merge-tabs .subtab-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  const data = await apiGet(`/api/admin/merges?pin=${encodeURIComponent(STATE.adminPin)}&status=${encodeURIComponent(status)}`);
+  const reqs = data.requests || [];
+  document.getElementById('admin-merges-list').innerHTML = reqs.length ? reqs.map(r => {
+    const typeLbl = r.action_type === 'transfer' ? '팀 이적(전소속 처리)' : '복수 소속 기록 합산';
+    const actBtns = status === '대기'
+      ? `<button class="btn-primary btn-sm" onclick="adminActMerge(${r.id}, 'approve')">승인(합산)</button>
+         <button class="btn-ghost btn-sm" onclick="adminActMerge(${r.id}, 'reject')">거절</button>`
+      : (status === '승인'
+          ? `<button class="btn-dark btn-sm" onclick="adminActMerge(${r.id}, 'revert')">되돌리기(Undo)</button>`
+          : '');
+    return `<div class="tl-row" style="margin-bottom:8px;">
+      <div class="tl-desc">
+        <span class="tag tag-accent">${typeLbl}</span>
+        <strong>${esc(r.primary_team_name)} #${esc(r.primary_jersey_no)} ${esc(r.primary_name || '미등록')}</strong>
+        ← ${esc(r.secondary_team_name)} #${esc(r.secondary_jersey_no)} ${esc(r.secondary_name || '미등록')} (${r.secondary_pts || 0}점)
+        <small>메모: ${esc(r.requester_note || '-')}</small>
+      </div>
+      <div style="display:flex;gap:6px;">${actBtns}</div>
+    </div>`;
+  }).join('') : `<div class="sec-sub">'${status}' 상태의 선수 병합·이적 요청이 없습니다.</div>`;
+}
+
+async function adminActMerge(reqId, action) {
+  try {
+    await apiPostJson(`/api/admin/merges/${reqId}/${action}`, { pin: STATE.adminPin });
+    const msg = action === 'approve' ? '선수 병합·이적을 승인했습니다!' : (action === 'revert' ? '병합을 안전하게 되돌렸습니다!' : '요청을 거절했습니다.');
+    toast(msg);
+    loadAdminMerges(action === 'revert' ? '승인' : '대기');
+  } catch (err) { toast(err.message); }
 }
 
 window.addEventListener('DOMContentLoaded', initApp);

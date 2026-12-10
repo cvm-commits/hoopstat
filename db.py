@@ -5,9 +5,11 @@
 - 선수별 / 팀별 / 지역별 랭킹 집계 쿼리 제공
 """
 
+import json
 import os
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hoopstat.db")
@@ -157,6 +159,33 @@ def init_db():
         """
     )
 
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS player_affiliations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            player_id INTEGER NOT NULL REFERENCES players(id),
+            team_name TEXT NOT NULL,
+            category TEXT DEFAULT '',
+            status TEXT DEFAULT 'active' CHECK (status IN ('active', 'former', 'hidden')),
+            is_primary INTEGER DEFAULT 0,
+            updated_at TEXT,
+            UNIQUE(player_id, team_name)
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS player_merge_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            primary_player_id INTEGER NOT NULL REFERENCES players(id),
+            secondary_player_id INTEGER NOT NULL REFERENCES players(id),
+            action_type TEXT DEFAULT 'merge' CHECK (action_type IN ('merge', 'transfer')),
+            requester_note TEXT DEFAULT '',
+            status TEXT DEFAULT '대기' CHECK (status IN ('대기', '승인', '거절', '되돌림')),
+            backup_event_ids TEXT DEFAULT '[]',
+            created_at TEXT,
+            processed_at TEXT,
+            backup_affiliations TEXT DEFAULT '{}'
+        )
+    """)
+
     # games/players/teams 테이블 확장 컬럼 마이그레이션
     for col_sql in [
         "ALTER TABLE games ADD COLUMN analysis_status TEXT DEFAULT '완료'",
@@ -168,6 +197,7 @@ def init_db():
         "ALTER TABLE games ADD COLUMN scoresheet_memo TEXT DEFAULT ''",
         "ALTER TABLE games ADD COLUMN submitted_by TEXT DEFAULT ''",
         "ALTER TABLE players ADD COLUMN birth_year INTEGER DEFAULT NULL",
+        "ALTER TABLE events ADD COLUMN original_player_id INTEGER REFERENCES players(id)",
         "ALTER TABLE teams ADD COLUMN team_type TEXT DEFAULT '유소년클럽'",
         "ALTER TABLE teams ADD COLUMN gender TEXT DEFAULT '혼성'",
         "ALTER TABLE teams ADD COLUMN address TEXT DEFAULT ''",
@@ -231,6 +261,264 @@ def init_db():
 
     conn.commit()
     conn.close()
+
+
+class PlayerMergeConflict(ValueError):
+    """요청 처리 후 기록이 달라져 작업을 안전하게 계속할 수 없다."""
+
+
+def _player_affiliations(conn, player_id):
+    return [dict(row) for row in conn.execute(
+        """SELECT * FROM player_affiliations WHERE player_id = ?
+           ORDER BY is_primary DESC, id""",
+        (player_id,),
+    )]
+
+
+def _default_affiliation(conn, player_id):
+    row = conn.execute(
+        """SELECT NULL AS id, p.id AS player_id, p.team_name, COALESCE(t.category, '') AS category,
+                  'active' AS status, 1 AS is_primary, NULL AS updated_at
+           FROM players p LEFT JOIN teams t ON t.team_name = p.team_name
+           WHERE p.id = ?""",
+        (player_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError("선수를 찾을 수 없습니다.")
+    return dict(row)
+
+
+def get_player_affiliations(player_id):
+    """등록한 소속을 반환하고, 등록 전에는 기존 팀을 기본 소속으로 표시한다."""
+    with closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN")
+        rows = _player_affiliations(conn, player_id)
+        return rows or [_default_affiliation(conn, player_id)]
+
+
+def _save_affiliation(conn, label, status, is_primary):
+    conn.execute(
+        """INSERT INTO player_affiliations
+               (player_id, team_name, category, status, is_primary, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(player_id, team_name) DO UPDATE SET
+               status = excluded.status, is_primary = excluded.is_primary,
+               updated_at = excluded.updated_at
+           WHERE player_affiliations.status IS NOT excluded.status
+              OR player_affiliations.is_primary IS NOT excluded.is_primary""",
+        (label["player_id"], label["team_name"], label["category"], status, is_primary,
+         datetime.now().isoformat(timespec="microseconds")),
+    )
+
+
+def _ensure_default_affiliation(conn, label):
+    if not _player_affiliations(conn, label["player_id"]):
+        _save_affiliation(conn, label, "active", 1)
+
+
+def set_player_affiliation_status(player_id, team_name, status):
+    """팀 라벨을 추가하거나 현재·이전·숨김 상태로 바꾼다."""
+    team_name = team_name.strip()
+    if not team_name or status not in ("active", "former", "hidden"):
+        raise ValueError("팀명과 올바른 소속 상태를 입력하세요.")
+    with closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        default = _default_affiliation(conn, player_id)
+        _ensure_default_affiliation(conn, default)
+        labels = {row["team_name"]: row for row in _player_affiliations(conn, player_id)}
+        label = labels.get(team_name)
+        if label is None:
+            team = conn.execute("SELECT category FROM teams WHERE team_name = ?", (team_name,)).fetchone()
+            label = dict(default, team_name=team_name, category=team["category"] if team else "", is_primary=0)
+        _save_affiliation(conn, label, status, label["is_primary"])
+
+
+def find_similar_players(player_id, limit=12):
+    """실명의 공백을 빼고 비교해 일치하는 선수의 출전·득점 기록을 반환한다."""
+    with closing(get_connection()) as conn:
+        conn.create_function("name_key", 1, lambda name: "".join((name or "").split()))
+        player = conn.execute("SELECT name_key(real_name) FROM players WHERE id = ?", (player_id,)).fetchone()
+        if player is None:
+            raise LookupError("선수를 찾을 수 없습니다.")
+        if not player[0] or limit <= 0:
+            return []
+        rows = conn.execute(
+            """SELECT p.id AS player_id, p.team_name, p.jersey_no,
+                      CASE WHEN p.is_name_public THEN TRIM(p.real_name) ELSE '' END AS real_name,
+                      COALESCE(t.category, '') AS category,
+                      COUNT(DISTINCT e.game_id) AS games_played, COALESCE(SUM(e.points), 0) AS total_pts
+               FROM players p LEFT JOIN teams t ON t.team_name = p.team_name
+               LEFT JOIN events e ON e.player_id = p.id
+               WHERE p.id != ? AND p.is_name_public = 1 AND name_key(p.real_name) = ?
+                 AND NOT EXISTS (SELECT 1 FROM player_merge_requests m
+                                 WHERE m.secondary_player_id = p.id AND m.status = '승인')
+               GROUP BY p.id ORDER BY games_played DESC, total_pts DESC, p.id LIMIT ?""",
+            (player_id, player[0], limit),
+        )
+        return [dict(row) for row in rows]
+
+
+def create_merge_request(primary_pid, secondary_pid, action_type="merge", note=""):
+    """같은 선수 쌍의 중복 대기 요청을 방지하고 새 요청 번호를 반환한다."""
+    if primary_pid == secondary_pid or action_type not in ("merge", "transfer"):
+        raise ValueError("서로 다른 선수와 올바른 요청 유형을 선택하세요.")
+    with closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _default_affiliation(conn, primary_pid)
+        _default_affiliation(conn, secondary_pid)
+        if conn.execute(
+            """SELECT 1 FROM player_merge_requests WHERE status = '대기'
+               AND ((primary_player_id = ? AND secondary_player_id = ?)
+                 OR (primary_player_id = ? AND secondary_player_id = ?))""",
+            (primary_pid, secondary_pid, secondary_pid, primary_pid),
+        ).fetchone():
+            raise PlayerMergeConflict("같은 선수 쌍의 대기 요청이 있습니다.")
+        _check_merge_players(conn, primary_pid, secondary_pid)
+        return conn.execute(
+            """INSERT INTO player_merge_requests
+                   (primary_player_id, secondary_player_id, action_type, requester_note, created_at)
+               VALUES (?, ?, ?, ?, datetime('now'))""",
+            (primary_pid, secondary_pid, action_type, note.strip()),
+        ).lastrowid
+
+
+def list_merge_requests(status="대기"):
+    """관리자 검수에 필요한 양쪽 선수 정보와 요청을 반환한다."""
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            """SELECT m.id, m.primary_player_id, m.secondary_player_id, m.action_type,
+                      m.requester_note, m.status, m.created_at, m.processed_at,
+                      p.real_name AS primary_real_name, p.team_name AS primary_team_name,
+                      p.jersey_no AS primary_jersey_no, COALESCE(pt.category, '') AS primary_category,
+                      (SELECT COALESCE(SUM(points), 0) FROM events WHERE player_id = p.id) AS primary_total_pts,
+                      s.real_name AS secondary_real_name, s.team_name AS secondary_team_name,
+                      s.jersey_no AS secondary_jersey_no, COALESCE(st.category, '') AS secondary_category,
+                      (SELECT COALESCE(SUM(points), 0) FROM events WHERE player_id = s.id) AS secondary_total_pts
+               FROM player_merge_requests m
+               JOIN players p ON p.id = m.primary_player_id JOIN players s ON s.id = m.secondary_player_id
+               LEFT JOIN teams pt ON pt.team_name = p.team_name LEFT JOIN teams st ON st.team_name = s.team_name
+               WHERE m.status = ? ORDER BY m.id DESC""",
+            (status,),
+        )
+        return [dict(row) for row in rows]
+
+
+def _merge_request(conn, req_id, expected_status):
+    row = conn.execute("SELECT * FROM player_merge_requests WHERE id = ?", (req_id,)).fetchone()
+    if row is None:
+        raise LookupError("병합 요청을 찾을 수 없습니다.")
+    if row["status"] != expected_status:
+        raise PlayerMergeConflict(f"'{expected_status}' 상태의 요청만 처리할 수 있습니다.")
+    return row
+
+
+def _check_merge_players(conn, primary_pid, secondary_pid):
+    # 승인된 병합의 대상 선수를 다시 흡수하면 기존 되돌리기 기록이 모호해진다.
+    if conn.execute(
+        """SELECT 1 FROM player_merge_requests WHERE status = '승인'
+           AND (secondary_player_id IN (?, ?) OR primary_player_id = ?)""",
+        (primary_pid, secondary_pid, secondary_pid),
+    ).fetchone():
+        raise PlayerMergeConflict("이미 승인된 병합에 연결된 선수입니다.")
+
+
+def approve_merge_request(req_id):
+    """경기 이벤트 이관과 소속 변경을 한 번에 저장한다."""
+    with closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        request = _merge_request(conn, req_id, "대기")
+        primary_pid, secondary_pid = request["primary_player_id"], request["secondary_player_id"]
+        _check_merge_players(conn, primary_pid, secondary_pid)
+        primary = _default_affiliation(conn, primary_pid)
+        secondary = _default_affiliation(conn, secondary_pid)
+        before = _player_affiliations(conn, primary_pid)
+        _ensure_default_affiliation(conn, primary)
+        if request["action_type"] == "transfer" or primary["team_name"] == secondary["team_name"]:
+            _save_affiliation(conn, primary, "active", 1)
+        if primary["team_name"] != secondary["team_name"]:
+            status = "former" if request["action_type"] == "transfer" else "active"
+            _save_affiliation(conn, dict(secondary, player_id=primary_pid), status, 0)
+        after = _player_affiliations(conn, primary_pid)
+        event_ids = [row["id"] for row in conn.execute(
+            "SELECT id FROM events WHERE player_id = ? ORDER BY id", (secondary_pid,),
+        )]
+        conn.execute(
+            """UPDATE events SET player_id = ?, original_player_id = player_id WHERE player_id = ?""",
+            (primary_pid, secondary_pid),
+        )
+        conn.execute(
+            """UPDATE player_merge_requests SET status = '승인', processed_at = datetime('now'),
+                   backup_event_ids = ?, backup_affiliations = ? WHERE id = ?""",
+            (json.dumps(event_ids), json.dumps({"before": before, "after": after}, ensure_ascii=False), req_id),
+        )
+        return True
+
+
+def revert_merge_request(req_id):
+    """승인 시 옮긴 이벤트와 바꾼 소속만 원래대로 복구한다."""
+    with closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        request = _merge_request(conn, req_id, "승인")
+        primary_pid, secondary_pid = request["primary_player_id"], request["secondary_player_id"]
+        snapshot = json.loads(request["backup_affiliations"])
+        before = {row["team_name"]: row for row in snapshot["before"]}
+        after = {row["team_name"]: row for row in snapshot["after"]}
+        current = {row["team_name"]: row for row in _player_affiliations(conn, primary_pid)}
+        changed = [team for team in after if after[team] != before.get(team)]
+        if any(current.get(team) != after[team] for team in changed):
+            raise PlayerMergeConflict("승인 후 변경된 소속 라벨이 있어 되돌릴 수 없습니다.")
+        moved = conn.execute(
+            """UPDATE events SET player_id = ?, original_player_id = NULL
+               WHERE id IN (SELECT value FROM json_each(?))
+                 AND player_id = ? AND original_player_id = ?""",
+            (secondary_pid, request["backup_event_ids"], primary_pid, secondary_pid),
+        ).rowcount
+        if moved != len(json.loads(request["backup_event_ids"])):
+            raise PlayerMergeConflict("승인 후 변경되거나 삭제된 경기 기록이 있어 되돌릴 수 없습니다.")
+        for team in changed:
+            if team in before:
+                row = before[team]
+                conn.execute(
+                    """UPDATE player_affiliations SET status = ?, is_primary = ?, updated_at = ? WHERE id = ?""",
+                    (row["status"], row["is_primary"], row["updated_at"], row["id"]),
+                )
+            elif after[team]["is_primary"] and set(current) - set(changed):
+                # 다른 소속이 남으면 기본 소속도 유지해야 한다.
+                continue
+            else:
+                conn.execute("DELETE FROM player_affiliations WHERE id = ?", (after[team]["id"],))
+        conn.execute(
+            "UPDATE player_merge_requests SET status = '되돌림', processed_at = datetime('now') WHERE id = ?",
+            (req_id,),
+        )
+        return True
+
+
+def reject_merge_request(req_id):
+    """대기 중인 요청을 거절한다."""
+    with closing(get_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _merge_request(conn, req_id, "대기")
+        conn.execute(
+            "UPDATE player_merge_requests SET status = '거절', processed_at = datetime('now') WHERE id = ?",
+            (req_id,),
+        )
+        return True
+
+
+def get_play_up_games(game_log):
+    """같은 시즌의 가장 낮은 U 연령부를 기준으로 상위 연령부 경기 ID를 반환한다."""
+    appearances = []
+    home_age = {}
+    for game in game_log:
+        season = (game.get("game_date") or "")[:4]
+        category = re.search(r"U\s*(\d{1,2})(?!\d)", game.get("category") or "", re.IGNORECASE)
+        if not season.isdigit() or not category:
+            continue
+        age = int(category[1])
+        home_age[season] = min(home_age.get(season, age), age)
+        appearances.append((game["game_id"], season, age))
+    return list(dict.fromkeys(game_id for game_id, season, age in appearances if age > home_age[season]))
 
 
 def format_player_label(team_name: str, jersey_no: str, real_name: str, is_name_public: int) -> str:
@@ -741,7 +1029,7 @@ def get_games_by_tournament(tournament_name: str):
     pts_rows = conn.execute(
         """
         SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts, COUNT(e.id) AS ev_cnt
-        FROM events e JOIN players p ON e.player_id = p.id
+        FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         GROUP BY e.game_id, p.team_name
         """
     ).fetchall()
@@ -779,7 +1067,7 @@ def get_filtered_games(sido: str = "전체", category: str = "전체", query: st
     pts_rows = conn.execute(
         """
         SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts, COUNT(e.id) AS ev_cnt
-        FROM events e JOIN players p ON e.player_id = p.id
+        FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         GROUP BY e.game_id, p.team_name
         """
     ).fetchall()
@@ -787,7 +1075,7 @@ def get_filtered_games(sido: str = "전체", category: str = "전체", query: st
     game_players_rows = conn.execute(
         """
         SELECT DISTINCT e.game_id, p.real_name, p.jersey_no, p.is_name_public
-        FROM events e JOIN players p ON e.player_id = p.id
+        FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         WHERE p.jersey_no NOT IN ('미상', '벤치')
         """
     ).fetchall()
@@ -880,7 +1168,7 @@ def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: 
     rows = conn.execute(
         """
         SELECT
-            p.id AS player_id,
+            COALESCE(e.player_id, p.id) AS player_id,
             p.team_name,
             p.jersey_no,
             COALESCE(p.real_name, '') AS real_name,
@@ -906,11 +1194,12 @@ def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: 
             SUM(CASE WHEN e.game_id = ? AND e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
         FROM players p
         LEFT JOIN teams t ON p.team_name = t.team_name
-        LEFT JOIN events e ON p.id = e.player_id
+        LEFT JOIN events e ON p.id = COALESCE(e.original_player_id, e.player_id)
+                          AND e.game_id = ?
         WHERE p.team_name IN (?, ?)
-        GROUP BY p.id
+        GROUP BY p.id, e.player_id
         """,
-        (game_id,) * 15 + (game["team_a"], game["team_b"]),
+        (game_id,) * 16 + (game["team_a"], game["team_b"]),
     ).fetchall()
     conn.close()
 
@@ -989,7 +1278,7 @@ def get_team_rankings(
             SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
             SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3
         FROM events e
-        JOIN players p ON e.player_id = p.id
+        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         GROUP BY e.game_id, p.team_name
         """
     ).fetchall()
@@ -1140,7 +1429,7 @@ def get_player_events(player_id: int):
             p.team_name, p.jersey_no, COALESCE(p.real_name, '') AS real_name, p.is_name_public
         FROM events e
         JOIN games g ON e.game_id = g.id
-        JOIN players p ON e.player_id = p.id
+        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         WHERE e.player_id = ?
         ORDER BY g.game_date DESC, e.timestamp_sec ASC
         """,
@@ -1198,7 +1487,7 @@ def get_player_season_history(player_id: int):
             SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
         FROM events e
         JOIN games g ON e.game_id = g.id
-        JOIN players p ON e.player_id = p.id
+        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         WHERE e.player_id IN ({placeholders})
         GROUP BY substr(g.game_date, 1, 4), g.category, p.team_name
         ORDER BY season_year ASC, g.category ASC
@@ -1273,7 +1562,7 @@ def get_player_game_log(player_id: int):
             SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
         FROM events e
         JOIN games g ON e.game_id = g.id
-        JOIN players p ON e.player_id = p.id
+        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         WHERE e.player_id IN ({placeholders})
         GROUP BY g.id
         ORDER BY g.game_date DESC, g.id DESC
@@ -1284,7 +1573,7 @@ def get_player_game_log(player_id: int):
     pts_rows = conn.execute(
         """
         SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts
-        FROM events e JOIN players p ON e.player_id = p.id
+        FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         GROUP BY e.game_id, p.team_name
         """
     ).fetchall()
@@ -1319,7 +1608,7 @@ def get_game_events(game_id: int):
             e.*,
             p.team_name, p.jersey_no, COALESCE(p.real_name, '') AS real_name, p.is_name_public
         FROM events e
-        JOIN players p ON e.player_id = p.id
+        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         WHERE e.game_id = ?
         ORDER BY e.timestamp_sec ASC
         """,
@@ -1458,7 +1747,7 @@ def get_pending_corrections():
             g.tournament, g.youtube_id
         FROM corrections c
         JOIN events e ON c.event_id = e.id
-        JOIN players p ON e.player_id = p.id
+        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         JOIN games g ON e.game_id = g.id
         WHERE c.status = '대기'
         ORDER BY c.id DESC
@@ -1478,7 +1767,7 @@ def approve_correction(correction_id: int):
         SELECT c.event_id, c.suggested_jersey_no, p.team_name
         FROM corrections c
         JOIN events e ON c.event_id = e.id
-        JOIN players p ON e.player_id = p.id
+        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         WHERE c.id = ? AND c.status = '대기'
         """,
         (correction_id,),
@@ -1492,7 +1781,7 @@ def approve_correction(correction_id: int):
         "SELECT id FROM players WHERE team_name = ? AND jersey_no = ?", player_key
     ).fetchone()["id"]
     cur.execute(
-        "UPDATE events SET player_id = ?, source = '검수완료' WHERE id = ?",
+        "UPDATE events SET player_id = ?, original_player_id = NULL, source = '검수완료' WHERE id = ?",
         (new_pid, row["event_id"]),
     )
     cur.execute("UPDATE corrections SET status = '승인' WHERE id = ?", (correction_id,))

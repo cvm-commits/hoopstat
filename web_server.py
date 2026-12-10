@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import tempfile
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -263,6 +263,11 @@ def api_player_detail(player_id: int, game_id: Optional[int] = None):
         })
 
     game_log = db.get_player_game_log(player_id)
+    player["affiliations"] = [
+        label for label in db.get_player_affiliations(player_id)
+        if label["status"] in ("active", "former")
+    ]
+    player["play_up_games"] = db.get_play_up_games(game_log)
     season_hist = db.get_player_season_history(player_id)
 
     # 동명이인 오매칭 방지 (공개 실명 + 팀명 일치)
@@ -287,6 +292,38 @@ def api_player_detail(player_id: int, game_id: Optional[int] = None):
         "official_records": official,
         "angle_videos": angle_videos,
     }
+
+
+class MergeRequestBody(BaseModel):
+    primary_player_id: int
+    secondary_player_id: int
+    action_type: Literal["merge", "transfer"] = "merge"
+    requester_note: str = ""
+
+
+def _player_operation(operation, *args):
+    try:
+        return operation(*args)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except db.PlayerMergeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/players/{player_id}/similar")
+def api_similar_players(player_id: int, limit: int = Query(12, ge=1, le=100)):
+    return {"candidates": _player_operation(db.find_similar_players, player_id, limit)}
+
+
+@app.post("/api/players/merge-request", status_code=201)
+def api_create_merge_request(body: MergeRequestBody):
+    request_id = _player_operation(
+        db.create_merge_request, body.primary_player_id, body.secondary_player_id,
+        body.action_type, body.requester_note,
+    )
+    return {"ok": True, "request_id": request_id, "status": "대기"}
 
 
 @app.get("/api/rankings/players")
@@ -564,6 +601,45 @@ async def api_attach_scoresheet(
 
 class AdminPinBody(BaseModel):
     pin: str
+
+
+@app.get("/api/admin/merges")
+def api_admin_merges(
+    pin: str = Query(...),
+    status: Literal["대기", "승인", "거절", "되돌림"] = "대기",
+):
+    _check_admin(pin)
+    return {"requests": db.list_merge_requests(status)}
+
+
+@app.post("/api/admin/merges/{req_id}/approve")
+def api_admin_approve_merge(req_id: int, body: AdminPinBody):
+    _check_admin(body.pin)
+    return {"ok": _player_operation(db.approve_merge_request, req_id)}
+
+
+@app.post("/api/admin/merges/{req_id}/reject")
+def api_admin_reject_merge(req_id: int, body: AdminPinBody):
+    _check_admin(body.pin)
+    return {"ok": _player_operation(db.reject_merge_request, req_id)}
+
+
+@app.post("/api/admin/merges/{req_id}/revert")
+def api_admin_revert_merge(req_id: int, body: AdminPinBody):
+    _check_admin(body.pin)
+    return {"ok": _player_operation(db.revert_merge_request, req_id)}
+
+
+class AdminAffiliationBody(AdminPinBody):
+    team_name: str
+    status: Literal["active", "former", "hidden"]
+
+
+@app.post("/api/admin/players/{player_id}/affiliation")
+def api_admin_player_affiliation(player_id: int, body: AdminAffiliationBody):
+    _check_admin(body.pin)
+    _player_operation(db.set_player_affiliation_status, player_id, body.team_name, body.status)
+    return {"ok": True}
 
 
 @app.post("/api/admin/verify")

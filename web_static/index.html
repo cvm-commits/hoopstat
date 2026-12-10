@@ -356,6 +356,7 @@
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn-primary btn-sm" onclick="openShareCardModal()">스탯카드 공유 · 링크</button>
           <button class="btn-dark btn-sm" onclick="compareCurrentPlayerWithPro()">PRO 선배와 비교</button>
+          <button class="btn-ghost btn-sm" onclick="openPlayerMergeModal()">내 기록 병합 · 소속 관리</button>
           <button class="btn-ghost btn-sm" onclick="downloadPlayerCsv()">기록지 CSV</button>
           <button class="btn-dark btn-sm" id="btn-admin-edit-player" style="display:none;" onclick="openPlayerEditModal()">선수 이름 수정</button>
         </div>
@@ -617,8 +618,20 @@
     <section id="view-admin" class="view-section">
       <div class="card">
         <div class="sec-head">
-          <h1 class="sec-title">수정 제안 승인 · 거절 (관리자)</h1>
+          <h1 class="sec-title">선수 병합 · 이적 승인함 (관리자)</h1>
           <button class="btn-ghost btn-sm" onclick="logoutAdmin()">관리자 모드 종료</button>
+        </div>
+        <div class="subtabs" id="admin-merge-tabs" style="margin-bottom:12px;">
+          <button class="subtab-btn active" onclick="loadAdminMerges('대기', this)">승인 대기</button>
+          <button class="subtab-btn" onclick="loadAdminMerges('승인', this)">승인 완료 (되돌리기)</button>
+          <button class="subtab-btn" onclick="loadAdminMerges('거절', this)">거절됨</button>
+        </div>
+        <div id="admin-merges-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="sec-head">
+          <h2 class="sec-title">등번호 수정 제안 승인 · 거절</h2>
         </div>
         <div id="admin-corrections-list"></div>
       </div>
@@ -693,6 +706,41 @@
       </div>
       <button class="btn-ghost" style="width:100%; margin-bottom:10px;" onclick="copyKakaoStatText()">카톡 텍스트 + 링크 복사</button>
       <pre id="share-kakao-preview" style="margin:0; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-family:inherit; font-size:12px; color:var(--ink-2); white-space:pre-wrap; line-height:1.5;"></pre>
+    </div>
+  </div>
+
+  <!-- 선수 기록 병합 · 복수 소속 · 팀 이적 관리 모달 (추후 마이페이지 직결) -->
+  <div class="modal-backdrop" id="modal-player-merge" onclick="if(event.target===this) closeModal('modal-player-merge')">
+    <div class="modal-box" style="max-width:560px; max-height:90vh; overflow-y:auto;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:16px;">내 기록 병합 · 소속 라벨 관리</h3>
+        <button class="btn-ghost btn-sm" onclick="closeModal('modal-player-merge')">닫기</button>
+      </div>
+      <div class="sec-sub" style="margin-bottom:12px;">
+        여러 클럽에 동시 소속돼 있거나 팀을 이적한 경우 기록을 하나로 합치고, 소속 라벨을 여러 개 유지하거나 이전 소속으로 정리할 수 있습니다. (추후 선수 인증 후 마이페이지로 자동 연동)
+      </div>
+
+      <div style="margin-bottom:14px; padding:12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:10px;">
+        <div style="font-size:12.5px; font-weight:800; margin-bottom:8px;">현재 등록된 소속 라벨</div>
+        <div id="pm-affiliations-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+      </div>
+
+      <div style="margin-bottom:14px;">
+        <div style="font-size:13px; font-weight:800; margin-bottom:6px;">혹시 이 기록도 본인인가요? (동명이인·유사 선수 자동 추천)</div>
+        <div class="field" style="margin-bottom:8px;">
+          <input id="pm-note" placeholder="요청 메모 (예: 양주 삼성과 학교 스포츠클럽 동시 소속 / 2026년 9월 팀 이적)">
+        </div>
+        <div id="pm-similar-list" style="display:flex; flex-direction:column; gap:8px;"></div>
+      </div>
+
+      <div style="padding-top:10px; border-top:1px solid var(--line);">
+        <div style="font-size:12.5px; font-weight:800; margin-bottom:6px;">목록에 없는 다른 기록 직접 검색해서 병합 신청</div>
+        <div style="display:flex; gap:6px; margin-bottom:8px;">
+          <input id="pm-manual-q" placeholder="다른 팀명 또는 이름 검색" style="flex:1; height:34px; padding:0 10px; border:1px solid var(--line); border-radius:8px; font:inherit; font-size:13px;" onkeydown="if(event.key==='Enter') searchManualMergeCandidates()">
+          <button class="btn-dark btn-sm" onclick="searchManualMergeCandidates()">검색</button>
+        </div>
+        <div id="pm-manual-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+      </div>
     </div>
   </div>
 
