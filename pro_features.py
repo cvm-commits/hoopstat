@@ -610,3 +610,209 @@ def render_highlight_reel_studio(events: list, player_row: dict, key_prefix: str
                     use_container_width=True,
                     key=f"{key_prefix}_dl_mp4_{player_row['player_id']}",
                 )
+
+
+def _build_radar_svg(axes: list, series: list, title: str) -> str:
+    """최대 4개 팀/선수를 6각형 SVG 레이더 차트로 시각화한다 (의존성 0, 즉시 렌더링)."""
+    import math
+
+    W, H = 480, 420
+    cx, cy, R = 240, 200, 138
+    n = len(axes)
+    colors = [
+        ("#EA580C", "rgba(234, 88, 12, 0.24)"),
+        ("#2563EB", "rgba(37, 99, 235, 0.22)"),
+        ("#10B981", "rgba(16, 185, 129, 0.22)"),
+        ("#8B5CF6", "rgba(139, 92, 246, 0.22)"),
+    ]
+
+    # 동심 다각형 그리드 (25%, 50%, 75%, 100%)
+    grid_svg = []
+    for lvl in (0.25, 0.5, 0.75, 1.0):
+        pts = []
+        for i in range(n):
+            ang = -math.pi / 2 + (2 * math.pi * i / n)
+            pts.append(f"{cx + R * lvl * math.cos(ang):.1f},{cy + R * lvl * math.sin(ang):.1f}")
+        grid_svg.append(
+            f"<polygon points='{' '.join(pts)}' fill='none' stroke='#334155' stroke-width='1.2' stroke-dasharray='{'' if lvl==1.0 else '4,3'}'/>"
+        )
+
+    # 축선 & 라벨
+    axis_svg = []
+    for i, ax_lbl in enumerate(axes):
+        ang = -math.pi / 2 + (2 * math.pi * i / n)
+        x_end = cx + R * math.cos(ang)
+        y_end = cy + R * math.sin(ang)
+        axis_svg.append(f"<line x1='{cx}' y1='{cy}' x2='{x_end:.1f}' y2='{y_end:.1f}' stroke='#475569' stroke-width='1'/>")
+        lx = cx + (R + 28) * math.cos(ang)
+        ly = cy + (R + 22) * math.sin(ang)
+        anchor = "middle"
+        if math.cos(ang) > 0.25:
+            anchor = "start"
+        elif math.cos(ang) < -0.25:
+            anchor = "end"
+        axis_svg.append(
+            f"<text x='{lx:.1f}' y='{ly + 4:.1f}' fill='#E2E8F0' font-size='12.5' font-weight='700' text-anchor='{anchor}'>{html_lib.escape(ax_lbl)}</text>"
+        )
+
+    # 데이터 폴리곤
+    poly_svg = []
+    legend_items = []
+    for s_idx, s in enumerate(series[:4]):
+        stroke_c, fill_c = colors[s_idx % len(colors)]
+        pts = []
+        dots = []
+        for i, ratio in enumerate(s["ratios"]):
+            r_clamped = max(0.08, min(1.0, float(ratio)))
+            ang = -math.pi / 2 + (2 * math.pi * i / n)
+            px = cx + R * r_clamped * math.cos(ang)
+            py = cy + R * r_clamped * math.sin(ang)
+            pts.append(f"{px:.1f},{py:.1f}")
+            dots.append(f"<circle cx='{px:.1f}' cy='{py:.1f}' r='4.2' fill='{stroke_c}' stroke='#0F172A' stroke-width='1.4'/>")
+        poly_svg.append(f"<polygon points='{' '.join(pts)}' fill='{fill_c}' stroke='{stroke_c}' stroke-width='2.6'/>")
+        poly_svg.extend(dots)
+        legend_items.append(
+            f"<span style='display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#F8FAFC;'>"
+            f"<span style='width:10px;height:10px;border-radius:50%;background:{stroke_c};display:inline-block;'></span>"
+            f"{html_lib.escape(s['name'])}</span>"
+        )
+
+    return f"""
+    <div style="background:#0F172A; border-radius:14px; padding:16px; border:1px solid #334155; text-align:center;">
+        <div style="color:#FBBF24; font-size:14px; font-weight:800; margin-bottom:6px;">{html_lib.escape(title)}</div>
+        <div style="display:flex; justify-content:center; gap:14px; flex-wrap:wrap; margin-bottom:6px;">{''.join(legend_items)}</div>
+        <svg viewBox="0 0 {W} {H}" style="width:100%; max-width:460px; height:auto;">
+            {''.join(grid_svg)}
+            {''.join(axis_svg)}
+            {''.join(poly_svg)}
+        </svg>
+    </div>
+    """
+
+
+def render_radar_comparison(db_module):
+    """Swish 스타일 최대 4개 팀·선수 동시 레이더 차트 & 나란히 비교 스튜디오."""
+    st.caption("💡 **최대 4개 팀 또는 선수**를 동시에 선택해 6각형 레이더 차트와 핵심 스탯 표로 한눈에 비교합니다.")
+    cmp_mode = st.radio("비교 대상", ["🏀 팀 전력 비교 (최대 4팀)", "🎯 선수 능력치 비교 (최대 4명)"], horizontal=True, key="cmp_mode_radio")
+
+    if "팀 전력" in cmp_mode:
+        all_t = db_module.get_team_rankings()
+        if len(all_t) < 2:
+            st.info("비교할 팀이 2팀 이상 필요합니다.")
+            return
+        t_labels = [f"{t['team_name']} ({t['category']} · {t['wins']}승{t['losses']}패)" for t in all_t]
+        picked = st.multiselect(
+            "비교할 팀 선택 (2~4팀)",
+            t_labels,
+            default=t_labels[:min(3, len(t_labels))],
+            max_selections=4,
+            key="cmp_team_pick",
+        )
+        if len(picked) < 2:
+            st.warning("2팀 이상 선택하면 레이더 비교 차트가 표시됩니다.")
+            return
+        sel_rows = [all_t[t_labels.index(lbl)] for lbl in picked]
+        axes = ["평균득점", "승률(%)", "리바운드", "어시스트", "스틸", "3점슛"]
+        max_pts = max(1.0, max(r["avg_pts"] for r in sel_rows))
+        max_reb = max(1.0, max(r["reb"] / max(1, r["games"]) for r in sel_rows))
+        max_ast = max(1.0, max(r["ast"] / max(1, r["games"]) for r in sel_rows))
+        max_stl = max(1.0, max(r["stl"] / max(1, r["games"]) for r in sel_rows))
+        max_fg3 = max(1.0, max(r["fg3"] / max(1, r["games"]) for r in sel_rows))
+
+        series = []
+        tbl_rows = []
+        for r in sel_rows:
+            g = max(1, r["games"])
+            reb_pg = round(r["reb"] / g, 1)
+            ast_pg = round(r["ast"] / g, 1)
+            stl_pg = round(r["stl"] / g, 1)
+            fg3_pg = round(r["fg3"] / g, 1)
+            series.append({
+                "name": f"{r['team_name']} ({r['category']})",
+                "ratios": [
+                    r["avg_pts"] / max_pts,
+                    r["win_rate"] / 100.0,
+                    reb_pg / max_reb,
+                    ast_pg / max_ast,
+                    stl_pg / max_stl,
+                    fg3_pg / max_fg3,
+                ],
+            })
+            tbl_rows.append({
+                "팀명": r["team_name"],
+                "종별": r["category"],
+                "전적": f"{r['wins']}승 {r['losses']}패 ({r['win_rate']}%)",
+                "평균득점": r["avg_pts"],
+                "평균실점": r["avg_allowed"],
+                "득실차": r["pt_diff"],
+                "평균리바": reb_pg,
+                "평균어시": ast_pg,
+                "평균스틸": stl_pg,
+                "평균3점": fg3_pg,
+            })
+
+        c1, c2 = st.columns([1.05, 1.25])
+        with c1:
+            st.markdown(_build_radar_svg(axes, series, "🏀 팀 전력 6각 레이더 비교"), unsafe_allow_html=True)
+        with c2:
+            st.markdown("##### 📊 선택 팀 상세 지표 비교")
+            st.dataframe(pd.DataFrame(tbl_rows), use_container_width=True, hide_index=True)
+    else:
+        all_p = db_module.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균")
+        if len(all_p) < 2:
+            st.info("비교할 선수가 2명 이상 필요합니다.")
+            return
+        p_labels = [f"{p['team_name']} #{p['jersey_no']} {p['name_display']} ({p['category']} · 평균 {p['ppg']}점)" for p in all_p]
+        picked = st.multiselect(
+            "비교할 선수 선택 (2~4명)",
+            p_labels,
+            default=p_labels[:min(3, len(p_labels))],
+            max_selections=4,
+            key="cmp_player_pick",
+        )
+        if len(picked) < 2:
+            st.warning("2명 이상 선택하면 선수 능력치 레이더 비교 차트가 표시됩니다.")
+            return
+        sel_rows = [all_p[p_labels.index(lbl)] for lbl in picked]
+        axes = ["평균득점", "야투율(%)", "리바운드", "어시스트", "스틸", "공헌도(EFF)"]
+        max_ppg = max(1.0, max(r["ppg"] for r in sel_rows))
+        max_rpg = max(1.0, max(r["rpg"] for r in sel_rows))
+        max_apg = max(1.0, max(r["apg"] for r in sel_rows))
+        max_spg = max(1.0, max(r["spg"] for r in sel_rows))
+        max_eff = max(1.0, max(max(0.0, r["eff_pg"]) for r in sel_rows))
+
+        series = []
+        tbl_rows = []
+        for r in sel_rows:
+            series.append({
+                "name": f"{r['team_name']} #{r['jersey_no']} {r['name_display']}",
+                "ratios": [
+                    r["ppg"] / max_ppg,
+                    r["fg_pct_val"] / 100.0,
+                    r["rpg"] / max_rpg,
+                    r["apg"] / max_apg,
+                    r["spg"] / max_spg,
+                    max(0.0, r["eff_pg"]) / max_eff,
+                ],
+            })
+            tbl_rows.append({
+                "선수": f"#{r['jersey_no']} {r['name_display']}",
+                "소속팀": r["team_name"],
+                "종별": r["category"],
+                "경기": r["games_played"],
+                "평균득점": r["ppg"],
+                "야투(FG%)": r["fg_str"],
+                "3점(%)": r["fg3_str"],
+                "FT(%)": r["ft_str"],
+                "평균리바": r["rpg"],
+                "평균어시": r["apg"],
+                "평균스틸": r["spg"],
+                "평균공헌도": r["eff_pg"],
+            })
+
+        c1, c2 = st.columns([1.05, 1.25])
+        with c1:
+            st.markdown(_build_radar_svg(axes, series, "🎯 선수 능력치 6각 레이더 비교"), unsafe_allow_html=True)
+        with c2:
+            st.markdown("##### 📊 선택 선수 상세 스탯 비교")
+            st.dataframe(pd.DataFrame(tbl_rows), use_container_width=True, hide_index=True)

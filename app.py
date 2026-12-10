@@ -1502,8 +1502,14 @@ with tab2:
     cat_options = ["전체"] + db.sort_categories({t["category"] for t in all_teams_meta} | {g["category"] for g in all_games_meta_t2})
     sido_options = ["전체"] + sorted(list({t["region_sido"] for t in all_teams_meta}))
 
-    sub_p, sub_t, sub_r, sub_off = st.tabs(
-        ["🥇 선수별 순위 · 검색", "🏀 팀별 순위", "📍 지역별 순위 (전국·시도·시군구)", "🏛️ KBA i-리그 공식 기록 비교"]
+    sub_p, sub_t, sub_cmp, sub_r, sub_off = st.tabs(
+        [
+            "🥇 선수별 순위 · 검색",
+            "🏀 팀별 순위",
+            "⚔️ 팀 · 선수 비교 (레이더)",
+            "📍 지역별 순위 (전국·시도·시군구)",
+            "🏛️ KBA i-리그 공식 기록 비교",
+        ]
     )
 
     # 2-a. 선수별 순위 (평균 vs 합산 + 최소 경기 + 3단계 지역 드릴다운)
@@ -1633,6 +1639,10 @@ with tab2:
                             st.dataframe(_build_team_df(c_rows), use_container_width=True, hide_index=True)
             else:
                 st.dataframe(_build_team_df(team_rows), use_container_width=True, hide_index=True)
+
+    # 2-b2. 팀 · 선수 최대 4개 동시 비교 (6각 레이더 차트)
+    with sub_cmp:
+        pro_features.render_radar_comparison(db)
 
     # 2-c. 지역별 순위 (시·도별 / 시·군·구별 전환 + 전국 확장 대응)
     with sub_r:
