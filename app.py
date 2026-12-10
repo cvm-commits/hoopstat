@@ -590,8 +590,8 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
         unsafe_allow_html=True,
     )
 
-    # 선수 전적 화면 안에서 바로 이름·출생연도 수정 (클릭 한 번으로 즉시 반영)
-    if player_row["jersey_no"] not in ("미상", "벤치"):
+    # 관리자 모드일 때만 선수 이름·출생연도 즉시 수정 버튼 표시 (시연/일반 방문자 보호)
+    if st.session_state.get("is_admin", False) and player_row["jersey_no"] not in ("미상", "벤치"):
         ed_c1, ed_c2 = st.columns([3.4, 1.2])
         with ed_c2:
             with st.popover("✏️ 선수 이름 수정", use_container_width=True):
@@ -782,8 +782,16 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             ])
             st.dataframe(sh_df, use_container_width=True, hide_index=True)
 
-    # KBA i-리그 공식 기록이 있으면 선수 상세 화면 안에 바로 비교 카드 표시
-    off_rows = db.get_official_records(player_name=player_row["name_display"])
+    # KBA i-리그 공식 기록이 있으면 선수 상세 화면 안에 바로 비교 카드 표시 (공개 실명 + 팀명 일치 시에만 연동)
+    _norm_team = "".join(str(player_row.get("team_name", "")).split())
+    off_rows = (
+        [
+            o for o in db.get_official_records(player_name=player_row["name_display"])
+            if "".join(str(o.get("team_name", "")).split()) == _norm_team
+        ]
+        if player_row.get("is_name_public") and player_row["name_display"] not in ("미등록", "-")
+        else []
+    )
     if off_rows:
         tot_g = sum(o["games"] for o in off_rows)
         tot_pts = sum(o["pts"] for o in off_rows)
@@ -831,8 +839,18 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
             is_analyzing_game = True
 
     with pt_tl:
-        left_col, right_col = st.columns([1.2, 1.2])
-        with left_col:
+        # 모바일에서 영상이 타임라인 아래로 밀리지 않도록 영상 플레이어를 좌측(모바일 최상단)에 배치
+        vid_col, tl_col = st.columns([1.15, 1.25])
+        with vid_col:
+            st.markdown("#### 📺 유튜브 해당 장면 플레이어")
+            render_youtube_player(
+                st.session_state.active_yt_id,
+                st.session_state.active_start_sec,
+                st.session_state.active_autoplay,
+            )
+            st.caption("💡 오른쪽(모바일은 아래) 타임라인에서 `▶ 보기`를 누르면 3초 전 장면부터 바로 재생됩니다.")
+
+        with tl_col:
             allowed_types = STAT_FILTER_MAP.get(active_tl_filter)
             playable_events = [ev for ev in events if ev["timestamp_sec"] > 0]
             shown_events = [
@@ -901,16 +919,11 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                         new_no = st.text_input("올바른 등번호", value=ev["jersey_no"], key=f"{key_prefix}_fno_{ev['id']}")
                         reason = st.text_input("사유", placeholder="예: 10번입니다", key=f"{key_prefix}_frs_{ev['id']}")
                         if st.button("제안 등록", key=f"{key_prefix}_fbtn_{ev['id']}"):
-                            db.submit_correction(ev["id"], new_no, reason)
-                            st.success("수정 제안 등록 완료!")
-
-        with right_col:
-            st.markdown("#### 📺 유튜브 해당 장면 플레이어")
-            render_youtube_player(
-                st.session_state.active_yt_id,
-                st.session_state.active_start_sec,
-                st.session_state.active_autoplay,
-            )
+                            if new_no.strip() and new_no.strip() != str(ev["jersey_no"]).strip():
+                                db.submit_correction(ev["id"], new_no, reason)
+                                st.success("수정 제안 등록 완료!")
+                            else:
+                                st.warning("기존 등번호와 다른 번호를 입력해 주세요.")
 
     with pt_shot:
         pro_features.render_shot_chart(
@@ -948,11 +961,11 @@ def render_clickable_player_table(
             ("3점(%)", False),
             ("FT(%)", False),
             ("평균리바" if use_avg else "리바(공/수)", False),
-            ("어시", False),
-            ("스틸", False),
-            ("블록", False),
-            ("턴오버", False),
-            ("공헌도", False),
+            ("평균어시" if use_avg else "어시", False),
+            ("평균스틸" if use_avg else "스틸", False),
+            ("평균블록" if use_avg else "블록", False),
+            ("평균턴오버" if use_avg else "턴오버", False),
+            ("평균공헌도" if use_avg else "공헌도", False),
         ]
     else:
         headers = [
@@ -1056,9 +1069,21 @@ for k, v in [
     ("cal_year", None),
     ("cal_month", None),
     ("cal_selected_date", None),
+    ("is_admin", False),
+    ("last_shared_pid", None),
 ]:
     if k not in st.session_state:
         st.session_state[k] = v
+
+
+def _get_admin_pin() -> str:
+    """관리자 PIN을 st.secrets 또는 환경변수에서 읽고, 없으면 기본값(2026)을 반환한다."""
+    try:
+        if "ADMIN_PIN" in st.secrets:
+            return str(st.secrets["ADMIN_PIN"]).strip()
+    except Exception:
+        pass
+    return os.environ.get("HOOPSTAT_ADMIN_PIN", "2026").strip()
 
 # 박스스코어 HTML 테이블에서 선수 이름 클릭 시(?open_pid=...&open_gid=...) 즉시 해당 경기 선수 상세로 이동
 _open_pid = st.query_params.get("open_pid")
@@ -1109,16 +1134,25 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 공유 링크(?player_id=XX)로 직접 접속한 경우 해당 선수 카드 최상단 즉시 표시
+# 공유 링크(?player_id=XX)로 직접 접속한 경우 해당 선수 카드 최상단 즉시 표시 + 해당 선수의 첫 영상 자동 연결
 qp_pid = st.query_params.get("player_id")
 if qp_pid and str(qp_pid).isdigit():
+    qp_pid_int = int(qp_pid)
     all_p_qp = db.get_player_stats_summary(include_unknown=True)
-    shared_p = next((p for p in all_p_qp if p["player_id"] == int(qp_pid)), None)
+    shared_p = next((p for p in all_p_qp if p["player_id"] == qp_pid_int), None)
     if shared_p:
+        if st.session_state.last_shared_pid != qp_pid_int:
+            st.session_state.last_shared_pid = qp_pid_int
+            _sp_evs = [e for e in db.get_player_events(qp_pid_int) if e["timestamp_sec"] > 0]
+            if _sp_evs:
+                st.session_state.active_yt_id = _sp_evs[0]["youtube_id"]
+                st.session_state.active_start_sec = _sp_evs[0]["timestamp_sec"]
+                st.session_state.active_autoplay = False
         with st.container(border=True):
             qc1, qc2 = st.columns([3.6, 1.0])
             qc1.success(f"🔗 공유된 선수 프로필을 보고 있습니다 — **{shared_p['team_name']} #{shared_p['jersey_no']} {shared_p['name_display']}**")
             if qc2.button("✖ 공유 화면 닫기", key="close_shared_qp", use_container_width=True):
+                st.session_state.last_shared_pid = None
                 st.query_params.clear()
                 st.rerun()
             render_player_detail(shared_p, key_prefix="shared_qp")
@@ -1134,14 +1168,24 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-tab1, tab2, tab4, tab5 = st.tabs(
-    [
-        "🏆 대회 · 경기 일정",
-        "🥇 순위 · 선수 검색",
-        "➕ 경기·스탯 등록",
-        "✅ 수정 제안 & 선수 이름 관리",
-    ]
-)
+if st.session_state.is_admin:
+    tab1, tab2, tab4, tab5 = st.tabs(
+        [
+            "🏆 대회 · 경기 일정",
+            "🥇 순위 · 선수 검색",
+            "➕ 경기·스탯 등록 (관리자)",
+            "✅ 수정 제안 & 이름 관리 (관리자)",
+        ]
+    )
+else:
+    tab1, tab2 = st.tabs(
+        [
+            "🏆 대회 · 경기 일정",
+            "🥇 순위 · 선수 검색",
+        ]
+    )
+    tab4 = None
+    tab5 = None
 
 # ==============================================================================
 # 탭 1: 대회 목록 → 경기 일정 → 경기 박스스코어 → 선수 개인 타임라인 (3단계 UX)
@@ -1431,7 +1475,7 @@ with tab1:
                 else:
                     st.markdown(
                         f"<div style='text-align:right; padding-top:6px; font-size:13px; color:#555;'>"
-                        f"🏀 파란색 날짜 = 경기 있음 (필터 총 <b>{len(filtered_games)}</b>경기)</div>",
+                        f"🏀 주황색 날짜 = 경기 있음 (필터 총 <b>{len(filtered_games)}</b>경기)</div>",
                         unsafe_allow_html=True,
                     )
 
@@ -1796,107 +1840,130 @@ with tab2:
 
 
 # ==============================================================================
-# 탭 3: 경기·스탯 등록
+# 탭 3~4: 관리자 전용 (경기·스탯 등록 / 수정 제안 승인 & 선수 이름 관리)
 # ==============================================================================
-with tab4:
-    c_left, c_right = st.columns(2)
-    with c_left:
-        st.subheader("🆕 새 경기 등록 (유튜브 링크 + 지역·종별)")
-        with st.form("add_game_form"):
-            f_tour = st.text_input("대회명", placeholder="예: 2026 제천 HOOPCITY 유스챌린지")
-            f_date = st.date_input("경기 날짜")
-            f_cat = st.selectbox("종별", ["유소년 U9", "유소년 U10", "유소년 U11", "유소년 U12", "중등부", "고등부", "동호회"])
-            col_a1, col_a2, col_a3 = st.columns(3)
-            with col_a1:
-                f_ta = st.text_input("팀 A", placeholder="예: 부산 더그릿")
-            with col_a2:
-                f_ta_sido = st.text_input("팀 A 시·도", value="부산광역시")
-            with col_a3:
-                f_ta_sig = st.text_input("팀 A 시·군·구", value="해운대구")
-            col_b1, col_b2, col_b3 = st.columns(3)
-            with col_b1:
-                f_tb = st.text_input("팀 B", placeholder="예: 양주 삼성")
-            with col_b2:
-                f_tb_sido = st.text_input("팀 B 시·도", value="경기도")
-            with col_b3:
-                f_tb_sig = st.text_input("팀 B 시·군·구", value="양주시")
-            f_url = st.text_input("유튜브 영상 URL", placeholder="https://www.youtube.com/watch?v=...")
-            if st.form_submit_button("경기 등록", type="primary"):
-                try:
-                    gid = db.add_game(
-                        f_tour, str(f_date), f_cat, f_ta, f_tb, f_url,
-                        region_a=(f_ta_sido, f_ta_sig), region_b=(f_tb_sido, f_tb_sig),
+if st.session_state.is_admin and tab4 is not None and tab5 is not None:
+    with tab4:
+        c_left, c_right = st.columns(2)
+        with c_left:
+            st.subheader("🆕 새 경기 등록 (유튜브 링크 + 지역·종별)")
+            with st.form("add_game_form"):
+                f_tour = st.text_input("대회명", placeholder="예: 2026 제천 HOOPCITY 유스챌린지")
+                f_date = st.date_input("경기 날짜")
+                f_cat = st.selectbox(
+                    "종별",
+                    ["유소년 U9", "유소년 U10", "유소년 U11", "유소년 U12", "유소년 U15", "동호회", "초등부", "중등부", "고등부", "대학부"],
+                )
+                col_a1, col_a2, col_a3 = st.columns(3)
+                with col_a1:
+                    f_ta = st.text_input("팀 A", placeholder="예: 부산 더그릿")
+                with col_a2:
+                    f_ta_sido = st.text_input("팀 A 시·도", value="", placeholder="예: 부산광역시")
+                with col_a3:
+                    f_ta_sig = st.text_input("팀 A 시·군·구", value="", placeholder="예: 해운대구")
+                col_b1, col_b2, col_b3 = st.columns(3)
+                with col_b1:
+                    f_tb = st.text_input("팀 B", placeholder="예: 양주 삼성")
+                with col_b2:
+                    f_tb_sido = st.text_input("팀 B 시·도", value="", placeholder="예: 경기도")
+                with col_b3:
+                    f_tb_sig = st.text_input("팀 B 시·군·구", value="", placeholder="예: 양주시")
+                f_url = st.text_input("유튜브 영상 URL", placeholder="https://www.youtube.com/watch?v=...")
+                if st.form_submit_button("경기 등록", type="primary"):
+                    try:
+                        gid = db.add_game(
+                            f_tour, str(f_date), f_cat, f_ta, f_tb, f_url,
+                            region_a=(f_ta_sido, f_ta_sig), region_b=(f_tb_sido, f_tb_sig),
+                        )
+                        st.success(f"경기 등록 완료! (ID: {gid})")
+                        st.rerun()
+                    except Exception as ex:
+                        st.error(f"등록 실패: {ex}")
+
+        with c_right:
+            st.subheader("📝 스탯 이벤트 1건 추가")
+            games_list = db.get_all_games()
+            if games_list:
+                g_map = {f"[{g['game_date']}] {g['tournament']} ({g['team_a']} vs {g['team_b']})": g for g in games_list}
+                picked_g = g_map[st.selectbox("대상 경기", list(g_map.keys()), key="add_ev_game")]
+                with st.form("add_event_form"):
+                    e_team = st.selectbox("팀", [picked_g["team_a"], picked_g["team_b"]])
+                    e_no = st.text_input("등번호", placeholder="예: 10")
+                    e_type = st.selectbox(
+                        "기록 종류",
+                        ["2점", "2점실패", "3점", "3점실패", "자유투", "자유투실패", "리바운드", "어시스트", "스틸", "블록", "턴오버", "파울유도", "파울"],
                     )
-                    st.success(f"경기 등록 완료! (ID: {gid})")
+                    ec1, ec2 = st.columns(2)
+                    with ec1:
+                        e_min = st.number_input("분", min_value=0, max_value=180, value=20)
+                    with ec2:
+                        e_sec = st.number_input("초", min_value=0, max_value=59, value=0)
+                    e_memo = st.text_input("메모", placeholder="예: 2Q 탑 3점슛 성공")
+                    if st.form_submit_button("기록 추가", type="primary"):
+                        if not e_no.strip():
+                            st.warning("등번호를 입력해 주세요.")
+                        else:
+                            db.add_event(picked_g["id"], e_team, e_no, e_type, int(e_min) * 60 + int(e_sec), e_memo)
+                            st.success("스탯 기록 추가 완료!")
+                            st.rerun()
+
+    with tab5:
+        st.subheader("🔧 학부모·코치 등번호 수정 제안")
+        if message := st.session_state.pop("correction_result", None):
+            st.toast(message)
+        pending = db.get_pending_corrections()
+        if not pending:
+            st.info("승인 대기 중인 수정 제안이 없습니다.")
+        else:
+            for item in pending:
+                c1, c2, c3 = st.columns([4, 1, 1])
+                with c1:
+                    st.markdown(
+                        f"**[{db.format_mmss(item['timestamp_sec'])}] {item['team_name']}** "
+                        f"`#{item['current_jersey_no']}` → **`#{item['suggested_jersey_no']}`** "
+                        f"({item['event_type']}) · 사유: {item['reason'] or '-'}"
+                    )
+                with c2:
+                    if st.button("✅ 승인", key=f"appr_{item['id']}", type="primary"):
+                        approved = db.approve_correction(item["id"])
+                        st.session_state.correction_result = "수정 제안을 반영했습니다." if approved else "이미 처리된 제안입니다."
+                        st.rerun()
+                with c3:
+                    if st.button("거절", key=f"reject_{item['id']}"):
+                        rejected = db.reject_correction(item["id"])
+                        st.session_state.correction_result = "수정 제안을 거절했습니다." if rejected else "이미 처리된 제안입니다."
+                        st.rerun()
+
+        st.divider()
+        st.subheader("👤 선수 이름 관리 (등번호 + 이름 병기)")
+        players_all = db.get_player_stats_summary(include_unknown=False, sort_by="등번호순")
+        if players_all:
+            p_map = {f"{p['team_name']} #{p['jersey_no']} ({p['name_display']})": p for p in players_all}
+            chosen_p = p_map[st.selectbox("선수 선택", list(p_map.keys()), key="consent_player")]
+            with st.form("consent_form"):
+                new_name = st.text_input("선수 이름", value=chosen_p["real_name"])
+                is_pub = st.checkbox("이름 공개 동의 (표에 등번호와 이름 함께 표기)", value=bool(chosen_p["is_name_public"]))
+                if st.form_submit_button("저장", type="primary"):
+                    db.update_player_consent(chosen_p["player_id"], new_name, is_pub)
+                    st.success("선수 이름이 업데이트되었습니다!")
                     st.rerun()
-                except Exception as ex:
-                    st.error(f"등록 실패: {ex}")
 
-    with c_right:
-        st.subheader("📝 스탯 이벤트 1건 추가")
-        games_list = db.get_all_games()
-        if games_list:
-            g_map = {f"[{g['game_date']}] {g['tournament']} ({g['team_a']} vs {g['team_b']})": g for g in games_list}
-            picked_g = g_map[st.selectbox("대상 경기", list(g_map.keys()), key="add_ev_game")]
-            with st.form("add_event_form"):
-                e_team = st.selectbox("팀", [picked_g["team_a"], picked_g["team_b"]])
-                e_no = st.text_input("등번호", placeholder="예: 10")
-                e_type = st.selectbox(
-                    "기록 종류",
-                    ["2점", "2점실패", "3점", "3점실패", "자유투", "자유투실패", "리바운드", "어시스트", "스틸", "블록", "턴오버", "파울유도", "파울"],
-                )
-                ec1, ec2 = st.columns(2)
-                with ec1:
-                    e_min = st.number_input("분", min_value=0, max_value=180, value=20)
-                with ec2:
-                    e_sec = st.number_input("초", min_value=0, max_value=59, value=0)
-                e_memo = st.text_input("메모", placeholder="예: 2Q 탑 3점슛 성공")
-                if st.form_submit_button("기록 추가", type="primary"):
-                    db.add_event(picked_g["id"], e_team, e_no, e_type, int(e_min) * 60 + int(e_sec), e_memo)
-                    st.success("스탯 기록 추가 완료!")
-                    st.rerun()
-
-
-# ==============================================================================
-# 탭 5: 수정 제안 승인 & 선수 이름 관리
-# ==============================================================================
-with tab5:
-    st.subheader("🔧 학부모·코치 등번호 수정 제안")
-    if message := st.session_state.pop("correction_result", None):
-        st.toast(message)
-    pending = db.get_pending_corrections()
-    if not pending:
-        st.info("승인 대기 중인 수정 제안이 없습니다.")
+# 화면 하단 관리자 모드 전환 바 (기본 시연 모드에서는 깔끔하게 숨김)
+st.divider()
+_adm_c1, _adm_c2 = st.columns([3.5, 1.3])
+with _adm_c1:
+    st.caption("🏀 HoopStat · 대한민국 농구 전적 검색 & 유튜브 하이라이트 바로보기")
+with _adm_c2:
+    if st.session_state.is_admin:
+        if st.button("🔓 관리자 모드 종료 (시연 모드)", use_container_width=True, key="admin_logout_btn"):
+            st.session_state.is_admin = False
+            st.rerun()
     else:
-        for item in pending:
-            c1, c2, c3 = st.columns([4, 1, 1])
-            with c1:
-                st.markdown(
-                    f"**[{db.format_mmss(item['timestamp_sec'])}] {item['team_name']}** "
-                    f"`#{item['current_jersey_no']}` → **`#{item['suggested_jersey_no']}`** "
-                    f"({item['event_type']}) · 사유: {item['reason'] or '-'}"
-                )
-            with c2:
-                if st.button("✅ 승인", key=f"appr_{item['id']}", type="primary"):
-                    approved = db.approve_correction(item["id"])
-                    st.session_state.correction_result = "수정 제안을 반영했습니다." if approved else "이미 처리된 제안입니다."
+        with st.popover("🔐 관리자 로그인", use_container_width=True):
+            pin_in = st.text_input("관리자 PIN", type="password", placeholder="PIN 입력", key="admin_pin_input")
+            if st.button("잠금 해제", type="primary", use_container_width=True, key="admin_login_btn"):
+                if pin_in.strip() == _get_admin_pin():
+                    st.session_state.is_admin = True
                     st.rerun()
-            with c3:
-                if st.button("거절", key=f"reject_{item['id']}"):
-                    rejected = db.reject_correction(item["id"])
-                    st.session_state.correction_result = "수정 제안을 거절했습니다." if rejected else "이미 처리된 제안입니다."
-                    st.rerun()
-
-    st.divider()
-    st.subheader("👤 선수 이름 관리 (등번호 + 이름 병기)")
-    players_all = db.get_player_stats_summary(include_unknown=False, sort_by="등번호순")
-    if players_all:
-        p_map = {f"{p['team_name']} #{p['jersey_no']} ({p['name_display']})": p for p in players_all}
-        chosen_p = p_map[st.selectbox("선수 선택", list(p_map.keys()), key="consent_player")]
-        with st.form("consent_form"):
-            new_name = st.text_input("선수 이름", value=chosen_p["real_name"])
-            is_pub = st.checkbox("이름 공개 동의 (표에 등번호와 이름 함께 표기)", value=bool(chosen_p["is_name_public"]))
-            if st.form_submit_button("저장", type="primary"):
-                db.update_player_consent(chosen_p["player_id"], new_name, is_pub)
-                st.success("선수 이름이 업데이트되었습니다!")
-                st.rerun()
+                else:
+                    st.error("PIN이 일치하지 않습니다.")

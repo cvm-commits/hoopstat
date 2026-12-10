@@ -232,7 +232,7 @@ def get_or_create_player(team_name: str, jersey_no: str, real_name: str = "") ->
         pid = row["id"]
     else:
         cur.execute(
-            "INSERT INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, 1)",
+            "INSERT INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, 0)",
             (team_name.strip(), str(jersey_no).strip(), real_name.strip()),
         )
         pid = cur.lastrowid
@@ -493,7 +493,8 @@ def get_player_stats_summary(
 
         if search_text.strip():
             q = search_text.strip().lower()
-            haystack = f"{r['team_name']} #{r['jersey_no']} {r['jersey_no']} {r['real_name']} {region_full}".lower()
+            searchable_name = r["real_name"] if r["is_name_public"] else ""
+            haystack = f"{r['team_name']} #{r['jersey_no']} {r['jersey_no']} {searchable_name} {region_full}".lower()
             if q not in haystack:
                 continue
         filtered.append(r)
@@ -518,7 +519,8 @@ def get_player_stats_summary(
         if sort_by == "공헌도(EFF)순":
             return (is_special, -eff_v, -pts_v, jnum)
         if sort_by == "야투율순":
-            return (is_special, -r["fg_pct_val"], -r["fg_made"], jnum)
+            min_att_flag = 0 if r["fg_att"] >= 3 else 1
+            return (is_special, min_att_flag, -r["fg_pct_val"], -r["fg_made"], jnum)
         if sort_by == "리바운드순":
             return (is_special, -reb_v, -pts_v, jnum)
         if sort_by == "어시스트순":
@@ -645,26 +647,28 @@ def get_filtered_games(sido: str = "전체", category: str = "전체", query: st
         GROUP BY e.game_id, p.team_name
         """
     ).fetchall()
-    # 각 경기에 출전(또는 소속팀에 등록)된 선수명·등번호 매핑 (선수명 검색용)
+    # 각 경기에 출전(또는 소속팀에 등록)된 선수명·등번호 매핑 (공개 선수만 실명 검색 허용)
     game_players_rows = conn.execute(
         """
-        SELECT DISTINCT e.game_id, p.real_name, p.jersey_no
+        SELECT DISTINCT e.game_id, p.real_name, p.jersey_no, p.is_name_public
         FROM events e JOIN players p ON e.player_id = p.id
         WHERE p.jersey_no NOT IN ('미상', '벤치')
         """
     ).fetchall()
     team_players_rows = conn.execute(
-        "SELECT team_name, real_name, jersey_no FROM players WHERE jersey_no NOT IN ('미상', '벤치')"
+        "SELECT team_name, real_name, jersey_no, is_name_public FROM players WHERE jersey_no NOT IN ('미상', '벤치')"
     ).fetchall()
     conn.close()
 
     score_map = {(r["game_id"], r["team_name"]): (r["pts"], r["ev_cnt"]) for r in pts_rows}
     g_player_map = {}
     for r in game_players_rows:
-        g_player_map.setdefault(r["game_id"], []).append(f"{r['real_name'] or ''} #{r['jersey_no']}")
+        rname = (r["real_name"] or "") if r["is_name_public"] else ""
+        g_player_map.setdefault(r["game_id"], []).append(f"{rname} #{r['jersey_no']}")
     t_player_map = {}
     for r in team_players_rows:
-        t_player_map.setdefault(r["team_name"], []).append(f"{r['real_name'] or ''} #{r['jersey_no']}")
+        rname = (r["real_name"] or "") if r["is_name_public"] else ""
+        t_player_map.setdefault(r["team_name"], []).append(f"{rname} #{r['jersey_no']}")
 
     q = (query or "").strip().lower()
     out = []
