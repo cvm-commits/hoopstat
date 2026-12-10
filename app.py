@@ -184,8 +184,11 @@ def inject_pro_css():
             font-weight: 700;
         }
         .hs-pill-cat { background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; }
+        .hs-pill-cat-youth { background: #ECFEFF; color: #155E75; border: 1px solid #A5F3FC; }
+        .hs-pill-cat-elem { background: #FFF7ED; color: #9A3412; border: 1px solid #FED7AA; }
+        .hs-pill-cat-mid { background: #FEF3C7; color: #854D0E; border: 1px solid #FDE68A; }
         .hs-pill-cat-high { background: #F5F3FF; color: #6D28D9; border: 1px solid #DDD6FE; }
-        .hs-pill-cat-univ { background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; }
+        .hs-pill-cat-univ { background: #FDF2F8; color: #9D174D; border: 1px solid #FBCFE8; }
         .hs-pill-cat-club { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
         .hs-pill-done { background: #DCFCE7; color: #15803D; }
         .hs-pill-wait { background: #FEF3C7; color: #B45309; }
@@ -208,15 +211,6 @@ def inject_pro_css():
             font-size: 20px;
             font-weight: 900;
             letter-spacing: 0.5px;
-        }
-        .hs-win-badge {
-            font-size: 12px;
-            font-weight: 700;
-            color: #EA580C;
-            background: #FFF7ED;
-            border: 1px solid #FDBA74;
-            padding: 2px 8px;
-            border-radius: 999px;
         }
         /* 선수 프로필 히어로 배너 */
         .hs-player-hero {
@@ -261,6 +255,44 @@ def inject_pro_css():
         }
         .hs-p-stat-v { font-size: 20px; font-weight: 900; color: #FBBF24; }
         .hs-p-stat-k { font-size: 11px; color: #CBD5E1; margin-top: 2px; }
+        .hs-guide {
+            display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px; margin-bottom: 12px;
+        }
+        .hs-guide-step, .hs-score-card, .hs-tournament-card {
+            background: #F8FAFC; color: #0F172A; border: 1px solid #E2E8F0;
+            border-radius: 12px; padding: 12px 16px; overflow-wrap: anywhere;
+        }
+        .hs-guide-step strong { display: block; font-size: 14px; }
+        .hs-guide-step span, .hs-card-note { color: #475569; font-size: 12px; }
+        .hs-tournament-title { font-size: clamp(17px, 3vw, 22px); font-weight: 800; margin-bottom: 6px; }
+        .hs-matchup { flex-wrap: wrap; font-size: clamp(16px, 3vw, 20px); }
+        .hs-score-num { white-space: nowrap; }
+        .hs-player-identity { display: flex; align-items: center; gap: 14px; min-width: 0; }
+        .hs-jersey-circle { flex: 0 0 auto; }
+        .hs-player-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: #CBD5E1; font-size: 13px; }
+        .hs-player-name { color: #FFF; font-size: clamp(22px, 4vw, 32px); line-height: 1.2; font-weight: 900; overflow-wrap: anywhere; margin-top: 5px; }
+        .hs-score-card, .hs-tournament-card, .hs-player-hero { transition: box-shadow .16s, border-color .16s; }
+        @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+            .hs-score-card:hover, .hs-tournament-card:hover, .hs-player-hero:hover {
+                border-color: #94A3B8; box-shadow: 0 6px 16px rgba(15, 23, 42, .14);
+            }
+        }
+        @media (max-width: 640px) {
+            .hs-hero, .hs-player-hero { padding: 14px; margin-bottom: 4px; }
+            .hs-brand-row { flex-wrap: wrap; }
+            .hs-kpi-wrap, .hs-p-stat-row {
+                display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; gap: 6px;
+            }
+            .hs-kpi-box, .hs-p-stat-chip { min-width: 0; padding: 6px; }
+            .hs-jersey-circle { width: 48px; height: 48px; font-size: 20px; }
+            .hs-guide { gap: 4px; }
+            .hs-guide-step, .hs-score-card, .hs-tournament-card { padding: 8px; }
+            .hs-guide-step strong { font-size: 12px; }
+            .hs-matchup { gap: 6px; }
+            .stTabs [data-baseweb="tab-list"] { overflow-x: auto; }
+            .stTabs [data-baseweb="tab"] { flex-shrink: 0; padding: 0 10px; }
+        }
         /* 컨테이너 카드 둥글기 & 그림자 */
         [data-testid="stVerticalBlockBorderWrapper"] {
             border-radius: 14px !important;
@@ -373,9 +405,51 @@ def _cat_pill_class(cat: str) -> str:
         return "hs-pill hs-pill-cat-high"
     if "대학" in cat:
         return "hs-pill hs-pill-cat-univ"
-    if "동호회" in cat:
+    if any(label in cat for label in ("동호회", "사회인", "일반부", "D3", "D4", "D5", "D6")):
         return "hs-pill hs-pill-cat-club"
+    if "초등" in cat:
+        return "hs-pill hs-pill-cat-elem"
+    if "중등" in cat or "중학" in cat:
+        return "hs-pill hs-pill-cat-mid"
+    if "유소년" in cat or cat.upper().startswith("U"):
+        return "hs-pill hs-pill-cat-youth"
     return "hs-pill hs-pill-cat"
+
+
+def category_badge(category: str) -> str:
+    return f'<span class="{_cat_pill_class(category)}">{html_lib.escape(category)}</span>'
+
+
+def render_game_card(game: dict):
+    """대회 일정과 날짜별 목록에서 같은 경기 카드를 표시한다."""
+    esc = html_lib.escape
+    waiting = game.get("analysis_status") == "분석중"
+    status = "AI 영상 분석 중" if waiting else "AI 영상 분석 완료"
+    status_class = "hs-pill-wait" if waiting else "hs-pill-done"
+    note = "협회 공식 기록 선반영" if waiting else f"기록 {game['event_count']}건 · 유튜브 하이라이트"
+    round_label = esc(game.get("round_label") or "")
+    winner = game["winner"]
+    result = esc(f"{winner} 승" if winner in (game["team_a"], game["team_b"]) else str(winner))
+    st.markdown(
+        f"""
+        <div class="hs-score-card">
+            <div class="hs-meta-line">
+                <strong>{esc(game['game_date'])} · {esc(game['tournament'])}</strong>
+                {category_badge(game['category'])}
+                {f'<span class="hs-pill hs-pill-reg">{round_label}</span>' if round_label else ''}
+                <span class="hs-pill hs-pill-reg">{esc(game.get('host_region') or '개최 지역 미지정')}</span>
+                <span class="hs-pill {status_class}">{status}</span>
+            </div>
+            <div class="hs-matchup">
+                <span>{esc(game['team_a'])}</span>
+                <span class="hs-score-num">{esc(str(game['score_a']))} : {esc(str(game['score_b']))}</span>
+                <span>{esc(game['team_b'])}</span>
+            </div>
+            <div class="hs-card-note">결과 {result} · {note}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 inject_pro_css()
@@ -488,25 +562,28 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
         else all_player_events
     )
 
+    esc = html_lib.escape
     st.markdown(
         f"""
         <div class="hs-player-hero">
-            <div style="display:flex; align-items:center; gap:16px;">
-                <div class="hs-jersey-circle">#{player_row['jersey_no']}</div>
+            <div class="hs-player-identity">
+                <div class="hs-jersey-circle">#{esc(str(player_row['jersey_no']))}</div>
                 <div>
-                    <div style="font-size:13px; color:#94A3B8; font-weight:600;">
-                        {player_row['team_name']} &nbsp;·&nbsp; {player_row['category']} &nbsp;·&nbsp; {player_row['region_full']}
+                    <div class="hs-player-meta">
+                        <span>{esc(player_row['team_name'])}</span>
+                        {category_badge(player_row['category'])}
+                        <span>{esc(player_row['region_full'])}</span>
                     </div>
-                    <div style="font-size:28px; font-weight:900; color:#FFFFFF; line-height:1.2; margin-top:2px;">
-                        {player_row['name_display']}
+                    <div class="hs-player-name">
+                        {esc(player_row['name_display'])}
                     </div>
                 </div>
             </div>
             <div class="hs-p-stat-row">
-                <div class="hs-p-stat-chip"><div class="hs-p-stat-v">{player_row['total_pts']}점</div><div class="hs-p-stat-k">득점 (PTS)</div></div>
-                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#FFFFFF;">{player_row['fg_str']}</div><div class="hs-p-stat-k">야투 (FG%)</div></div>
-                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#93C5FD;">{player_row['reb']}</div><div class="hs-p-stat-k">리바운드</div></div>
-                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#4ADE80;">{player_row['eff']}</div><div class="hs-p-stat-k">공헌도 (EFF)</div></div>
+                <div class="hs-p-stat-chip"><div class="hs-p-stat-v">{esc(str(player_row['total_pts']))}점</div><div class="hs-p-stat-k">득점 (PTS)</div></div>
+                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#FFFFFF;">{esc(str(player_row['fg_str']))}</div><div class="hs-p-stat-k">야투 (FG%)</div></div>
+                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#93C5FD;">{esc(str(player_row['reb']))}</div><div class="hs-p-stat-k">리바운드</div></div>
+                <div class="hs-p-stat-chip"><div class="hs-p-stat-v" style="color:#4ADE80;">{esc(str(player_row['eff']))}</div><div class="hs-p-stat-k">공헌도 (EFF)</div></div>
             </div>
         </div>
         """,
@@ -543,7 +620,8 @@ def render_player_detail(player_row: dict, key_prefix: str = "detail", game_id_f
                 )
                 if st.button("💾 바로 저장", type="primary", use_container_width=True, key=f"{key_prefix}_save_name_{pid}"):
                     by_val = int(new_by_str.strip()) if new_by_str.strip().isdigit() else None
-                    db.update_player_consent(pid, new_real_name, new_pub, birth_year=by_val)
+                    name_value = new_real_name if cur_pub or new_real_name.strip() else None
+                    db.update_player_consent(pid, name_value, new_pub, birth_year=by_val)
                     st.success("저장 완료!")
                     st.rerun()
 
@@ -1045,6 +1123,17 @@ if qp_pid and str(qp_pid).isdigit():
                 st.rerun()
             render_player_detail(shared_p, key_prefix="shared_qp")
 
+st.markdown(
+    """
+    <div class="hs-guide" aria-label="학부모·선수 빠른 가이드">
+        <div class="hs-guide-step"><strong>1. 경기 또는 선수 찾기</strong><span>대회·일정 또는 순위·선수 검색</span></div>
+        <div class="hs-guide-step"><strong>2. 개인 기록 열기</strong><span>팀명과 등번호로 선수 선택</span></div>
+        <div class="hs-guide-step"><strong>3. 경기 장면 보기</strong><span>개인 기록에서 하이라이트 재생</span></div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
 tab1, tab2, tab4, tab5 = st.tabs(
     [
         "🏆 대회 · 경기 일정",
@@ -1218,7 +1307,7 @@ with tab1:
         if not g_list:
             st.info("이 대회에 등록된 경기가 없습니다.")
         else:
-            cats_in_t = ["전체"] + sorted(list({g["category"] for g in g_list}))
+            cats_in_t = ["전체"] + db.sort_categories({g["category"] for g in g_list})
             sel_cat = st.radio("종별 필터", cats_in_t, horizontal=True, key="sched_cat_filter")
             for g in g_list:
                 if sel_cat != "전체" and g["category"] != sel_cat:
@@ -1226,16 +1315,7 @@ with tab1:
                 with st.container(border=True):
                     c1, c2, c3 = st.columns([2.8, 1.4, 1.3])
                     with c1:
-                        round_txt = f" · `{g['round_label']}`" if g.get("round_label") else ""
-                        st_badge = "⏳ **AI 영상 분석 진행중**" if g.get("analysis_status") == "분석중" else "✅ **AI 영상 분석 완료**"
-                        st.markdown(f"**📅 {g['game_date']}** · `{g['category']}`{round_txt} &nbsp;|&nbsp; {st_badge}")
-                        st.markdown(
-                            f"#### {g['team_a']} &nbsp; **{g['score_a']} : {g['score_b']}** &nbsp; {g['team_b']}"
-                        )
-                        if g.get("analysis_status") == "분석중":
-                            st.caption(f"결과: **{g['winner']} 승** · 협회 공식 기록 선반영 (영상 하이라이트 분석 진행중...)")
-                        else:
-                            st.caption(f"결과: **{g['winner']} 승** · 기록 {g['event_count']}건 · 유튜브 하이라이트 연동됨")
+                        render_game_card(g)
                     with c2:
                         st.write("")
                         st.link_button("▶ 유튜브 원본", g["youtube_url"], use_container_width=True)
@@ -1415,40 +1495,7 @@ with tab1:
             with st.container(border=True):
                 c1, c2, c3 = st.columns([3.1, 1.15, 1.25])
                 with c1:
-                    cat_cls = _cat_pill_class(g["category"])
-                    round_html = f"<span class='hs-pill hs-pill-reg'>{g['round_label']}</span>" if g.get("round_label") else ""
-                    st_html = (
-                        "<span class='hs-pill hs-pill-wait'>⏳ AI 분석 진행중</span>"
-                        if g.get("analysis_status") == "분석중"
-                        else "<span class='hs-pill hs-pill-done'>✅ AI 분석 완료</span>"
-                    )
-                    sub_txt = (
-                        "협회 공식 기록 선반영 · 영상 하이라이트 분석 진행중"
-                        if g.get("analysis_status") == "분석중"
-                        else f"기록 {g['event_count']}건 · 유튜브 하이라이트 연동됨"
-                    )
-                    st.markdown(
-                        f"""
-                        <div class="hs-score-card">
-                            <div class="hs-meta-line">
-                                <span><b>📅 {g['game_date']}</b></span>
-                                <span><b>{g['tournament']}</b></span>
-                                <span class="{cat_cls}">{g['category']}</span>
-                                {round_html}
-                                <span class="hs-pill hs-pill-reg">📍 {g['host_region']}</span>
-                                {st_html}
-                            </div>
-                            <div class="hs-matchup">
-                                <span>{g['team_a']}</span>
-                                <span class="hs-score-num">{g['score_a']} : {g['score_b']}</span>
-                                <span>{g['team_b']}</span>
-                                <span class="hs-win-badge">🏆 {g['winner']} 승</span>
-                            </div>
-                            <div style="font-size:12px; color:#64748B;">{sub_txt}</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
+                    render_game_card(g)
                 with c2:
                     st.write("")
                     st.link_button("▶ 유튜브 원본", g["youtube_url"], use_container_width=True)
@@ -1478,10 +1525,17 @@ with tab1:
                     tc1, tc2 = st.columns([3.5, 1.3])
                     with tc1:
                         date_lbl = t["start_date"] if t["start_date"] == t["end_date"] else f"{t['start_date']} ~ {t['end_date']}"
-                        st.markdown(f"#### 🏆 {t['tournament']}")
+                        badges = " ".join(category_badge(cat) for cat in db.sort_categories(t["categories"]))
                         st.markdown(
-                            f"📅 **{date_lbl}** &nbsp;|&nbsp; 종별: `{t['categories_str']}` &nbsp;|&nbsp; "
-                            f"개최 지역: `{t['host_region']}` &nbsp;|&nbsp; 등록 경기: **{t['game_count']}경기** ({t['team_count']}팀)"
+                            f"""
+                            <div class="hs-tournament-card">
+                                <div class="hs-tournament-title">{html_lib.escape(t['tournament'])}</div>
+                                <div class="hs-meta-line">{badges}</div>
+                                <div class="hs-card-note">{html_lib.escape(date_lbl)} · {html_lib.escape(t['host_region'])}
+                                    · <strong>{t['game_count']}경기</strong> · {t['team_count']}팀</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
                         )
                     with tc2:
                         st.write("")
@@ -1686,26 +1740,38 @@ with tab2:
         st.markdown("#### 🏛️ 대한민국농구협회 KBA i-리그 공식 기록 (직접 수집·연동)")
         st.caption("출처: 대한민국농구협회 디비전 통합정보 시스템 (kba-il.kr) · 협회 공식 사이트에서는 선수명 직접 검색이 안 되지만 HoopStat에서는 팀·선수별 공식 기록과 AI 영상 분석 기록을 나란히 비교할 수 있습니다.")
 
+        official_records = db.get_official_records()
+        official_teams = sorted({record["team_name"] for record in official_records})
         of1, of2 = st.columns([1.2, 1.8])
         with of1:
-            off_team = st.selectbox("팀 필터", ["전체", "양주 삼성", "부산 더그릿"], key="off_team_sel")
+            off_team = st.selectbox("팀 필터", ["전체"] + official_teams, key="off_team_sel")
         with of2:
-            off_q = st.text_input("선수명·리그명 검색", placeholder="예: 이한주, 김승찬, 임태양", key="off_q_in")
+            off_q = st.text_input("선수명·리그명 검색", placeholder="선수명, 팀명 또는 리그명 입력", key="off_q_in")
 
-        off_list = db.get_official_records(team_filter=off_team)
+        off_list = [record for record in official_records if off_team == "전체" or record["team_name"] == off_team]
         if off_q.strip():
             q = off_q.strip().lower()
             off_list = [o for o in off_list if q in f"{o['player_name']} {o['team_name']} {o['league_name']}".lower()]
 
-        # HoopStat AI 영상 분석 기록과 자동 매칭해 비교 컬럼 추가
-        hoop_players = {p["name_display"]: p for p in db.get_player_stats_summary(include_unknown=False)}
-
         if not off_list:
             st.info("조건에 맞는 공식 기록이 없습니다.")
         else:
+            # 공개 선수끼리 팀명(공백 제외)과 이름이 일치할 때 영상 기록을 연결한다.
+            hoop_players = {}
+            for p in _hero_players:
+                if p["is_name_public"] and p["real_name"].strip():
+                    match_key = ("".join(p["team_name"].split()), p["real_name"].strip())
+                    hoop_players.setdefault(match_key, []).append(p)
             comp_rows = []
             for o in off_list:
-                hp = hoop_players.get(o["player_name"])
+                matches = hoop_players.get(("".join(o["team_name"].split()), o["player_name"].strip()), [])
+                hp = matches[0] if len(matches) == 1 else next(
+                    (p for p in matches if str(p["jersey_no"]) == str(o["jersey_no"])), None
+                )
+                video_scope = ", ".join(dict.fromkeys(
+                    f"{event['tournament']} · {event['category']}"
+                    for event in db.get_player_events(hp["player_id"])
+                )) if hp else ""
                 hoop_txt = (
                     f"{hp['total_pts']}점 · {hp['reb']}리바 · {hp['ast']}어시 · {hp['stl']}스틸"
                     if hp
@@ -1722,7 +1788,8 @@ with tab2:
                     "공식 리바": o["reb"],
                     "공식 어시": o["ast"],
                     "공식 스틸": o["stl"],
-                    "HoopStat 영상 분석(제천 U10)": hoop_txt,
+                    "HoopStat 영상 분석 합계": hoop_txt,
+                    "영상 기록 대회·종별": video_scope or "—",
                     "공식 비고": o["note"],
                 })
             st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
@@ -1795,12 +1862,14 @@ with tab4:
 # ==============================================================================
 with tab5:
     st.subheader("🔧 학부모·코치 등번호 수정 제안")
+    if message := st.session_state.pop("correction_result", None):
+        st.toast(message)
     pending = db.get_pending_corrections()
     if not pending:
         st.info("승인 대기 중인 수정 제안이 없습니다.")
     else:
         for item in pending:
-            c1, c2 = st.columns([4, 1])
+            c1, c2, c3 = st.columns([4, 1, 1])
             with c1:
                 st.markdown(
                     f"**[{db.format_mmss(item['timestamp_sec'])}] {item['team_name']}** "
@@ -1809,8 +1878,13 @@ with tab5:
                 )
             with c2:
                 if st.button("✅ 승인", key=f"appr_{item['id']}", type="primary"):
-                    db.approve_correction(item["id"])
-                    st.success("반영 완료!")
+                    approved = db.approve_correction(item["id"])
+                    st.session_state.correction_result = "수정 제안을 반영했습니다." if approved else "이미 처리된 제안입니다."
+                    st.rerun()
+            with c3:
+                if st.button("거절", key=f"reject_{item['id']}"):
+                    rejected = db.reject_correction(item["id"])
+                    st.session_state.correction_result = "수정 제안을 거절했습니다." if rejected else "이미 처리된 제안입니다."
                     st.rerun()
 
     st.divider()

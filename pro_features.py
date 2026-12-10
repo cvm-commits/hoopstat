@@ -194,14 +194,20 @@ def render_shot_chart(events: list, player_row: dict, key_prefix: str = "sc", de
 
     overall_pct = round((tot_made / max(1, len(shots))) * 100, 1)
     svg_html = f"""
-    <div style="background:#0F172A; border-radius:14px; padding:14px; text-align:center; border:1px solid #334155;">
-        <div style="color:#F8FAFC; font-size:13px; font-weight:800; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; padding:0 6px; flex-wrap:wrap; gap:6px;">
-            <span>🎯 {html_lib.escape(player_row['name_display'])} · {html_lib.escape(scope_desc)} ({tot_made}/{len(shots)}, {overall_pct}%)</span>
-            <span style="font-size:11.5px; font-weight:600; color:#CBD5E1;">
-                <span style="color:#22C55E;">● 성공</span> &nbsp; <span style="color:#EF4444;">✕ 실패</span>
+    <div style="background:#0F172A; border-radius:14px; padding:clamp(10px, 3vw, 18px); text-align:center; border:1px solid #334155;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; text-align:left;">
+            <div style="min-width:0; overflow-wrap:anywhere;">
+                <strong style="color:#F8FAFC; font-size:15px;">{html_lib.escape(player_row['name_display'])} · 야투 위치</strong>
+                <div style="color:#CBD5E1; font-size:12px;">{html_lib.escape(scope_desc)}</div>
+            </div>
+            <strong style="color:#FBBF24; font-size:18px;">{overall_pct}% <span style="font-size:12px;">({tot_made}/{len(shots)})</span></strong>
+        </div>
+        <div style="margin-bottom:8px; text-align:right;">
+            <span style="font-size:12px; font-weight:700;">
+                <span style="color:#4ADE80;">● 성공</span> &nbsp; <span style="color:#FCA5A5;">✕ 실패</span>
             </span>
         </div>
-        <svg viewBox="0 0 500 380" style="width:100%; max-width:440px; height:auto; border-radius:10px; background:#FDE68A;">
+        <svg viewBox="0 0 500 380" role="img" aria-label="코트 구역별 야투 성공과 실패 위치" style="display:block; margin:auto; width:100%; max-width:440px; height:auto; border-radius:10px; background:#FDE68A;">
             <rect x="8" y="8" width="484" height="364" fill="#F6D59A" stroke="#0F172A" stroke-width="3"/>
             <rect x="175" y="8" width="150" height="160" fill="#EA580C" fill-opacity="0.16" stroke="#0F172A" stroke-width="2.2"/>
             <circle cx="250" cy="168" r="52" fill="none" stroke="#0F172A" stroke-width="2" stroke-dasharray="6,5"/>

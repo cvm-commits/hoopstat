@@ -1276,20 +1276,25 @@ def approve_correction(correction_id: int):
     """수정 제안을 승인하고 해당 이벤트의 선수를 새 등번호로 즉시 변경한다."""
     conn = get_connection()
     cur = conn.cursor()
+    cur.execute("BEGIN IMMEDIATE")
     row = cur.execute(
         """
         SELECT c.event_id, c.suggested_jersey_no, p.team_name
         FROM corrections c
         JOIN events e ON c.event_id = e.id
         JOIN players p ON e.player_id = p.id
-        WHERE c.id = ?
+        WHERE c.id = ? AND c.status = '대기'
         """,
         (correction_id,),
     ).fetchone()
     if not row:
         conn.close()
-        return
-    new_pid = get_or_create_player(row["team_name"], row["suggested_jersey_no"])
+        return False
+    player_key = (row["team_name"].strip(), row["suggested_jersey_no"].strip())
+    cur.execute("INSERT OR IGNORE INTO players (team_name, jersey_no) VALUES (?, ?)", player_key)
+    new_pid = cur.execute(
+        "SELECT id FROM players WHERE team_name = ? AND jersey_no = ?", player_key
+    ).fetchone()["id"]
     cur.execute(
         "UPDATE events SET player_id = ?, source = '검수완료' WHERE id = ?",
         (new_pid, row["event_id"]),
@@ -1297,20 +1302,34 @@ def approve_correction(correction_id: int):
     cur.execute("UPDATE corrections SET status = '승인' WHERE id = ?", (correction_id,))
     conn.commit()
     conn.close()
+    return True
 
 
-def update_player_consent(player_id: int, real_name: str, is_name_public: bool, birth_year=None):
+def reject_correction(correction_id: int):
+    """대기 중인 제안만 거절 처리한다."""
+    conn = get_connection()
+    result = conn.execute(
+        "UPDATE corrections SET status = '거절' WHERE id = ? AND status = '대기'",
+        (correction_id,),
+    )
+    conn.commit()
+    conn.close()
+    return result.rowcount == 1
+
+
+def update_player_consent(player_id: int, real_name: str | None, is_name_public: bool, birth_year=None):
     """법정대리인(부모)·감독·본인 동의 시 실명 공개 여부 및 출생연도를 업데이트한다."""
     conn = get_connection()
+    name_value = real_name.strip() if real_name is not None else None
     if birth_year is not None:
         conn.execute(
-            "UPDATE players SET real_name = ?, is_name_public = ?, birth_year = ? WHERE id = ?",
-            (real_name.strip(), 1 if is_name_public else 0, birth_year, player_id),
+            "UPDATE players SET real_name = COALESCE(?, real_name), is_name_public = ?, birth_year = ? WHERE id = ?",
+            (name_value, 1 if is_name_public else 0, birth_year, player_id),
         )
     else:
         conn.execute(
-            "UPDATE players SET real_name = ?, is_name_public = ? WHERE id = ?",
-            (real_name.strip(), 1 if is_name_public else 0, player_id),
+            "UPDATE players SET real_name = COALESCE(?, real_name), is_name_public = ? WHERE id = ?",
+            (name_value, 1 if is_name_public else 0, player_id),
         )
     conn.commit()
     conn.close()
