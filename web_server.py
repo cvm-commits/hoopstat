@@ -1,0 +1,454 @@
+# -*- coding: utf-8 -*-
+"""
+HoopStat 프로덕션 웹 서버 (FastAPI + Antigravity 시안 풀기능 SPA + Google Cloud Run 배포용)
+- 기존 hoopstat.db / db.py / video_pipeline.py 100% 직결
+"""
+from datetime import datetime
+import os
+import shutil
+import tempfile
+from typing import Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import db
+import video_pipeline
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "web_static")
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads", "scoresheets")
+os.makedirs(STATIC_DIR, exist_ok=True)
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+db.init_db()
+
+app = FastAPI(title="HoopStat Web", version="4.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+ADMIN_PIN = os.environ.get("HOOPSTAT_ADMIN_PIN", "2026").strip()
+
+
+def _check_admin(pin: str):
+    if (pin or "").strip() != ADMIN_PIN:
+        raise HTTPException(status_code=403, detail="관리자 PIN이 일치하지 않습니다.")
+
+
+@app.get("/", response_class=HTMLResponse)
+def serve_home():
+    index_path = os.path.join(STATIC_DIR, "index.html")
+    if not os.path.exists(index_path):
+        return HTMLResponse("<h3>HoopStat web_static/index.html 준비 중...</h3>")
+    with open(index_path, encoding="utf-8") as f:
+        return HTMLResponse(f.read())
+
+
+@app.get("/api/overview")
+def api_overview():
+    tours = db.get_tournaments_summary()
+    games = db.get_filtered_games()
+    players = db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균")
+    teams = db.get_all_teams()
+    seasons = db.get_available_seasons()
+    sidos = sorted({t["region_sido"] for t in teams if (t.get("region_sido") or "").strip()})
+    cats = db.sort_categories({g["category"] for g in games} | {t["category"] for t in teams if t.get("category")})
+    events_cnt = sum(t["event_count"] for t in tours)
+
+    return {
+        "kpi": {
+            "tournaments": len(tours),
+            "games": len(games),
+            "players": len(players),
+            "events": events_cnt,
+            "teams": len(teams),
+        },
+        "ticker": games[:10],
+        "top_scorers": players[:8],
+        "filters": {
+            "sidos": sidos,
+            "categories": cats,
+            "seasons": seasons,
+        },
+    }
+
+
+@app.get("/api/games")
+def api_games(
+    sido: str = "전체",
+    category: str = "전체",
+    query: str = "",
+    date: Optional[str] = None,
+):
+    games = db.get_filtered_games(sido=sido, category=category, query=query, date_str=date)
+    all_filtered = db.get_filtered_games(sido=sido, category=category, query=query)
+    date_counts = {}
+    for g in all_filtered:
+        d = g["game_date"]
+        date_counts[d] = date_counts.get(d, 0) + 1
+    dates_sorted = sorted(date_counts.items(), key=lambda x: x[0], reverse=True)
+    tournaments = db.get_tournaments_summary()
+    matched_t = {g["tournament"] for g in all_filtered}
+    if sido != "전체" or category != "전체" or query.strip():
+        tournaments = [t for t in tournaments if t["tournament"] in matched_t]
+    for t in tournaments:
+        t["categories"] = db.sort_categories(t["categories"])
+    return {
+        "total_filtered": len(all_filtered),
+        "games": games[:60],
+        "dates": [{"date": d, "count": c} for d, c in dates_sorted],
+        "tournaments": tournaments,
+    }
+
+
+@app.get("/api/games/{game_id}")
+def api_game_detail(game_id: int, sort_by: str = "득점순", include_unknown: bool = False):
+    game_info, all_players = db.get_game_player_stats(game_id, include_unknown=True, sort_by=sort_by)
+    if not game_info:
+        raise HTTPException(status_code=404, detail="경기를 찾을 수 없습니다.")
+    score_a = sum(p["total_pts"] for p in all_players if p["team_name"] == game_info["team_a"])
+    score_b = sum(p["total_pts"] for p in all_players if p["team_name"] == game_info["team_b"])
+    if game_info.get("score_a_official") is not None and game_info.get("score_b_official") is not None:
+        if score_a == 0 and score_b == 0:
+            score_a, score_b = int(game_info["score_a_official"]), int(game_info["score_b_official"])
+    players = all_players if include_unknown else [p for p in all_players if p["jersey_no"] not in ("미상", "벤치")]
+    videos = db.get_game_videos(game_id, primary_only=False)
+    has_scoresheet = bool((game_info.get("scoresheet_path") or "").strip() and os.path.exists(game_info["scoresheet_path"]))
+    return {
+        "game": {
+            **game_info,
+            "score_a": score_a,
+            "score_b": score_b,
+            "has_scoresheet_file": has_scoresheet,
+        },
+        "team_a_players": [p for p in players if p["team_name"] == game_info["team_a"]],
+        "team_b_players": [p for p in players if p["team_name"] == game_info["team_b"]],
+        "videos": videos,
+    }
+
+
+@app.get("/api/games/{game_id}/scoresheet/file")
+def api_game_scoresheet_file(game_id: int):
+    conn = db.get_connection()
+    row = conn.execute("SELECT scoresheet_path FROM games WHERE id = ?", (game_id,)).fetchone()
+    conn.close()
+    if not row or not row["scoresheet_path"] or not os.path.exists(row["scoresheet_path"]):
+        raise HTTPException(status_code=404, detail="첨부된 기록지 파일이 없습니다.")
+    return FileResponse(row["scoresheet_path"], filename=os.path.basename(row["scoresheet_path"]))
+
+
+@app.get("/api/players/{player_id}")
+def api_player_detail(player_id: int, game_id: Optional[int] = None):
+    all_p = db.get_player_stats_summary(include_unknown=True)
+    player = next((p for p in all_p if p["player_id"] == player_id), None)
+    if not player:
+        raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
+    events = db.get_player_events(player_id)
+    if game_id is not None:
+        filtered_events = [e for e in events if e["game_id"] == game_id]
+    else:
+        filtered_events = events
+    fb_map = db.get_feedbacks_for_events([e["id"] for e in filtered_events])
+
+    # 멀티앵글 자동 선택 정보 첨부
+    enriched_events = []
+    game_vids_cache = {}
+    for ev in filtered_events:
+        gid = ev["game_id"]
+        if gid not in game_vids_cache:
+            game_vids_cache[gid] = db.get_game_videos(gid, primary_only=True)
+        picked = db.pick_best_video_for_event(gid, ev["team_name"], ev.get("memo", ""), ev["youtube_id"], ev["timestamp_sec"])
+        enriched_events.append({
+            **ev,
+            "best_youtube_id": picked["youtube_id"],
+            "best_timestamp_sec": picked["timestamp_sec"],
+            "best_camera_angle": picked["camera_angle"],
+            "best_angle_reason": picked["reason"],
+            "feedbacks": fb_map.get(ev["id"], []),
+        })
+
+    game_log = db.get_player_game_log(player_id)
+    season_hist = db.get_player_season_history(player_id)
+
+    # 동명이인 오매칭 방지 (공개 실명 + 팀명 일치)
+    norm_team = "".join(str(player.get("team_name", "")).split())
+    official = (
+        [
+            o for o in db.get_official_records(player_name=player["name_display"])
+            if "".join(str(o.get("team_name", "")).split()) == norm_team
+        ]
+        if player.get("is_name_public") and player["name_display"] not in ("미등록", "-")
+        else []
+    )
+    active_gid = game_id or (filtered_events[0]["game_id"] if filtered_events else None)
+    angle_videos = db.get_game_videos(active_gid, primary_only=True) if active_gid else []
+
+    return {
+        "player": player,
+        "events": enriched_events,
+        "all_events_for_shot": events,
+        "game_log": game_log,
+        "season_history": season_hist,
+        "official_records": official,
+        "angle_videos": angle_videos,
+    }
+
+
+@app.get("/api/rankings/players")
+def api_player_rankings(
+    rank_mode: str = "평균",
+    sort_by: str = "득점순",
+    category: str = "전체",
+    sido: str = "전체",
+    min_games: int = 1,
+    season: str = "전체",
+    query: str = "",
+):
+    rows = db.get_player_stats_summary(
+        search_text=query,
+        category_filter=category,
+        sido_filter=sido,
+        include_unknown=False,
+        sort_by=sort_by,
+        rank_mode=rank_mode,
+        min_games=min_games,
+        season_filter=season,
+    )
+    return {"total": len(rows), "players": rows[:150]}
+
+
+@app.get("/api/rankings/teams")
+def api_team_rankings(category: str = "전체", sido: str = "전체"):
+    rows = db.get_team_rankings(category_filter=category, sido_filter=sido)
+    grouped = {}
+    for r in rows:
+        grouped.setdefault(r["category"], []).append(r)
+    ordered_cats = db.sort_categories(grouped.keys())
+    return {
+        "groups": [{"category": c, "teams": grouped[c]} for c in ordered_cats],
+        "all_teams": rows,
+    }
+
+
+@app.get("/api/rankings/regions")
+def api_region_rankings(level: str = "시·도별", category: str = "전체", sido: str = "전체"):
+    rows = db.get_region_rankings(category_filter=category, sido_filter=sido, level=level)
+    return {"regions": rows}
+
+
+@app.get("/api/official-records")
+def api_official_records(team: str = "전체", query: str = ""):
+    rows = db.get_official_records(team_filter=team)
+    if query.strip():
+        q = query.strip().lower()
+        rows = [r for r in rows if q in f"{r['player_name']} {r['team_name']} {r['league_name']}".lower()]
+    return {"records": rows}
+
+
+@app.get("/api/teams/directory")
+def api_teams_directory(
+    team_type: str = "전체",
+    sido: str = "전체",
+    category: str = "전체",
+    query: str = "",
+):
+    teams = db.get_teams_directory(team_type=team_type, sido=sido, category=category, query=query)
+    return {"total": len(teams), "teams": teams}
+
+
+class FeedbackBody(BaseModel):
+    comment: str
+    tag: str = "👍 굿플레이"
+    coach_name: str = "감독"
+
+
+@app.post("/api/events/{event_id}/feedback")
+def api_add_feedback(event_id: int, body: FeedbackBody):
+    if not body.comment.strip():
+        raise HTTPException(status_code=400, detail="피드백 내용을 입력해 주세요.")
+    db.add_coach_feedback(event_id, body.comment, body.tag, body.coach_name)
+    return {"ok": True}
+
+
+class CorrectionBody(BaseModel):
+    suggested_jersey_no: str
+    reason: str = ""
+
+
+@app.post("/api/events/{event_id}/correction")
+def api_add_correction(event_id: int, body: CorrectionBody):
+    if not body.suggested_jersey_no.strip():
+        raise HTTPException(status_code=400, detail="올바른 등번호를 입력해 주세요.")
+    db.submit_correction(event_id, body.suggested_jersey_no.strip(), body.reason.strip())
+    return {"ok": True}
+
+
+def _save_file(up: Optional[UploadFile], prefix: str) -> str:
+    if not up or not up.filename:
+        return ""
+    ext = os.path.splitext(up.filename)[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".pdf", ".csv", ".xlsx", ".xls"):
+        ext = ".bin"
+    fname = f"scoresheet_{prefix}_{int(datetime.now().timestamp())}{ext}"
+    out = os.path.join(UPLOAD_DIR, fname)
+    with open(out, "wb") as f:
+        shutil.copyfileobj(up.file, f)
+    return out
+
+
+@app.post("/api/games")
+async def api_create_game(
+    tournament: str = Form(...),
+    game_date: str = Form(...),
+    category: str = Form(...),
+    team_a: str = Form(...),
+    team_b: str = Form(...),
+    youtube_url: str = Form(...),
+    host_region: str = Form(""),
+    scoresheet_memo: str = Form(""),
+    submitted_by: str = Form("학부모"),
+    scoresheet_file: Optional[UploadFile] = File(None),
+):
+    try:
+        ss_path = _save_file(scoresheet_file, "web")
+        gid = db.add_game(
+            tournament, game_date, category, team_a, team_b, youtube_url,
+            host_region=host_region,
+            scoresheet_path=ss_path,
+            scoresheet_memo=scoresheet_memo,
+            submitted_by=submitted_by,
+            analysis_status="분석중",
+        )
+        return {"ok": True, "game_id": gid, "message": f"경기 #{gid} 등록 완료! 일정에 '분석중'으로 바로 반영되었습니다."}
+    except Exception as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+
+
+class AddVideoBody(BaseModel):
+    youtube_url: str
+    camera_angle: str = "중앙 풀코트"
+    quality_score: int = 1080
+    time_offset_sec: int = 0
+    best_for_team: str = "전체"
+    best_for_half: str = "전체"
+    uploader_name: str = ""
+
+
+@app.post("/api/games/{game_id}/videos")
+def api_add_game_video(game_id: int, body: AddVideoBody):
+    try:
+        res = db.register_game_video(
+            game_id,
+            body.youtube_url,
+            camera_angle=body.camera_angle,
+            quality_score=body.quality_score,
+            time_offset_sec=body.time_offset_sec,
+            best_for_team=body.best_for_team,
+            best_for_half=body.best_for_half,
+            source_type="유튜브링크",
+            uploader_name=body.uploader_name,
+        )
+        return {"ok": True, **res}
+    except Exception as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+
+
+@app.post("/api/games/{game_id}/videos/upload")
+async def api_upload_direct_video(
+    game_id: int,
+    camera_angle: str = Form("자동 판별 (AI)"),
+    best_for_half: str = Form("전체"),
+    video_file: UploadFile = File(...),
+):
+    tmp_path = None
+    try:
+        ext = os.path.splitext(video_file.filename or "v.mp4")[1] or ".mp4"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tf:
+            shutil.copyfileobj(video_file.file, tf)
+            tmp_path = tf.name
+        chk = video_pipeline.verify_basketball_video(tmp_path)
+        if not chk["passed"]:
+            return {"ok": False, "stage": "verify_rejected", "message": chk["reason"], "check": chk}
+        final_angle = chk["detected_angle"] if camera_angle == "자동 판별 (AI)" else camera_angle
+        up = video_pipeline.upload_to_youtube_channel(
+            tmp_path,
+            f"[HoopStat] Game #{game_id} ({final_angle})",
+            "HoopStat 자동 검수 업로드 영상",
+        )
+        if up["uploaded"] and up["youtube_url"]:
+            reg = db.register_game_video(
+                game_id,
+                up["youtube_url"],
+                camera_angle=final_angle,
+                quality_score=chk["meta"]["quality_score"],
+                best_for_half=best_for_half,
+                source_type="직접업로드(자동)",
+            )
+            return {"ok": True, "stage": "uploaded", "message": f"{up['message']} | {reg['message']}", "check": chk}
+        return {"ok": True, "stage": "verified_no_oauth", "message": f"AI 농구 영상 검수 통과({final_angle} · {chk['meta']['quality_score']}p). {up['message']}", "check": chk}
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+@app.post("/api/games/{game_id}/scoresheet")
+async def api_attach_scoresheet(
+    game_id: int,
+    scoresheet_memo: str = Form(""),
+    scoresheet_file: Optional[UploadFile] = File(None),
+):
+    ss_path = _save_file(scoresheet_file, f"g{game_id}")
+    if not ss_path and not scoresheet_memo.strip():
+        raise HTTPException(status_code=400, detail="파일 또는 메모를 입력해 주세요.")
+    db.update_game_scoresheet(game_id, ss_path, scoresheet_memo)
+    return {"ok": True, "message": "공식 기록지가 경기에 첨부되었습니다."}
+
+
+class AdminPinBody(BaseModel):
+    pin: str
+
+
+@app.post("/api/admin/verify")
+def api_admin_verify(body: AdminPinBody):
+    _check_admin(body.pin)
+    return {"ok": True}
+
+
+@app.get("/api/admin/corrections")
+def api_admin_corrections(pin: str = Query(...)):
+    _check_admin(pin)
+    return {"pending": db.get_pending_corrections()}
+
+
+@app.post("/api/admin/corrections/{cid}/{action}")
+def api_admin_correction_action(cid: int, action: str, body: AdminPinBody):
+    _check_admin(body.pin)
+    if action == "approve":
+        ok = db.approve_correction(cid)
+    elif action == "reject":
+        ok = db.reject_correction(cid)
+    else:
+        raise HTTPException(status_code=400, detail="invalid action")
+    return {"ok": ok}
+
+
+class AdminPlayerUpdate(BaseModel):
+    pin: str
+    real_name: Optional[str] = None
+    is_name_public: bool = False
+    birth_year: Optional[int] = None
+
+
+@app.post("/api/admin/players/{pid}")
+def api_admin_update_player(pid: int, body: AdminPlayerUpdate):
+    _check_admin(body.pin)
+    db.update_player_consent(pid, body.real_name, body.is_name_public, birth_year=body.birth_year)
+    return {"ok": True}

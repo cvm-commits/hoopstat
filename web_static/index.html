@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/static/styles.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+
+  <!-- 상단 58px 고정 글로벌 내비게이션 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" onclick="switchView('games')">
+        <div class="brand-mark">HS</div>
+        <span class="brand-name">HOOPSTAT</span>
+        <span class="brand-sub">대한민국 농구 기록실</span>
+      </a>
+      <nav class="nav-links" aria-label="주 메뉴">
+        <button class="nav-btn active" data-view="games" onclick="switchView('games')">경기 · 일정</button>
+        <button class="nav-btn" data-view="rankings" onclick="switchView('rankings')">순위 · 선수 검색</button>
+        <button class="nav-btn" data-view="map" onclick="switchView('map')">전국 팀 지도</button>
+        <button class="nav-btn" data-view="upload" onclick="switchView('upload')">영상 · 기록지 등록</button>
+        <button class="nav-btn" data-view="admin" id="nav-admin-btn" style="display:none;" onclick="switchView('admin')">관리자</button>
+      </nav>
+      <div class="top-actions">
+        <input class="global-search" id="global-search" type="search" placeholder="선수명, 팀명, 대회 검색 (Enter)">
+        <button class="btn-primary" onclick="switchView('upload')">+ 영상 등록</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 최상단 라이브 스코어 티커 -->
+  <section class="ticker-bar" aria-label="최근 경기 스코어">
+    <div class="ticker-inner" id="ticker-inner">
+      <div class="ticker-label">
+        <strong>SCORES</strong>
+        <span id="ticker-count">로딩 중</span>
+      </div>
+    </div>
+  </section>
+
+  <main class="container">
+
+    <!-- ==================== VIEW 1: 경기 · 일정 ==================== -->
+    <section id="view-games" class="view-section active">
+      <div id="games-list-stage">
+        <div class="grid-main">
+          <div>
+            <div class="card">
+              <div class="sec-head">
+                <div>
+                  <h1 class="sec-title">경기 일정 · 결과</h1>
+                  <div class="sec-sub" id="hero-kpi-line">로딩 중...</div>
+                </div>
+                <div style="display:flex; gap:6px;">
+                  <button class="btn-ghost btn-sm" onclick="toggleCalendar()">월간 달력</button>
+                  <button class="btn-ghost btn-sm" onclick="switchView('map')">내 근처 팀</button>
+                </div>
+              </div>
+
+              <div class="filter-bar-3">
+                <div class="field">
+                  <label>지역</label>
+                  <select id="g-sido" onchange="loadGames()"><option value="전체">전체</option></select>
+                </div>
+                <div class="field">
+                  <label>종별</label>
+                  <select id="g-cat" onchange="loadGames()"><option value="전체">전체</option></select>
+                </div>
+                <div class="field">
+                  <label>검색</label>
+                  <input id="g-query" type="text" placeholder="팀명, 선수명, 대회명 입력" onkeydown="if(event.key==='Enter') loadGames()">
+                </div>
+              </div>
+
+              <!-- ESPN 스타일 날짜 칩 스트립 -->
+              <div class="chip-scroll" id="date-strip"></div>
+
+              <!-- 접이식 월간 달력 -->
+              <div id="calendar-wrap" style="display:none; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-sub); margin-bottom:14px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                  <button class="btn-ghost btn-sm" onclick="shiftMonth(-1)">◀ 이전 달</button>
+                  <strong id="cal-month-title" style="font-size:14px;">2026년 12월</strong>
+                  <button class="btn-ghost btn-sm" onclick="shiftMonth(1)">다음 달 ▶</button>
+                </div>
+                <div class="cal-grid" id="cal-grid"></div>
+              </div>
+
+              <div class="games-grid" id="games-grid"></div>
+            </div>
+
+            <div class="card">
+              <div class="sec-head">
+                <h2 class="sec-title">대회별 모아보기</h2>
+                <span class="sec-sub" id="tour-count-sub"></span>
+              </div>
+              <div class="games-grid" id="tournaments-grid"></div>
+            </div>
+          </div>
+
+          <aside>
+            <div class="card">
+              <div class="sec-head">
+                <h2 class="sec-title">전국 득점 리더</h2>
+                <span class="tag">평균 기준</span>
+              </div>
+              <div id="side-top-scorers"></div>
+              <button class="btn-ghost" style="width:100%; margin-top:12px;" onclick="switchView('rankings')">전체 순위 · 검색 보기 ›</button>
+            </div>
+
+            <div class="card">
+              <div class="sec-head">
+                <h2 class="sec-title">전국 농구팀 지도</h2>
+                <span class="sec-sub" id="side-teams-cnt">180팀</span>
+              </div>
+              <p style="margin:0 0 12px; font-size:13px; color:var(--ink-2); line-height:1.55;">
+                우리 집 근처 엘리트 초·중·고·대 농구부, KBL 유소년 클럽, 동호회 위치와 실제 전적을 한눈에 비교하세요.
+              </p>
+              <button class="btn-ghost" style="width:100%;" onclick="switchView('map')">지도에서 찾기 ›</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- 경기 박스스코어 상세 드릴다운 -->
+      <div id="game-detail-stage" style="display:none;">
+        <div class="sec-head">
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button class="btn-dark btn-sm" onclick="closeGameDetail()">← 경기 일정으로</button>
+            <span class="sec-sub" id="gd-breadcrumb"></span>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <select id="gd-sort" class="btn-ghost btn-sm" onchange="reloadCurrentGame()">
+              <option value="득점순">득점순</option>
+              <option value="공헌도(EFF)순">공헌도순</option>
+              <option value="리바운드순">리바운드순</option>
+              <option value="어시스트순">어시스트순</option>
+              <option value="등번호순">등번호순</option>
+            </select>
+            <label style="font-size:12.5px; color:var(--ink-2); display:flex; align-items:center; gap:4px; cursor:pointer;">
+              <input type="checkbox" id="gd-inc-unk" onchange="reloadCurrentGame()"> 미식별(#미상) 포함
+            </label>
+          </div>
+        </div>
+        <div id="gd-content"></div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: 순위 · 선수 검색 ==================== -->
+    <section id="view-rankings" class="view-section">
+      <div class="card">
+        <div class="subtabs" id="rank-subtabs">
+          <button class="subtab-btn active" onclick="switchRankSub('players', this)">선수별 순위 · 검색</button>
+          <button class="subtab-btn" onclick="switchRankSub('teams', this)">팀별 순위</button>
+          <button class="subtab-btn" onclick="switchRankSub('radar', this)">팀 · 선수 비교 (레이더)</button>
+          <button class="subtab-btn" onclick="switchRankSub('regions', this)">지역별 순위</button>
+          <button class="subtab-btn" onclick="switchRankSub('official', this)">KBA 공식 기록 비교</button>
+        </div>
+
+        <!-- 2-1. 선수별 순위 -->
+        <div id="rsub-players" class="rsub-pane">
+          <div class="filter-bar-5">
+            <div class="field">
+              <label>집계 기준</label>
+              <select id="rp-mode" onchange="loadPlayerRankings()">
+                <option value="평균">경기당 평균</option>
+                <option value="합산">시즌 합산</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>정렬</label>
+              <select id="rp-sort" onchange="loadPlayerRankings()">
+                <option value="득점순">득점순</option>
+                <option value="공헌도(EFF)순">공헌도순</option>
+                <option value="야투율순">야투율순</option>
+                <option value="리바운드순">리바운드순</option>
+                <option value="어시스트순">어시스트순</option>
+                <option value="스틸순">스틸순</option>
+                <option value="블록순">블록순</option>
+                <option value="3점슛순">3점슛순</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>종별</label>
+              <select id="rp-cat" onchange="loadPlayerRankings()"><option value="전체">전체</option></select>
+            </div>
+            <div class="field">
+              <label>지역</label>
+              <select id="rp-sido" onchange="loadPlayerRankings()"><option value="전체">전체</option></select>
+            </div>
+            <div class="field">
+              <label>선수 · 팀 검색</label>
+              <input id="rp-query" type="text" placeholder="이름, 등번호, 팀명" onkeydown="if(event.key==='Enter') loadPlayerRankings()">
+            </div>
+          </div>
+          <div class="sec-sub" id="rp-summary" style="margin-bottom:10px;"></div>
+          <div class="tbl-wrap" id="rp-table-wrap"></div>
+        </div>
+
+        <!-- 2-2. 팀별 순위 -->
+        <div id="rsub-teams" class="rsub-pane" style="display:none;">
+          <div class="filter-bar-3" style="grid-template-columns:1fr 1fr 1fr;">
+            <div class="field"><label>종별</label><select id="rt-cat" onchange="loadTeamRankings()"><option value="전체">전체</option></select></div>
+            <div class="field"><label>지역</label><select id="rt-sido" onchange="loadTeamRankings()"><option value="전체">전체</option></select></div>
+            <div></div>
+          </div>
+          <div id="rt-groups"></div>
+        </div>
+
+        <!-- 2-3. 팀 · 선수 6각 레이더 비교 -->
+        <div id="rsub-radar" class="rsub-pane" style="display:none;">
+          <div class="sec-sub" style="margin-bottom:12px;">비교할 선수 2~4명을 선택하면 6각 레이더 차트(득점·야투·리바·어시·스틸·공헌도)로 한눈에 비교합니다.</div>
+          <div class="filter-bar" id="radar-selectors"></div>
+          <div class="studio-grid" style="margin-top:12px;">
+            <div class="card" style="margin:0; text-align:center;" id="radar-svg-wrap"></div>
+            <div class="tbl-wrap" id="radar-table-wrap"></div>
+          </div>
+        </div>
+
+        <!-- 2-4. 지역별 순위 -->
+        <div id="rsub-regions" class="rsub-pane" style="display:none;">
+          <div class="filter-bar-3" style="grid-template-columns:1fr 1fr 1fr;">
+            <div class="field"><label>집계 단위</label><select id="rr-level" onchange="loadRegionRankings()"><option value="시·도별">시·도별</option><option value="시·군·구별">시·군·구별</option></select></div>
+            <div class="field"><label>종별</label><select id="rr-cat" onchange="loadRegionRankings()"><option value="전체">전체</option></select></div>
+            <div></div>
+          </div>
+          <div class="tbl-wrap" id="rr-table-wrap"></div>
+        </div>
+
+        <!-- 2-5. KBA 공식 기록 -->
+        <div id="rsub-official" class="rsub-pane" style="display:none;">
+          <div class="filter-bar-3" style="grid-template-columns:1fr 1.6fr 0.6fr;">
+            <div class="field"><label>검색</label><input id="ro-q" type="text" placeholder="선수명, 팀명, 리그명" onkeydown="if(event.key==='Enter') loadOfficialRecords()"></div>
+            <div></div>
+            <div class="field"><button class="btn-dark" style="width:100%;" onclick="loadOfficialRecords()">조회</button></div>
+          </div>
+          <div class="tbl-wrap" id="ro-table-wrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: 선수 상세 · 4대 프로 스튜디오 ==================== -->
+    <section id="view-player" class="view-section">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+        <button class="btn-dark btn-sm" onclick="goBackFromPlayer()">← 돌아가기</button>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn-ghost btn-sm" onclick="copyPlayerShareLink()">공유 링크 복사</button>
+          <button class="btn-ghost btn-sm" onclick="copyKakaoStatText()">카톡 스탯 복사</button>
+          <button class="btn-ghost btn-sm" onclick="downloadPlayerCsv()">기록지 CSV</button>
+          <button class="btn-primary btn-sm" id="btn-admin-edit-player" style="display:none;" onclick="openPlayerEditModal()">선수 이름 수정</button>
+        </div>
+      </div>
+
+      <div id="player-hero-mount"></div>
+      <div id="player-official-mount"></div>
+      <div class="stat-filter-grid" id="player-stat-filters"></div>
+
+      <div class="card">
+        <div class="subtabs" id="player-pro-tabs">
+          <button class="subtab-btn active" onclick="switchPlayerProTab('timeline', this)">타임라인 &amp; 코치 피드백</button>
+          <button class="subtab-btn" onclick="switchPlayerProTab('shotchart', this)">반코트 샷 차트</button>
+          <button class="subtab-btn" onclick="switchPlayerProTab('reel', this)">자동 하이라이트 릴</button>
+          <button class="subtab-btn" onclick="switchPlayerProTab('board', this)">코치 전술 드로잉 보드</button>
+        </div>
+
+        <!-- 3-1. 타임라인 + 멀티앵글 유튜브 플레이어 -->
+        <div id="ppro-timeline" class="ppro-pane">
+          <div class="studio-grid">
+            <div>
+              <div class="cam-switch-bar" id="player-cam-bar"></div>
+              <div id="player-angle-note" class="sec-sub" style="margin-bottom:6px; color:var(--accent); font-weight:700;"></div>
+              <div class="yt-frame-wrap">
+                <iframe id="yt-iframe" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+              </div>
+              <div class="sec-sub" id="yt-caption" style="margin-top:8px;"></div>
+            </div>
+            <div>
+              <div class="sec-head" style="margin-bottom:8px;">
+                <strong id="tl-count-lbl" style="font-size:14px;">타임라인별 기록</strong>
+                <button class="btn-ghost btn-sm" onclick="setPlayerStatFilter('전체')">전체 보기</button>
+              </div>
+              <div class="tl-list" id="player-tl-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3-2. 반코트 샷 차트 -->
+        <div id="ppro-shotchart" class="ppro-pane" style="display:none;">
+          <div class="filter-bar-3" style="grid-template-columns:1fr 1fr 1fr;">
+            <div class="field">
+              <label>조회 범위</label>
+              <select id="sc-mode" onchange="renderShotChart()">
+                <option value="all">전체 누적</option>
+                <option value="season">시즌(연도)별</option>
+                <option value="game">경기별 선택</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>세부 선택</label>
+              <select id="sc-sub" onchange="renderShotChart()"><option value="all">전체</option></select>
+            </div>
+            <div class="field">
+              <label>슛 종류</label>
+              <select id="sc-type" onchange="renderShotChart()">
+                <option value="all">전체 야투 (2점+3점)</option>
+                <option value="2pt">2점슛만</option>
+                <option value="3pt">3점슛만</option>
+              </select>
+            </div>
+          </div>
+          <div class="studio-grid">
+            <div id="shot-svg-mount" style="text-align:center;"></div>
+            <div class="tbl-wrap" id="shot-zone-table"></div>
+          </div>
+        </div>
+
+        <!-- 3-3. 자동 하이라이트 릴 -->
+        <div id="ppro-reel" class="ppro-pane" style="display:none;">
+          <div style="display:flex; gap:8px; align-items:center; margin-bottom:12px; flex-wrap:wrap;">
+            <select id="reel-preset" class="btn-ghost btn-sm" onchange="buildHighlightReel()">
+              <option value="score">득점 하이라이트만</option>
+              <option value="3pt">3점슛만</option>
+              <option value="all">전체 장면</option>
+            </select>
+            <button class="btn-primary btn-sm" onclick="startReelPlay()">▶ 연속 재생 시작</button>
+            <button class="btn-ghost btn-sm" onclick="nextReelClip()">다음 장면 ›</button>
+            <span class="sec-sub" id="reel-status"></span>
+          </div>
+          <div class="yt-frame-wrap" style="max-width:760px;">
+            <iframe id="reel-iframe" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+          </div>
+        </div>
+
+        <!-- 3-4. 코치 전술 드로잉 보드 -->
+        <div id="ppro-board" class="ppro-pane" style="display:none;">
+          <div class="draw-toolbar">
+            <button class="btn-dark btn-sm" onclick="setDrawColor('#E8501A')">공격 (오렌지)</button>
+            <button class="btn-ghost btn-sm" onclick="setDrawColor('#1D4ED8')">수비 (블루)</button>
+            <button class="btn-ghost btn-sm" onclick="setDrawColor('#111827')">패스/라인 (블랙)</button>
+            <button class="btn-ghost btn-sm" onclick="clearTacticalBoard()">전체 지우기</button>
+            <button class="btn-primary btn-sm" onclick="saveTacticalPng()">PNG 이미지 저장</button>
+          </div>
+          <canvas id="tactical-canvas" width="560" height="440"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sec-head">
+          <h2 class="sec-title">경기별 기록지 (Game Log) · 시즌 성장 이력</h2>
+        </div>
+        <div class="tbl-wrap" id="player-gamelog-wrap" style="margin-bottom:14px;"></div>
+        <div class="tbl-wrap" id="player-season-wrap"></div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: 전국 팀 지도 ==================== -->
+    <section id="view-map" class="view-section">
+      <div class="card">
+        <div class="sec-head">
+          <div>
+            <h1 class="sec-title">전국 농구팀 지도</h1>
+            <div class="sec-sub" id="map-summary-line">로딩 중...</div>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <div class="field">
+            <label>소속 유형</label>
+            <select id="m-type" onchange="onMapTypeChange()">
+              <option value="전체">전체</option>
+              <option value="학교운동부">엘리트 학교</option>
+              <option value="전문클럽">엘리트 클럽</option>
+              <option value="유소년클럽">유소년 클럽</option>
+              <option value="학교스포츠클럽">학교스포츠클럽</option>
+              <option value="동호회">동호회</option>
+            </select>
+          </div>
+          <div class="field">
+            <label id="m-cat-label">종별 · 연령</label>
+            <select id="m-cat" onchange="loadTeamsMap()"></select>
+          </div>
+          <div class="field">
+            <label>지역</label>
+            <select id="m-sido" onchange="loadTeamsMap()"><option value="전체">전체</option></select>
+          </div>
+          <div class="field">
+            <label>검색</label>
+            <input id="m-query" type="text" placeholder="팀명 또는 지역 입력" onkeydown="if(event.key==='Enter') loadTeamsMap()">
+          </div>
+        </div>
+
+        <div class="map-layout">
+          <div id="leaflet-map"></div>
+          <div class="card" style="margin:0;" id="map-selected-panel">
+            <div class="sec-head"><h2 class="sec-title">팀을 선택해 주세요</h2></div>
+            <p class="sec-sub">지도에서 마커를 클릭하면 해당 팀의 전적과 진학·입단 안내가 표시됩니다.</p>
+          </div>
+        </div>
+
+        <div class="tbl-wrap" id="map-table-wrap" style="margin-top:16px;"></div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 5: 영상 · 기록지 등록 ==================== -->
+    <section id="view-upload" class="view-section">
+      <div class="grid-main" style="grid-template-columns:1.15fr 1fr;">
+        <div class="card">
+          <div class="sec-head">
+            <div>
+              <h1 class="sec-title">새 경기 영상 · 공식 기록지 등록</h1>
+              <div class="sec-sub">유튜브 링크와 공식 기록지(사진·PDF·엑셀)를 함께 올리면 AI가 정밀 교차분석합니다.</div>
+            </div>
+          </div>
+          <form id="form-new-game" onsubmit="submitNewGame(event)">
+            <div class="field" style="margin-bottom:10px;"><label>대회명 *</label><input name="tournament" required placeholder="예: 2026 아산시협회장기 농구대회"></div>
+            <div class="filter-bar-3" style="grid-template-columns:1fr 1fr 1fr; margin-bottom:10px;">
+              <div class="field"><label>경기 날짜</label><input type="date" name="game_date" id="up-date" required></div>
+              <div class="field"><label>종별 *</label>
+                <select name="category">
+                  <option>유소년 U10</option><option>유소년 U12</option><option>유소년 U15</option>
+                  <option>동호회</option><option>3x3</option>
+                  <option>초등부</option><option>중등부</option><option>고등부</option><option>대학부</option>
+                </select>
+              </div>
+              <div class="field"><label>개최 지역</label><input name="host_region" placeholder="예: 충청남도 아산시"></div>
+            </div>
+            <div class="filter-bar-3" style="grid-template-columns:1fr 1fr 1fr; margin-bottom:10px;">
+              <div class="field"><label>팀 A *</label><input name="team_a" required placeholder="예: 양주 삼성"></div>
+              <div class="field"><label>팀 B *</label><input name="team_b" required placeholder="예: 부산 더그릿"></div>
+              <div class="field"><label>등록자</label><select name="submitted_by"><option>학부모</option><option>감독·코치</option><option>선수 본인</option><option>운영진</option></select></div>
+            </div>
+            <div class="field" style="margin-bottom:10px;"><label>유튜브 영상 URL *</label><input name="youtube_url" required placeholder="https://www.youtube.com/watch?v=..."></div>
+            <div class="field" style="margin-bottom:10px;"><label>공식 기록지 첨부 (선택 · 사진/PDF/엑셀/CSV)</label><input type="file" name="scoresheet_file" accept=".png,.jpg,.jpeg,.webp,.pdf,.csv,.xlsx,.xls" style="padding-top:7px;"></div>
+            <div class="field" style="margin-bottom:14px;"><label>기록지 메모 · 최종 점수 · 선수 명단</label><textarea name="scoresheet_memo" rows="2" placeholder="예: 최종 28:24 / #10 홍길동 12점"></textarea></div>
+            <button class="btn-primary" type="submit" style="width:100%; height:42px;">영상 · 기록지 등록하기</button>
+          </form>
+        </div>
+
+        <div>
+          <div class="card">
+            <div class="sec-head">
+              <div>
+                <h2 class="sec-title">동일 경기 멀티앵글 · 고화질 추가</h2>
+                <div class="sec-sub">같은 각도 고화질은 자동 교체(기존 백업) · 다른 각도는 멀티앵글 자동 스위칭</div>
+              </div>
+            </div>
+            <div class="field" style="margin-bottom:10px;">
+              <label>대상 경기</label>
+              <select id="mv-game-sel"></select>
+            </div>
+            <div class="subtabs" style="margin-bottom:12px;">
+              <button class="subtab-btn active" onclick="switchMvSub('url', this)">유튜브 링크 추가</button>
+              <button class="subtab-btn" onclick="switchMvSub('file', this)">직접 촬영 MP4 AI 검수</button>
+            </div>
+
+            <form id="mv-form-url" onsubmit="submitMultiVideoUrl(event)">
+              <div class="field" style="margin-bottom:10px;"><label>추가 유튜브 URL *</label><input id="mv-url" required placeholder="https://www.youtube.com/watch?v=..."></div>
+              <div class="filter-bar-3" style="grid-template-columns:1fr 1fr 1fr; margin-bottom:10px;">
+                <div class="field"><label>카메라 각도</label><select id="mv-angle"><option>중앙 풀코트</option><option>왼쪽 코트</option><option>오른쪽 코트</option><option>골대 뒤</option></select></div>
+                <div class="field"><label>화질</label><select id="mv-qual"><option value="2160">4K (2160p)</option><option value="1080" selected>FHD (1080p)</option><option value="720">HD (720p)</option><option value="480">SD (480p)</option></select></div>
+                <div class="field"><label>잘 보이는 쿼터</label><select id="mv-half"><option>전체</option><option>전반(1~2Q)</option><option>후반(3~4Q)</option></select></div>
+              </div>
+              <button class="btn-dark" type="submit" style="width:100%;">멀티앵글 · 화질 비교 등록</button>
+            </form>
+
+            <form id="mv-form-file" style="display:none;" onsubmit="submitDirectVideoFile(event)">
+              <div class="field" style="margin-bottom:10px;"><label>직접 촬영 영상 (MP4/MOV)</label><input type="file" id="dv-file" accept=".mp4,.mov" required style="padding-top:7px;"></div>
+              <div class="filter-bar-3" style="grid-template-columns:1fr 1fr; margin-bottom:10px;">
+                <div class="field"><label>촬영 각도</label><select id="dv-angle"><option>자동 판별 (AI)</option><option>중앙 풀코트</option><option>왼쪽 코트</option><option>오른쪽 코트</option></select></div>
+                <div class="field"><label>잘 보이는 쿼터</label><select id="dv-half"><option>전체</option><option>전반(1~2Q)</option><option>후반(3~4Q)</option></select></div>
+              </div>
+              <label style="display:flex; gap:6px; font-size:12px; color:var(--ink-2); margin-bottom:12px; cursor:pointer;">
+                <input type="checkbox" id="dv-consent" required> 직접 촬영 영상이며 HoopStat 공식 유튜브 게시·AI 분석에 동의합니다.
+              </label>
+              <button class="btn-primary" type="submit" style="width:100%;">AI 농구 영상 검수 &amp; 자동 업로드</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2 class="sec-title" style="margin-bottom:10px;">기존 경기에 기록지만 추가 첨부</h2>
+            <form onsubmit="submitAttachScoresheet(event)">
+              <div class="field" style="margin-bottom:10px;"><label>기록지 파일 (사진/PDF/엑셀)</label><input type="file" id="att-ss-file" accept=".png,.jpg,.jpeg,.webp,.pdf,.csv,.xlsx,.xls" style="padding-top:7px;"></div>
+              <div class="field" style="margin-bottom:10px;"><label>기록지 메모 · 명단</label><input id="att-ss-memo" placeholder="예: #12 홍길동, #7 김철수"></div>
+              <button class="btn-ghost" type="submit" style="width:100%;">선택 경기에 기록지 첨부</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 6: 관리자 전용 ==================== -->
+    <section id="view-admin" class="view-section">
+      <div class="card">
+        <div class="sec-head">
+          <h1 class="sec-title">수정 제안 승인 · 거절 (관리자)</h1>
+          <button class="btn-ghost btn-sm" onclick="logoutAdmin()">관리자 모드 종료</button>
+        </div>
+        <div id="admin-corrections-list"></div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- 하단 푸터 & 관리자 로그인 -->
+  <footer class="footer-bar">
+    <span>HoopStat · 대한민국 유소년 · 엘리트 · 동호회 · 3x3 농구 기록실</span>
+    <button class="btn-ghost btn-sm" id="footer-admin-btn" onclick="openAdminModal()">관리자 로그인</button>
+  </footer>
+
+  <!-- 모바일 하단 고정 네이티브 탭바 -->
+  <nav class="mobile-nav" aria-label="모바일 메뉴">
+    <button class="active" data-view="games" onclick="switchView('games')">경기·일정</button>
+    <button data-view="rankings" onclick="switchView('rankings')">순위·검색</button>
+    <button data-view="map" onclick="switchView('map')">팀 지도</button>
+    <button data-view="upload" onclick="switchView('upload')">영상 등록</button>
+  </nav>
+
+  <!-- 관리자 PIN 모달 -->
+  <div class="modal-backdrop" id="modal-admin">
+    <div class="modal-box">
+      <h3 style="margin:0 0 8px;">관리자 PIN 로그인</h3>
+      <p class="sec-sub" style="margin-bottom:12px;">수정 제안 승인·거절 및 선수 이름 수정을 위해 PIN을 입력하세요.</p>
+      <div class="field" style="margin-bottom:14px;"><label>관리자 PIN</label><input type="password" id="admin-pin-in" placeholder="PIN 입력"></div>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="btn-ghost" onclick="closeModal('modal-admin')">취소</button>
+        <button class="btn-primary" onclick="verifyAdminPin()">잠금 해제</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 선수 이름 수정 모달 (관리자) -->
+  <div class="modal-backdrop" id="modal-edit-player">
+    <div class="modal-box">
+      <h3 style="margin:0 0 12px;">선수 이름 · 공개 설정 수정</h3>
+      <div class="field" style="margin-bottom:10px;"><label>선수 실명</label><input id="ep-name" placeholder="예: 홍길동"></div>
+      <div class="field" style="margin-bottom:10px;"><label>출생연도 (선택)</label><input id="ep-by" placeholder="예: 2016"></div>
+      <label style="display:flex; gap:6px; font-size:13px; margin-bottom:14px; cursor:pointer;"><input type="checkbox" id="ep-pub"> 실명 공개 동의</label>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="btn-ghost" onclick="closeModal('modal-edit-player')">취소</button>
+        <button class="btn-primary" onclick="savePlayerEdit()">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 코치 피드백 / 수정 제안 모달 -->
+  <div class="modal-backdrop" id="modal-event-action">
+    <div class="modal-box">
+      <h3 style="margin:0 0 10px;" id="ea-title">코치 피드백</h3>
+      <div id="ea-body"></div>
+      <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px;">
+        <button class="btn-ghost" onclick="closeModal('modal-event-action')">닫기</button>
+        <button class="btn-primary" id="ea-submit-btn">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
