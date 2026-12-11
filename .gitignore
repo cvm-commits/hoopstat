@@ -13,5 +13,10 @@ patch_*.py
 update_*.py
 
 api_usage_log.json
+api_usage_log_trial.json
+claude_sprint_log.json
+campaign_video_queue.json
+hoopstat_v2.db
+tmp_sprint/
 .env
 youtube_token.json
