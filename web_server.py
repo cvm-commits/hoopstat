@@ -43,7 +43,7 @@ async def _cdn_cache_headers(request, call_next):
         if path.startswith("/api/") and not path.startswith("/api/admin"):
             response.headers["Cache-Control"] = "public, max-age=30, s-maxage=120"
         elif path.startswith("/static/"):
-            response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400"
+            response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
     return response
 
 

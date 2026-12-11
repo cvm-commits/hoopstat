@@ -412,12 +412,12 @@ table.box tbody tr:hover { background: var(--surface-sub); }
     max-width: 100vw;
     overflow-x: hidden;
   }
-  .wrap, .main-grid, .home-grid, .home-main, .home-side, .cal-box, .card, .game-card, .games-grid, .filter-bar, .filter-bar-3, .upcoming-banner {
+  .wrap, .main-grid, .grid-main, .grid-main > *, #view-games, #games-list-stage, .home-grid, .home-main, .home-side, .cal-box, .card, .game-card, .games-grid, .filter-bar, .filter-bar-3, .upcoming-banner {
     max-width: 100% !important;
     min-width: 0 !important;
     box-sizing: border-box;
   }
-  .home-grid {
+  .grid-main, .home-grid {
     grid-template-columns: minmax(0, 1fr) !important;
   }
   .card {
