@@ -1,0 +1,20 @@
+{
+  "hosting": {
+    "site": "hoopstat",
+    "public": "firebase_public",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "run": {
+          "serviceId": "hoopstat-web",
+          "region": "asia-northeast3"
+        }
+      }
+    ]
+  }
+}

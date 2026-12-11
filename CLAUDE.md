@@ -8,6 +8,6 @@
 
 ## 2. 인프라 및 비용 원칙
 - 프로덕션 DB: Google Cloud SQL PostgreSQL 16 (`hoopstat-pg`, 서울 `asia-northeast3`, `cvmax151515@gmail.com` 무료 크레딧)
-- 프로덕션 웹: Google Cloud Run (`hoopstat-web`, 서울 `asia-northeast3`, https://tinyurl.com/2ant8meh)
+- 프로덕션 웹: https://hoopstat.web.app (Firebase Hosting CDN → 서울 Cloud Run `hoopstat-web`)
 - `hoopstat.db`는 GitHub에 커밋하지 않는다(`.gitignore` 유지).
 - 영상 대량 분석은 API 비용 0원(Claude CLI 병렬 비전 분석 + `D:\hoopstat_tmp_sprint` 임시 폴더) 원칙을 지킨다.
