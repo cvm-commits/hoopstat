@@ -1213,10 +1213,22 @@ function saveTacticalPng() {
 
 function renderPlayerGameLog() {
   const gl = STATE.currentPlayerData.game_log || [];
+  const pName = STATE.currentPlayerData?.player?.name_display || '';
+  const ytCell = (g) => {
+    if (g.youtube_id) {
+      const url = g.youtube_url || `https://www.youtube.com/watch?v=${encodeURIComponent(g.youtube_id)}`;
+      return `<a href="${url}" target="_blank" rel="noopener" title="유튜브 경기 영상 바로보기"
+        style="display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border-radius:6px; background:#FF0000; color:#fff; font-size:11px; font-weight:800; text-decoration:none; white-space:nowrap;">▶ 유튜브</a>`;
+    }
+    const q = `${g.tournament || ''} ${g.my_team || ''} ${g.opponent || ''} ${pName && pName !== '미등록' ? pName : ''} 농구`.trim();
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+    return `<a href="${searchUrl}" target="_blank" rel="noopener" title="유튜브에서 이 경기 영상 바로 검색"
+      style="display:inline-flex; align-items:center; gap:3px; padding:3px 7px; border-radius:6px; background:rgba(255,0,0,0.08); color:#DC2626; border:1px solid rgba(220,38,38,0.28); font-size:11px; font-weight:700; text-decoration:none; white-space:nowrap;">▶ 검색</a>`;
+  };
   document.getElementById('player-gamelog-wrap').innerHTML = `
     <table class="box">
-      <thead><tr><th>날짜</th><th class="l">대회명</th><th>종별</th><th class="l">상대팀</th><th>결과</th><th>득점</th><th>야투</th><th>3점</th><th>FT</th><th>리바</th><th>어시</th><th>스틸</th><th>공헌도</th></tr></thead>
-      <tbody>${gl.map(g => `<tr><td>${esc(g.game_date)}</td><td class="l">${esc(g.tournament)}</td><td>${esc(g.category)}</td><td class="l">${esc(g.opponent)}</td><td>${esc(g.result_str)}</td><td class="pts-b">${g.total_pts}</td><td>${esc(g.fg_str)}</td><td>${esc(g.fg3_str)}</td><td>${esc(g.ft_str)}</td><td>${g.reb}</td><td>${g.ast}</td><td>${g.stl}</td><td><strong>${g.eff}</strong></td></tr>`).join('')}</tbody>
+      <thead><tr><th>영상</th><th>날짜</th><th class="l">대회명</th><th>종별</th><th class="l">상대팀</th><th>결과</th><th>득점</th><th>야투</th><th>3점</th><th>FT</th><th>리바</th><th>어시</th><th>스틸</th><th>공헌도</th></tr></thead>
+      <tbody>${gl.map(g => `<tr><td>${ytCell(g)}</td><td>${esc(g.game_date)}</td><td class="l">${esc(g.tournament)}</td><td>${esc(g.category)}</td><td class="l">${esc(g.opponent)}</td><td>${esc(g.result_str)}</td><td class="pts-b">${g.total_pts}</td><td>${esc(g.fg_str)}</td><td>${esc(g.fg3_str)}</td><td>${esc(g.ft_str)}</td><td>${g.reb}</td><td>${g.ast}</td><td>${g.stl}</td><td><strong>${g.eff}</strong></td></tr>`).join('')}</tbody>
     </table>`;
   const sh = STATE.currentPlayerData.season_history || [];
   document.getElementById('player-season-wrap').innerHTML = sh.length ? `

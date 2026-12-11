@@ -1568,6 +1568,8 @@ def get_player_game_log(player_id: int):
             g.team_b,
             g.score_a_official,
             g.score_b_official,
+            COALESCE(g.youtube_id, '') AS youtube_id,
+            COALESCE(g.youtube_url, '') AS youtube_url,
             p.team_name AS my_team,
             COALESCE(SUM(e.points), 0) AS total_pts,
             SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
@@ -1594,13 +1596,20 @@ def get_player_game_log(player_id: int):
         pids,
     ).fetchall()
 
-    pts_rows = conn.execute(
-        """
-        SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts
-        FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        GROUP BY e.game_id, p.team_name
-        """
-    ).fetchall()
+    gids = [r["game_id"] for r in rows]
+    if gids:
+        g_ph = ",".join("?" for _ in gids)
+        pts_rows = conn.execute(
+            f"""
+            SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts
+            FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            WHERE e.game_id IN ({g_ph})
+            GROUP BY e.game_id, p.team_name
+            """,
+            gids,
+        ).fetchall()
+    else:
+        pts_rows = []
     conn.close()
 
     score_map = {(r["game_id"], r["team_name"]): r["pts"] for r in pts_rows}
