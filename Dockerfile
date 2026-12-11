@@ -8,9 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum && 
 COPY requirements_web.txt .
 RUN pip install --no-cache-dir -r requirements_web.txt
 
-COPY db.py video_pipeline.py web_server.py rebuild_summary_cache.py hoopstat.db ./
+COPY db.py pg_adapter.py video_pipeline.py web_server.py ./
 COPY web_static ./web_static
-RUN python rebuild_summary_cache.py
 
 ENV PORT=8080
 EXPOSE 8080

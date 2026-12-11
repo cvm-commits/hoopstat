@@ -16,6 +16,7 @@ api_usage_log.json
 api_usage_log_trial.json
 claude_sprint_log.json
 campaign_video_queue.json
+hoopstat.db
 hoopstat_v2.db
 tmp_sprint/
 .env

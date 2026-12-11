@@ -16,7 +16,10 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hoopstat.db"
 
 
 def get_connection():
-    """SQLite 데이터베이스 연결을 반환한다 (외래키 무결성 + 고속 메모리 캐시 활성화)."""
+    """DATABASE_URL이 있으면 Google Cloud SQL(PostgreSQL), 없으면 로컬 SQLite 연결을 반환한다."""
+    if os.environ.get("DATABASE_URL", "").strip():
+        import pg_adapter
+        return pg_adapter.PgCompatConnection()
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -42,7 +45,9 @@ def extract_youtube_id(url: str) -> str:
 
 
 def init_db():
-    """테이블 생성 및 기존 DB 자동 마이그레이션(팀 지역/종별 테이블 추가)."""
+    """테이블 생성 및 기존 DB 자동 마이그레이션(PostgreSQL 운영 모드에서는 사전 생성 스키마 사용)."""
+    if os.environ.get("DATABASE_URL", "").strip():
+        return
     conn = get_connection()
     cur = conn.cursor()
 
@@ -820,9 +825,9 @@ def get_player_stats_summary(
                 p.is_name_public,
                 p.birth_year,
                 COALESCE(p.age_confidence, '') AS age_confidence,
-                COALESCE(t.region_sido, '경기도') AS region_sido,
-                COALESCE(t.region_sigungu, '미지정') AS region_sigungu,
-                COALESCE(NULLIF(p.home_category, ''), NULLIF(t.category, ''), MAX(g.category), '유소년 U12') AS category,
+                COALESCE(MAX(t.region_sido), '경기도') AS region_sido,
+                COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
+                COALESCE(NULLIF(p.home_category, ''), NULLIF(MAX(t.category), ''), MAX(g.category), '유소년 U12') AS category,
                 COUNT(DISTINCT g.id) AS games_played,
                 COALESCE(SUM(e.points), 0) AS total_pts,
                 SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
@@ -861,9 +866,9 @@ def get_player_stats_summary(
                 p.is_name_public,
                 p.birth_year,
                 COALESCE(p.age_confidence, '') AS age_confidence,
-                COALESCE(t.region_sido, '경기도') AS region_sido,
-                COALESCE(t.region_sigungu, '미지정') AS region_sigungu,
-                COALESCE(NULLIF(p.home_category, ''), NULLIF(t.category, ''), MAX(g.category), '유소년 U12') AS category,
+                COALESCE(MAX(t.region_sido), '경기도') AS region_sido,
+                COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
+                COALESCE(NULLIF(p.home_category, ''), NULLIF(MAX(t.category), ''), MAX(g.category), '유소년 U12') AS category,
                 COUNT(DISTINCT e.game_id) AS games_played,
                 COALESCE(SUM(e.points), 0) AS total_pts,
                 SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
@@ -1196,9 +1201,9 @@ def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: 
             p.jersey_no,
             COALESCE(p.real_name, '') AS real_name,
             p.is_name_public,
-            COALESCE(t.region_sido, '경기도') AS region_sido,
-            COALESCE(t.region_sigungu, '미지정') AS region_sigungu,
-            COALESCE(t.category, '유소년 U10') AS category,
+            COALESCE(MAX(t.region_sido), '경기도') AS region_sido,
+            COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
+            COALESCE(MAX(t.category), '유소년 U10') AS category,
             1 AS games_played,
             COALESCE(SUM(CASE WHEN e.game_id = ? THEN e.points ELSE 0 END), 0) AS total_pts,
             SUM(CASE WHEN e.game_id = ? AND e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
@@ -1492,7 +1497,7 @@ def get_player_season_history(player_id: int):
             substr(g.game_date, 1, 4) AS season_year,
             g.category AS category,
             p.team_name AS team_name,
-            p.jersey_no AS jersey_no,
+            MAX(p.jersey_no) AS jersey_no,
             COUNT(DISTINCT g.id) AS games_played,
             COALESCE(SUM(e.points), 0) AS total_pts,
             SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
@@ -1570,7 +1575,7 @@ def get_player_game_log(player_id: int):
             g.score_b_official,
             COALESCE(g.youtube_id, '') AS youtube_id,
             COALESCE(g.youtube_url, '') AS youtube_url,
-            p.team_name AS my_team,
+            MAX(p.team_name) AS my_team,
             COALESCE(SUM(e.points), 0) AS total_pts,
             SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
             SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
