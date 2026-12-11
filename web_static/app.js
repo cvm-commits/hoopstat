@@ -1249,13 +1249,29 @@ function saveTacticalPng() {
 
 function renderPlayerGameLog() {
   const gl = STATE.currentPlayerData.game_log || [];
+  const fmtStart = (sec) => {
+    const s = parseInt(sec || 0, 10);
+    if (!s || s <= 0) return '';
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return h > 0
+      ? `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`
+      : `${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`;
+  };
   const ytCell = (g) => {
-    if (g.youtube_id) {
-      const url = g.youtube_url || `https://www.youtube.com/watch?v=${encodeURIComponent(g.youtube_id)}`;
-      return `<a href="${url}" target="_blank" rel="noopener" title="유튜브 경기 영상 바로보기"
-        style="display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border-radius:6px; background:#FF0000; color:#fff; font-size:11px; font-weight:800; text-decoration:none; white-space:nowrap;">▶ 유튜브</a>`;
+    if (!g.youtube_id) return `<span style="color:#CBD5E1; font-size:11px;">-</span>`;
+    const lt = g.video_link_type || '';
+    const st = parseInt(g.video_start_sec || 0, 10);
+    const url = g.youtube_url || `https://www.youtube.com/watch?v=${encodeURIComponent(g.youtube_id)}${st > 0 ? '&t=' + st + 's' : ''}`;
+    if (lt === 'chapter' && st > 0) {
+      return `<a href="${url}" target="_blank" rel="noopener" title="합본 중계 영상에서 이 경기 시작 시각(${fmtStart(st)})으로 바로 이동"
+        style="display:inline-flex; align-items:center; gap:3px; padding:3px 7px; border-radius:6px; background:#DC2626; color:#fff; font-size:11px; font-weight:800; text-decoration:none; white-space:nowrap;">▶ 중계 ${fmtStart(st)}</a>`;
     }
-    return `<span style="color:#CBD5E1; font-size:11px;">-</span>`;
+    if (lt === 'broadcast') {
+      return `<a href="${url}" target="_blank" rel="noopener" title="해당 날짜·종별 대회 합본 중계 영상(경기 시작 시각 미확인)"
+        style="display:inline-flex; align-items:center; gap:3px; padding:3px 7px; border-radius:6px; background:#EA580C; color:#fff; font-size:11px; font-weight:800; text-decoration:none; white-space:nowrap;">▶ 대회중계</a>`;
+    }
+    return `<a href="${url}" target="_blank" rel="noopener" title="유튜브 단독 경기 영상 바로보기"
+      style="display:inline-flex; align-items:center; gap:3px; padding:3px 8px; border-radius:6px; background:#FF0000; color:#fff; font-size:11px; font-weight:800; text-decoration:none; white-space:nowrap;">▶ 유튜브</a>`;
   };
   document.getElementById('player-gamelog-wrap').innerHTML = `
     <table class="box">

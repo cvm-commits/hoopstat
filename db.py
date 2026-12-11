@@ -1575,6 +1575,8 @@ def get_player_game_log(player_id: int):
             g.score_b_official,
             COALESCE(g.youtube_id, '') AS youtube_id,
             COALESCE(g.youtube_url, '') AS youtube_url,
+            COALESCE(g.video_link_type, '') AS video_link_type,
+            COALESCE(g.video_start_sec, 0) AS video_start_sec,
             MAX(p.team_name) AS my_team,
             COALESCE(SUM(e.points), 0) AS total_pts,
             SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
