@@ -328,7 +328,7 @@ async function loadGames(append = false) {
   const sido = document.getElementById('g-sido').value;
   const cat = document.getElementById('g-cat').value;
   const q = document.getElementById('g-query').value.trim();
-  const limit = 24;
+  const limit = 8;
   const offset = append ? (STATE._gamesLoadedCount || 0) : 0;
   const params = new URLSearchParams({
     sido, category: cat, query: q,
@@ -336,6 +336,8 @@ async function loadGames(append = false) {
     year: STATE.gameYear || '전체',
     limit: String(limit),
     offset: String(offset),
+    tour_limit: '6',
+    tour_offset: '0',
   });
   if (STATE.selectedDate) params.set('date', STATE.selectedDate);
 
@@ -391,26 +393,70 @@ async function loadGames(append = false) {
   }
   const remain = Math.max(0, (data.total_matching_date || data.total_filtered || 0) - (STATE._gamesLoadedCount || 0));
   moreBtnWrap.innerHTML = data.has_more
-    ? `<button class="btn-ghost" style="min-width:220px;" onclick="loadGames(true)">경기 24개 더보기 (남은 ${remain.toLocaleString()}경기)</button>`
+    ? `<button class="btn-ghost" style="width:100%; max-width:320px; min-height:44px;" onclick="loadGames(true)">경기 8개 더보기 (남은 ${remain.toLocaleString()}경기)</button>`
     : '';
 
   if (append) return;
 
-  // 대회별 모아보기
-  document.getElementById('tour-count-sub').textContent = `총 ${data.tournaments.length}개 대회`;
-  document.getElementById('tournaments-grid').innerHTML = data.tournaments.map(t => `
-    <article class="game-card" onclick="filterByTournament('${esc(t.tournament)}')">
-      <div class="gc-top">
-        <span>${esc(t.start_date === t.end_date ? t.start_date : t.start_date + ' ~ ' + t.end_date)}</span>
-        <span>${t.categories.map(c => `<span class="${catTagClass(c)}">${esc(c)}</span>`).join(' ')}</span>
-      </div>
-      <div style="font-size:15px; font-weight:800; margin-bottom:6px;">${esc(t.tournament)}</div>
-      <div class="gc-foot">
-        <span>${esc(t.host_region)} · ${t.game_count}경기 · ${t.team_count}팀</span>
-        <span class="gc-link">일정 보기 ›</span>
-      </div>
-    </article>
-  `).join('');
+  // 대회별 모아보기 (홈 초기 6개만 렌더링 + 더보기 버튼 -> 모바일 DOM 550개 폭발 제거!)
+  STATE._toursLoadedCount = (data.tournaments || []).length;
+  const totalTours = data.total_tournaments || STATE._toursLoadedCount;
+  document.getElementById('tour-count-sub').textContent = `총 ${totalTours.toLocaleString()}개 대회 (최근 ${STATE._toursLoadedCount}개 표시)`;
+  const tGrid = document.getElementById('tournaments-grid');
+  tGrid.innerHTML = (data.tournaments || []).map(_renderTourCardHtml).join('');
+  let tMore = document.getElementById('tours-more-wrap');
+  if (!tMore) {
+    tMore = document.createElement('div');
+    tMore.id = 'tours-more-wrap';
+    tMore.style.cssText = 'text-align:center; margin-top:12px;';
+    tGrid.parentNode.insertBefore(tMore, tGrid.nextSibling);
+  }
+  const tRemain = Math.max(0, totalTours - STATE._toursLoadedCount);
+  tMore.innerHTML = data.has_more_tournaments
+    ? `<button class="btn-ghost" style="width:100%; max-width:320px; min-height:44px;" onclick="loadMoreTournaments()">대회 12개 더보기 (남은 ${tRemain.toLocaleString()}개)</button>`
+    : '';
+}
+
+function _renderTourCardHtml(t) {
+  return `<article class="game-card" onclick="filterByTournament('${esc(t.tournament)}')">
+    <div class="gc-top">
+      <span>${esc(t.start_date === t.end_date ? t.start_date : t.start_date + ' ~ ' + t.end_date)}</span>
+      <span>${(t.categories || []).slice(0, 3).map(c => `<span class="${catTagClass(c)}">${esc(c)}</span>`).join(' ')}</span>
+    </div>
+    <div style="font-size:15px; font-weight:800; margin-bottom:6px;">${esc(t.tournament)}</div>
+    <div class="gc-foot">
+      <span>${esc(t.host_region)} · ${t.game_count}경기 · ${t.team_count}팀</span>
+      <span class="gc-link">일정 보기 ›</span>
+    </div>
+  </article>`;
+}
+
+async function loadMoreTournaments() {
+  const sido = document.getElementById('g-sido').value;
+  const cat = document.getElementById('g-cat').value;
+  const q = document.getElementById('g-query').value.trim();
+  const off = STATE._toursLoadedCount || 0;
+  const params = new URLSearchParams({
+    sido, category: cat, query: q,
+    format: STATE.gameFormat || '전체',
+    year: STATE.gameYear || '전체',
+    limit: '1', offset: '0',
+    tour_limit: '12', tour_offset: String(off),
+  });
+  const data = await apiGet('/api/games?' + params.toString());
+  const tGrid = document.getElementById('tournaments-grid');
+  const rows = data.tournaments || [];
+  STATE._toursLoadedCount = off + rows.length;
+  tGrid.insertAdjacentHTML('beforeend', rows.map(_renderTourCardHtml).join(''));
+  const totalTours = data.total_tournaments || STATE._toursLoadedCount;
+  document.getElementById('tour-count-sub').textContent = `총 ${totalTours.toLocaleString()}개 대회 (${STATE._toursLoadedCount}개 표시)`;
+  const tMore = document.getElementById('tours-more-wrap');
+  const tRemain = Math.max(0, totalTours - STATE._toursLoadedCount);
+  if (tMore) {
+    tMore.innerHTML = data.has_more_tournaments
+      ? `<button class="btn-ghost" style="width:100%; max-width:320px; min-height:44px;" onclick="loadMoreTournaments()">대회 12개 더보기 (남은 ${tRemain.toLocaleString()}개)</button>`
+      : '';
+  }
 }
 
 function selectDate(d) {

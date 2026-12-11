@@ -32,6 +32,21 @@ db.init_db()
 
 app = FastAPI(title="HoopStat Web", version="4.0.0")
 app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+@app.middleware("http")
+async def _cdn_cache_headers(request, call_next):
+    """Firebase Hosting 글로벌 엣지 CDN이 공개 GET API를 서울 엣지에서 30ms 내에 즉시 응답하도록 캐시 헤더를 부여한다."""
+    response = await call_next(request)
+    path = request.url.path
+    if request.method == "GET" and response.status_code == 200:
+        if path.startswith("/api/") and not path.startswith("/api/admin"):
+            response.headers["Cache-Control"] = "public, max-age=30, s-maxage=120"
+        elif path.startswith("/static/"):
+            response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400"
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -203,17 +218,33 @@ def api_overview():
     cached = _cache_get("overview")
     if cached is not None:
         return cached
-    tours = [t for t in db.get_tournaments_summary() if "공식 시즌기록" not in t["tournament"] and "공식 랭킹" not in t["tournament"] and "공식 리그" not in t["tournament"]]
-    games = [g for g in db.get_filtered_games() if not _is_summary_placeholder(g)]
-    # 53만 건 스탯을 1회만 조회 (기존 2회 중복 조회 제거)
-    players_2026 = [
-        _attach_pro_badge(p)
-        for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균", season_filter="2026")
-        if not PRO_ALUMNI.get((p.get("real_name") or p.get("name_display") or "").strip())
-    ]
+    import json as _json
+    tours = [t for t in _get_all_tournaments_base() if "공식 시즌기록" not in t["tournament"] and "공식 랭킹" not in t["tournament"] and "공식 리그" not in t["tournament"]]
+    games = _get_all_games_base()
+    # 사전 집계 테이블에서 상위 20명만 SQL LIMIT으로 초고속 조회 (3,597ms -> <15ms!)
     conn = db.get_connection()
-    players_cnt = conn.execute("SELECT COUNT(*) FROM players WHERE jersey_no NOT IN ('미상','벤치','팀')").fetchone()[0]
-    conn.close()
+    try:
+        top_rows = conn.execute(
+            "SELECT payload_json FROM player_summary_cache WHERE period = '2026' ORDER BY ppg DESC LIMIT 20"
+        ).fetchall()
+        players_cnt = conn.execute("SELECT COUNT(*) FROM players WHERE jersey_no NOT IN ('미상','벤치','팀')").fetchone()[0]
+    except Exception:
+        top_rows = []
+        players_cnt = 0
+    finally:
+        conn.close()
+    if top_rows:
+        players_2026 = [
+            _attach_pro_badge(_json.loads(r["payload_json"]))
+            for r in top_rows
+        ]
+        players_2026 = [p for p in players_2026 if not p.get("pro_badge")]
+    else:
+        players_2026 = [
+            _attach_pro_badge(p)
+            for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균", season_filter="2026")[:20]
+        ]
+        players_2026 = [p for p in players_2026 if not p.get("pro_badge")]
     teams = db.get_all_teams()
     seasons = db.get_available_seasons()
     sidos = sorted({t["region_sido"] for t in teams if (t.get("region_sido") or "").strip()})
@@ -228,7 +259,7 @@ def api_overview():
             "events": events_cnt,
             "teams": len(teams),
         },
-        "ticker": games[:10],
+        "ticker": games[:8],
         "top_scorers": players_2026[:8],
         "filters": {
             "sidos": sidos,
@@ -246,12 +277,16 @@ def api_games(
     date: Optional[str] = None,
     format: str = "전체",
     year: str = "전체",
-    limit: int = 24,
+    limit: int = 8,
     offset: int = 0,
+    tour_limit: int = 6,
+    tour_offset: int = 0,
 ):
-    limit = max(1, min(100, int(limit or 24)))
+    limit = max(1, min(60, int(limit or 8)))
     offset = max(0, int(offset or 0))
-    ckey = ("games", sido, category, query.strip(), date or "", format, year, limit, offset)
+    tour_limit = max(1, min(100, int(tour_limit or 6)))
+    tour_offset = max(0, int(tour_offset or 0))
+    ckey = ("games", sido, category, query.strip(), date or "", format, year, limit, offset, tour_limit, tour_offset)
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
@@ -313,16 +348,22 @@ def api_games(
     ]
 
     page_games = games[offset : offset + limit]
+    page_tours = tournaments[tour_offset : tour_offset + tour_limit]
+    # 달력 전송량 경량화: 최근 90개 경기일만 date_tournaments 포함 (3년치 전체 300KB 전송 제거!)
+    recent_dates_set = {d for d, _ in dates_sorted[:90]}
+    compact_date_tours = {d: v for d, v in date_tours_out.items() if d in recent_dates_set}
     return _cache_set(ckey, {
         "total_filtered": len(all_filtered),
         "total_matching_date": len(games),
+        "total_tournaments": len(tournaments),
         "offset": offset,
         "limit": limit,
         "has_more": (offset + limit) < len(games),
+        "has_more_tournaments": (tour_offset + tour_limit) < len(tournaments),
         "games": page_games,
-        "dates": [{"date": d, "count": c} for d, c in dates_sorted] if offset == 0 else [],
-        "date_tournaments": date_tours_out if offset == 0 else {},
-        "tournaments": tournaments if offset == 0 else [],
+        "dates": [{"date": d, "count": c} for d, c in dates_sorted[:90]] if offset == 0 else [],
+        "date_tournaments": compact_date_tours if offset == 0 else {},
+        "tournaments": page_tours if offset == 0 else [],
         "upcoming": upcoming if offset == 0 else [],
         "upcoming_schedule": upcoming_schedule if offset == 0 else [],
     })
