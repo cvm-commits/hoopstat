@@ -434,9 +434,15 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   .cal-day {
     min-width: 0 !important;
     width: 100% !important;
-    min-height: 44px !important;
-    padding: 4px 2px !important;
+    min-height: 32px !important;
+    padding: 3px 2px !important;
     overflow: hidden;
+  }
+  .cal-grid.mobile-collapsed {
+    display: none !important;
+  }
+  .mobile-cal-toggle {
+    display: inline-flex !important;
   }
   .cal-day .cal-tour, .cal-day .cal-tour-badge, .cal-day .cal-tour-pill {
     display: none !important;
@@ -463,17 +469,35 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   input, select, textarea {
     font-size: 16px !important;
   }
-  /* 모바일 하단 탭바 터치 영역 48px 확보 & 가독성 개선 */
+  /* 모바일 하단 탭바: 고대비 다크 네이비 + 코트 오렌지 활성 탭 (시인성 극대화) */
   .mobile-nav {
-    padding: 6px 8px calc(6px + env(safe-area-inset-bottom)) !important;
+    display: grid !important;
+    grid-template-columns: repeat(4, 1fr) !important;
+    gap: 6px !important;
+    background: #0F172A !important;
+    border-top: 2px solid #E8501A !important;
+    box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.32) !important;
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom)) !important;
+    z-index: 999 !important;
   }
   .mobile-nav button {
-    min-height: 44px !important;
-    font-size: 12.5px !important;
+    min-height: 46px !important;
+    font-size: 13px !important;
     font-weight: 800 !important;
+    color: #E2E8F0 !important;
+    background: rgba(255, 255, 255, 0.08) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    border-radius: 10px !important;
+    padding: 6px 4px !important;
+  }
+  .mobile-nav button.active {
+    color: #FFFFFF !important;
+    background: #E8501A !important;
+    border-color: #E8501A !important;
+    box-shadow: 0 2px 8px rgba(232, 80, 26, 0.45) !important;
   }
   body {
-    padding-bottom: 72px !important;
+    padding-bottom: 82px !important;
   }
   /* 가로 스크롤 바 숨김 (깔끔한 네이티브 스와이프) */
   .subtab-bar, .chip-scroll, .ticker-track {

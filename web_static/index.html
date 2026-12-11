@@ -104,6 +104,7 @@
                   <div style="display:flex; gap:6px;">
                     <button class="btn-ghost btn-sm" onclick="selectDate(null)">전체 날짜</button>
                     <button class="btn-ghost btn-sm" onclick="shiftMonth(1)">다음 달 ▶</button>
+                    <button class="btn-primary btn-sm mobile-cal-toggle" id="btn-cal-toggle" onclick="toggleMobileCalendar()" style="display:none;">달력 펼치기 ▾</button>
                   </div>
                 </div>
                 <div class="cal-grid" id="cal-grid"></div>
@@ -657,10 +658,10 @@
 
   <!-- 모바일 하단 고정 네이티브 탭바 -->
   <nav class="mobile-nav" aria-label="모바일 메뉴">
-    <button class="active" data-view="games" onclick="switchView('games')">경기·일정</button>
-    <button data-view="rankings" onclick="switchView('rankings')">순위·검색</button>
-    <button data-view="compare" onclick="openProCompare()">PRO 비교</button>
-    <button data-view="map" onclick="switchView('map')">팀 지도</button>
+    <button class="active" data-view="games" onclick="switchView('games')">🏀 경기</button>
+    <button data-view="rankings" onclick="switchView('rankings')">🏆 순위</button>
+    <button data-view="compare" onclick="openProCompare()">⚡ PRO비교</button>
+    <button data-view="map" onclick="switchView('map')">📍 팀지도</button>
   </nav>
 
   <!-- 관리자 PIN 모달 -->

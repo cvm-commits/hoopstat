@@ -522,8 +522,23 @@ function shiftMonth(delta) {
   if (STATE.calMonth > 12) { STATE.calMonth = 1; STATE.calYear++; }
   renderCalendar();
 }
+function toggleMobileCalendar() {
+  const grid = document.getElementById('cal-grid');
+  const btn = document.getElementById('btn-cal-toggle');
+  if (!grid) return;
+  const collapsed = grid.classList.toggle('mobile-collapsed');
+  if (btn) btn.textContent = collapsed ? '달력 펼치기 ▾' : '달력 접기 ▴';
+}
+
 function renderCalendar() {
   document.getElementById('cal-month-title').textContent = `${STATE.calYear}년 ${STATE.calMonth}월`;
+  const gridEl = document.getElementById('cal-grid');
+  if (window.innerWidth <= 768 && !STATE._mobileCalInit) {
+    STATE._mobileCalInit = true;
+    if (gridEl) gridEl.classList.add('mobile-collapsed');
+    const btn = document.getElementById('btn-cal-toggle');
+    if (btn) btn.textContent = '달력 펼치기 ▾';
+  }
   const firstDow = new Date(STATE.calYear, STATE.calMonth - 1, 1).getDay();
   const daysInMonth = new Date(STATE.calYear, STATE.calMonth, 0).getDate();
   let html = ['일','월','화','수','목','금','토'].map(d => `<div class="cal-dow">${d}</div>`).join('');
