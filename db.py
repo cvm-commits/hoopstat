@@ -16,10 +16,12 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hoopstat.db"
 
 
 def get_connection():
-    """SQLite 데이터베이스 연결을 반환한다 (외래키 무결성 검사 활성화)."""
-    conn = sqlite3.connect(DB_PATH)
+    """SQLite 데이터베이스 연결을 반환한다 (외래키 무결성 + 고속 메모리 캐시 활성화)."""
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA cache_size = -64000")
+    conn.execute("PRAGMA temp_store = MEMORY")
     return conn
 
 

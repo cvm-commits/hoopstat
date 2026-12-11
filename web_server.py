@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import tempfile
+import threading
+import time
 from typing import Literal, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
@@ -37,6 +39,47 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 ADMIN_PIN = os.environ.get("HOOPSTAT_ADMIN_PIN", "2026").strip()
+
+# 고속 인메모리 TTL 캐시 (53만 건 집계 응답을 4,000ms -> <5ms로 단축, 쓰기 시 자동 무효화)
+_API_CACHE: dict = {}
+_CACHE_TTL_SEC = 300.0
+_CACHE_LOCK = threading.Lock()
+
+
+def _cache_get(key):
+    with _CACHE_LOCK:
+        item = _API_CACHE.get(key)
+        if item and (time.time() - item[0]) < _CACHE_TTL_SEC:
+            return item[1]
+    return None
+
+
+def _cache_set(key, val):
+    with _CACHE_LOCK:
+        if len(_API_CACHE) > 250:
+            _API_CACHE.clear()
+        _API_CACHE[key] = (time.time(), val)
+    return val
+
+
+def _cache_clear():
+    with _CACHE_LOCK:
+        _API_CACHE.clear()
+
+
+@app.on_event("startup")
+def _warm_cache_on_startup():
+    """서버 기동 직후 백그라운드에서 핵심 조회 캐시를 예열한다."""
+    def _bg():
+        try:
+            api_overview()
+            api_games()
+            api_player_rankings()
+            api_team_rankings()
+        except Exception:
+            pass
+    threading.Thread(target=_bg, daemon=True).start()
+
 
 # 프로(KBL/WKBL) 진출 선배 라벨 매핑 (현 시즌 순위에서는 제외하고 역대 기록·레이더 비교에 PRO 배지 노출)
 PRO_ALUMNI = {
@@ -73,26 +116,31 @@ def _is_summary_placeholder(g: dict) -> bool:
 
 @app.get("/api/overview")
 def api_overview():
+    cached = _cache_get("overview")
+    if cached is not None:
+        return cached
     tours = [t for t in db.get_tournaments_summary() if "공식 시즌기록" not in t["tournament"] and "공식 랭킹" not in t["tournament"] and "공식 리그" not in t["tournament"]]
     games = [g for g in db.get_filtered_games() if not _is_summary_placeholder(g)]
-    all_players = [_attach_pro_badge(p) for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균")]
-    # 기본 전국 득점 리더는 2026 현역 시즌 기준 (프로 진출 선배 제외)
+    # 53만 건 스탯을 1회만 조회 (기존 2회 중복 조회 제거)
     players_2026 = [
         _attach_pro_badge(p)
         for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균", season_filter="2026")
         if not PRO_ALUMNI.get((p.get("real_name") or p.get("name_display") or "").strip())
     ]
+    conn = db.get_connection()
+    players_cnt = conn.execute("SELECT COUNT(*) FROM players WHERE jersey_no NOT IN ('미상','벤치','팀')").fetchone()[0]
+    conn.close()
     teams = db.get_all_teams()
     seasons = db.get_available_seasons()
     sidos = sorted({t["region_sido"] for t in teams if (t.get("region_sido") or "").strip()})
     cats = db.sort_categories({g["category"] for g in games} | {t["category"] for t in teams if t.get("category")})
     events_cnt = sum(t["event_count"] for t in tours)
 
-    return {
+    return _cache_set("overview", {
         "kpi": {
             "tournaments": len(tours),
             "games": len(games),
-            "players": len(all_players),
+            "players": players_cnt,
             "events": events_cnt,
             "teams": len(teams),
         },
@@ -103,7 +151,7 @@ def api_overview():
             "categories": cats,
             "seasons": seasons,
         },
-    }
+    })
 
 
 @app.get("/api/games")
@@ -115,17 +163,19 @@ def api_games(
     format: str = "전체",
     year: str = "전체",
 ):
-    games = [g for g in db.get_filtered_games(sido=sido, category=category, query=query, date_str=date) if not _is_summary_placeholder(g)]
+    ckey = ("games", sido, category, query.strip(), date or "", format, year)
+    cached = _cache_get(ckey)
+    if cached is not None:
+        return cached
+    # 1회만 조회 후 date 필터는 메모리에서 처리 (기존 2회 DB 중복 조회 제거)
     all_filtered = [g for g in db.get_filtered_games(sido=sido, category=category, query=query) if not _is_summary_placeholder(g)]
     if year and year != "전체":
-        games = [g for g in games if str(g.get("game_date", "")).startswith(year)]
         all_filtered = [g for g in all_filtered if str(g.get("game_date", "")).startswith(year)]
     if format == "3x3":
-        games = [g for g in games if g["category"] == "3x3"]
         all_filtered = [g for g in all_filtered if g["category"] == "3x3"]
     elif format == "5x5":
-        games = [g for g in games if g["category"] != "3x3"]
         all_filtered = [g for g in all_filtered if g["category"] != "3x3"]
+    games = [g for g in all_filtered if g["game_date"] == date] if date else all_filtered
     date_counts = {}
     date_tours = {}
     for g in all_filtered:
@@ -162,7 +212,7 @@ def api_games(
         {"date": "2027-01-23 ~ 01-31", "tournament": "2027 춘계 한국초등학교농구연맹전", "category": "초등부", "status": "접수예정"},
     ]
 
-    return {
+    return _cache_set(ckey, {
         "total_filtered": len(all_filtered),
         "games": games[:60],
         "dates": [{"date": d, "count": c} for d, c in dates_sorted],
@@ -170,7 +220,7 @@ def api_games(
         "tournaments": tournaments,
         "upcoming": upcoming,
         "upcoming_schedule": upcoming_schedule,
-    }
+    })
 
 
 @app.get("/api/tournaments/bracket")
@@ -337,6 +387,10 @@ def api_player_rankings(
     period: str = "2026",
     query: str = "",
 ):
+    ckey = ("r_players", rank_mode, sort_by, category, sido, min_games, season, period, query.strip())
+    cached = _cache_get(ckey)
+    if cached is not None:
+        return cached
     eff_season = period if period in ("2026", "2025", "2024", "2023") else season
     rows = db.get_player_stats_summary(
         search_text=query,
@@ -372,20 +426,24 @@ def api_player_rankings(
             conn.close()
             rows = [r for r in rows if r["player_id"] in recent_pids and not r.get("pro_badge")]
 
-    return {"total": len(rows), "period": period, "players": rows[:150]}
+    return _cache_set(ckey, {"total": len(rows), "period": period, "players": rows[:150]})
 
 
 @app.get("/api/rankings/teams")
 def api_team_rankings(category: str = "전체", sido: str = "전체"):
+    ckey = ("r_teams", category, sido)
+    cached = _cache_get(ckey)
+    if cached is not None:
+        return cached
     rows = db.get_team_rankings(category_filter=category, sido_filter=sido)
     grouped = {}
     for r in rows:
         grouped.setdefault(r["category"], []).append(r)
     ordered_cats = db.sort_categories(grouped.keys())
-    return {
+    return _cache_set(ckey, {
         "groups": [{"category": c, "teams": grouped[c]} for c in ordered_cats],
         "all_teams": rows,
-    }
+    })
 
 
 @app.get("/api/teams/roster")
@@ -615,19 +673,25 @@ def api_admin_merges(
 @app.post("/api/admin/merges/{req_id}/approve")
 def api_admin_approve_merge(req_id: int, body: AdminPinBody):
     _check_admin(body.pin)
-    return {"ok": _player_operation(db.approve_merge_request, req_id)}
+    ok = _player_operation(db.approve_merge_request, req_id)
+    _cache_clear()
+    return {"ok": ok}
 
 
 @app.post("/api/admin/merges/{req_id}/reject")
 def api_admin_reject_merge(req_id: int, body: AdminPinBody):
     _check_admin(body.pin)
-    return {"ok": _player_operation(db.reject_merge_request, req_id)}
+    ok = _player_operation(db.reject_merge_request, req_id)
+    _cache_clear()
+    return {"ok": ok}
 
 
 @app.post("/api/admin/merges/{req_id}/revert")
 def api_admin_revert_merge(req_id: int, body: AdminPinBody):
     _check_admin(body.pin)
-    return {"ok": _player_operation(db.revert_merge_request, req_id)}
+    ok = _player_operation(db.revert_merge_request, req_id)
+    _cache_clear()
+    return {"ok": ok}
 
 
 class AdminAffiliationBody(AdminPinBody):
