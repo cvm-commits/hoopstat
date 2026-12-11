@@ -718,13 +718,29 @@ def _enrich_kbl_stats(r: dict):
     r["fg_att"] = fg_att
     r["ft_att"] = ft_att
 
-    r["fg2_str"] = f"{fg2}/{fg2_att} ({_calc_pct(fg2, fg2_att)})" if fg2_att > 0 else "-"
-    r["fg3_str"] = f"{fg3}/{fg3_att} ({_calc_pct(fg3, fg3_att)})" if fg3_att > 0 else "-"
-    r["fg_str"] = f"{fg_made}/{fg_att} ({_calc_pct(fg_made, fg_att)})" if fg_att > 0 else "-"
-    r["ft_str"] = f"{ft}/{ft_att} ({_calc_pct(ft, ft_att)})" if ft_att > 0 else "-"
-    r["fg_pct_val"] = round((fg_made / fg_att) * 100, 1) if fg_att > 0 else 0.0
-    r["fg3_pct_val"] = round((fg3 / fg3_att) * 100, 1) if fg3_att > 0 else 0.0
-    r["ft_pct_val"] = round((ft / ft_att) * 100, 1) if ft_att > 0 else 0.0
+    # 영상 AI 분석 여부 판정: 타임스탬프가 있는 영상 이벤트가 있거나, 실패 슛(2점실패/3점실패/자유투실패)이 기록된 경우만 실제 성공률(%) 계산
+    video_ev_cnt = int(r.get("video_ev_cnt") or 0)
+    has_miss_data = (fg2_m + fg3_m + ft_m) > 0
+    has_video_stats = (video_ev_cnt > 0) or has_miss_data
+    r["has_video_stats"] = has_video_stats
+
+    if has_video_stats:
+        r["fg2_str"] = f"{fg2}/{fg2_att} ({_calc_pct(fg2, fg2_att)})" if fg2_att > 0 else "-"
+        r["fg3_str"] = f"{fg3}/{fg3_att} ({_calc_pct(fg3, fg3_att)})" if fg3_att > 0 else "-"
+        r["fg_str"] = f"{fg_made}/{fg_att} ({_calc_pct(fg_made, fg_att)})" if fg_att > 0 else "-"
+        r["ft_str"] = f"{ft}/{ft_att} ({_calc_pct(ft, ft_att)})" if ft_att > 0 else "-"
+        r["fg_pct_val"] = round((fg_made / fg_att) * 100, 1) if fg_att > 0 else 0.0
+        r["fg3_pct_val"] = round((fg3 / fg3_att) * 100, 1) if fg3_att > 0 else 0.0
+        r["ft_pct_val"] = round((ft / ft_att) * 100, 1) if ft_att > 0 else 0.0
+    else:
+        # 공식 기록지에는 성공 횟수만 있고 실패 슛(시도 수)이 없어 100% 왜곡이 생기므로 '분석중' 명시
+        r["fg2_str"] = f"{fg2}성공 (분석중)" if fg2 > 0 else "(분석중)"
+        r["fg3_str"] = f"{fg3}성공 (분석중)" if fg3 > 0 else "(분석중)"
+        r["fg_str"] = f"{fg_made}성공 (분석중)" if fg_made > 0 else "(분석중)"
+        r["ft_str"] = f"{ft}성공 (분석중)" if ft > 0 else "(분석중)"
+        r["fg_pct_val"] = 0.0
+        r["fg3_pct_val"] = 0.0
+        r["ft_pct_val"] = 0.0
 
     r["oreb"] = oreb
     r["dreb"] = dreb
@@ -818,7 +834,8 @@ def get_player_stats_summary(
                 SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
                 SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
                 SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
+                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
+                SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
             FROM players p
             LEFT JOIN teams t ON p.team_name = t.team_name
             JOIN events e ON p.id = e.player_id
@@ -857,7 +874,8 @@ def get_player_stats_summary(
                 SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
                 SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
                 SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
+                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
+                SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
             FROM players p
             LEFT JOIN teams t ON p.team_name = t.team_name
             LEFT JOIN events e ON p.id = e.player_id
@@ -1191,7 +1209,8 @@ def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: 
             SUM(CASE WHEN e.game_id = ? AND e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
             SUM(CASE WHEN e.game_id = ? AND e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
             SUM(CASE WHEN e.game_id = ? AND e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
+            SUM(CASE WHEN e.game_id = ? AND e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
+            SUM(CASE WHEN e.game_id = ? AND e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
         FROM players p
         LEFT JOIN teams t ON p.team_name = t.team_name
         LEFT JOIN events e ON p.id = COALESCE(e.original_player_id, e.player_id)
@@ -1199,7 +1218,7 @@ def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: 
         WHERE p.team_name IN (?, ?)
         GROUP BY p.id, e.player_id
         """,
-        (game_id,) * 16 + (game["team_a"], game["team_b"]),
+        (game_id,) * 17 + (game["team_a"], game["team_b"]),
     ).fetchall()
     conn.close()
 

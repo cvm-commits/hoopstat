@@ -337,6 +337,14 @@ function selectDate(d) {
   document.getElementById('tournament-bracket-wrap').style.display = 'none';
   loadGames();
 }
+function filterByTeamGames(teamName) {
+  switchView('games');
+  document.getElementById('g-query').value = teamName;
+  STATE.selectedDate = null;
+  document.getElementById('tournament-bracket-wrap').style.display = 'none';
+  loadGames();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
 async function filterByTournament(name) {
   document.getElementById('g-query').value = name;
   STATE.selectedDate = null;
@@ -447,7 +455,7 @@ async function reloadCurrentGame() {
             ${list.map(p => `<tr>
               <td class="l"><button class="p-link-btn" onclick="openPlayerDetail(${p.player_id}, ${g.id})"><span class="jno">#${esc(p.jersey_no)}</span>${esc(p.name_display)}</button><button class="btn-ghost btn-sm" style="height:22px;padding:0 6px;font-size:11px;margin-left:4px;" onclick="quickAddCompare(${p.player_id})">+비교</button></td>
               <td class="pts-b">${p.total_pts}</td><td>${esc(p.fg_str)}</td><td>${esc(p.fg3_str)}</td><td>${esc(p.ft_str)}</td>
-              <td>${p.reb} (${p.oreb}/${p.dreb})</td><td>${p.ast}</td><td>${p.stl}</td><td>${p.blk}</td><td>${p.tov}</td><td><strong>${p.eff}</strong></td>
+              <td>${p.has_video_stats ? `${p.reb} (${p.oreb}/${p.dreb})` : `${p.reb}`}</td><td>${p.ast}</td><td>${p.stl}</td><td>${p.blk}</td><td>${p.has_video_stats || p.tov > 0 ? p.tov : '<span style="color:var(--ink-3);font-size:11px;">(분석중)</span>'}</td><td><strong>${p.eff}</strong></td>
             </tr>`).join('')}
           </tbody>
         </table>
@@ -627,7 +635,7 @@ async function loadTeamRankings() {
           <tbody>
             ${grp.teams.slice(0, 8).map((t, i) => `<tr>
               <td><strong>${i + 1}위</strong></td>
-              <td class="l"><strong>${esc(t.team_name)}</strong></td>
+              <td class="l"><button class="p-link-btn" onclick="filterByTeamGames('${esc(t.team_name)}')"><strong>${esc(t.team_name)}</strong></button></td>
               <td class="l">${esc(t.region_full)}</td>
               <td>${t.games}</td><td>${t.wins}승 ${t.losses}패</td>
               <td class="pts-b">${t.win_rate}%</td>
@@ -931,19 +939,20 @@ function goBackFromPlayer() {
 
 function renderPlayerStatFilterButtons() {
   const p = STATE.currentPlayerData.player;
+  const hv = Boolean(p.has_video_stats);
   const btns = [
     ['전체', `전체 (${p.eff})`],
     ['득점', `득점 ${p.total_pts}점`],
-    ['야투', `야투 ${p.fg_made}/${p.fg_att}`],
-    ['2점', `2점 ${p.fg2}/${p.fg2_att}`],
-    ['3점', `3점 ${p.fg3}/${p.fg3_att}`],
-    ['자유투', `FT ${p.ft}/${p.ft_att}`],
+    ['야투', hv ? `야투 ${p.fg_made}/${p.fg_att}` : `야투 ${p.fg_made}성공 (분석중)`],
+    ['2점', hv ? `2점 ${p.fg2}/${p.fg2_att}` : `2점 ${p.fg2}성공 (분석중)`],
+    ['3점', hv ? `3점 ${p.fg3}/${p.fg3_att}` : `3점 ${p.fg3}성공 (분석중)`],
+    ['자유투', hv ? `FT ${p.ft}/${p.ft_att}` : `FT ${p.ft}성공 (분석중)`],
     ['리바운드', `리바 ${p.reb}`],
     ['어시스트', `어시 ${p.ast}`],
     ['스틸', `스틸 ${p.stl}`],
     ['블록', `블록 ${p.blk}`],
-    ['턴오버', `턴오버 ${p.tov}`],
-    ['파울', `파울 ${p.fd}/${p.pf}`],
+    ['턴오버', hv || p.tov > 0 ? `턴오버 ${p.tov}` : `턴오버 (분석중)`],
+    ['파울', hv ? `파울 ${p.fd}/${p.pf}` : `파울 ${p.pf}`],
   ];
   document.getElementById('player-stat-filters').innerHTML = btns.map(([k, lbl]) => `
     <button class="sf-btn ${STATE.playerStatFilter === k ? 'active' : ''}" onclick="setPlayerStatFilter('${k}')">${lbl}</button>
@@ -1234,10 +1243,11 @@ function renderShareCardCanvas(p, allEvents) {
   ctx.fillText(`출전 ${p.games_played || 1}경기 기준  ·  AI 멀티앵글 영상 기록`, 196, 236);
 
   // 6대 스탯 KPI 박스 (3x2)
-  const fgPctCalc = p.fg_att ? ((p.fg_made * 100) / p.fg_att).toFixed(1) : '0.0';
+  const fgPctCalc = (p.has_video_stats && p.fg_att) ? `${((p.fg_made * 100) / p.fg_att).toFixed(1)}%` : '분석중';
+  const fgSubCalc = p.has_video_stats ? `${p.fg_made}/${p.fg_att}` : `${p.fg_made}성공 (영상대기)`;
   const kpis = [
     ['PTS (평균)', `${p.ppg}`, `총 ${p.total_pts}득점`, true],
-    ['FG% (야투)', `${fgPctCalc}%`, `${p.fg_made}/${p.fg_att}`, false],
+    ['FG% (야투)', fgPctCalc, fgSubCalc, false],
     ['EFF (공헌도)', `${p.eff}`, `평균 ${p.eff_pg || p.eff}`, true],
     ['REB (리바)', `${p.reb}`, `평균 ${p.rpg}`, false],
     ['AST (어시)', `${p.ast}`, `평균 ${p.apg}`, false],
