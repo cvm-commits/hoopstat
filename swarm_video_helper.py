@@ -85,25 +85,25 @@ def _extract_hd_2x2_sheets(video_path: str, out_dir: str, interval_sec: int = 8)
         if not ok or frame is None:
             continue
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        im = Image.fromarray(rgb).resize((960, 540), Image.Resampling.BILINEAR)
+        im = Image.fromarray(rgb).resize((720, 405), Image.Resampling.BILINEAR)
         d = ImageDraw.Draw(im)
         mm, ss = divmod(sec, 60)
         label = f"{mm:02d}:{ss:02d} ({sec}s)"
-        d.rectangle([6, 6, 175, 32], fill=(0, 0, 0))
-        d.text((12, 11), label, fill=(255, 230, 0))
+        d.rectangle([5, 5, 155, 27], fill=(0, 0, 0))
+        d.text((10, 9), label, fill=(255, 230, 0))
         tiles.append((sec, im))
     cap.release()
 
     sheets = []
-    per_sheet = 4  # 2x2 = 1920x1080 (각 타일 960x540 초선명!)
+    per_sheet = 4  # 2x2 = 1440x810 (각 타일 720x405, 선명도 유지 + 용량 75% 절감!)
     for s_idx in range(0, len(tiles), per_sheet):
         batch = tiles[s_idx : s_idx + per_sheet]
-        canvas = Image.new("RGB", (1920, 1080), (15, 15, 15))
+        canvas = Image.new("RGB", (1440, 810), (15, 15, 15))
         for i, (_, im) in enumerate(batch):
             r_i, c_i = divmod(i, 2)
-            canvas.paste(im, (c_i * 960, r_i * 540))
+            canvas.paste(im, (c_i * 720, r_i * 405))
         spath = os.path.join(out_dir, f"sheet_{s_idx // per_sheet + 1:02d}.jpg")
-        canvas.save(spath, quality=86)
+        canvas.save(spath, quality=68, optimize=True)
         sheets.append({
             "path": spath,
             "start_sec": batch[0][0],

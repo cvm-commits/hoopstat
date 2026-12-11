@@ -131,20 +131,28 @@ def _download_mp4(youtube_url: str, out_dir: str) -> str | None:
         "yt-dlp",
         "-f", "bestvideo[height<=480][ext=mp4]/bestvideo[height<=720][ext=mp4]/best[height<=720]/worstvideo[ext=mp4]",
         "--no-playlist",
+        "--sleep-requests", "1.5",
         "--socket-timeout", "20",
         "--retries", "2",
         "-o", out_tpl,
         youtube_url,
     ]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    except subprocess.TimeoutExpired:
+    for attempt in range(3):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        except subprocess.TimeoutExpired:
+            return None
+        if r.returncode == 0:
+            for fn in os.listdir(out_dir):
+                if fn.startswith("video.") and fn.endswith((".mp4", ".mkv", ".webm")):
+                    return os.path.join(out_dir, fn)
+            return None
+        err = ((r.stderr or "") + " " + (r.stdout or "")).lower()
+        if "429" in err or "too many requests" in err or "not a bot" in err:
+            print(f"  [YT-COOLDOWN] 유튜브 429 일시 제한 감지 -> 15분 대기 후 자동 재시도 ({attempt+1}/3)...", flush=True)
+            time.sleep(900)
+            continue
         return None
-    if r.returncode != 0:
-        return None
-    for fn in os.listdir(out_dir):
-        if fn.startswith("video.") and fn.endswith((".mp4", ".mkv", ".webm")):
-            return os.path.join(out_dir, fn)
     return None
 
 

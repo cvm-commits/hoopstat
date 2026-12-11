@@ -72,7 +72,7 @@ def harvest_kbl_youth() -> list[dict]:
     roster_records = defaultdict(list)  # playerNo -> list of tournament appearances
     player_meta_seed = {}
 
-    for skind, kind_label in [(1, "KBL 유스컵(클럽대회)"), (5, "KBL 드림컵")]:
+    for skind, kind_label in [(1, "KBL 유스컵(클럽대회)"), (5, "KBL 드림컵"), (2, "KBL 유스 Y리그")]:
         try:
             seasons = _get_json(f"/seasons?seasonKind={skind}")
         except Exception as e:
