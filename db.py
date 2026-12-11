@@ -21,6 +21,7 @@ def get_connection():
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA cache_size = -64000")
+    conn.execute("PRAGMA mmap_size = 134217728")
     conn.execute("PRAGMA temp_store = MEMORY")
     return conn
 

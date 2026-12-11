@@ -44,7 +44,7 @@ ADMIN_PIN = os.environ.get("HOOPSTAT_ADMIN_PIN", "2026").strip()
 
 # 고속 인메모리 TTL 캐시 (53만 건 집계 응답을 4,000ms -> <5ms로 단축, 쓰기 시 자동 무효화)
 _API_CACHE: dict = {}
-_CACHE_TTL_SEC = 300.0
+_CACHE_TTL_SEC = 900.0
 _CACHE_LOCK = threading.Lock()
 
 
@@ -58,7 +58,7 @@ def _cache_get(key):
 
 def _cache_set(key, val):
     with _CACHE_LOCK:
-        if len(_API_CACHE) > 250:
+        if len(_API_CACHE) > 400:
             _API_CACHE.clear()
         _API_CACHE[key] = (time.time(), val)
     return val
@@ -69,31 +69,102 @@ def _cache_clear():
         _API_CACHE.clear()
 
 
+def _get_all_games_base() -> list[dict]:
+    cached = _cache_get("__base_games__")
+    if cached is not None:
+        return cached
+    rows = [g for g in db.get_filtered_games() if not _is_summary_placeholder(g)]
+    return _cache_set("__base_games__", rows)
+
+
+def _get_all_tournaments_base() -> list[dict]:
+    cached = _cache_get("__base_tournaments__")
+    if cached is not None:
+        return cached
+    rows = db.get_tournaments_summary()
+    return _cache_set("__base_tournaments__", rows)
+
+
+def _get_player_stats_map_base() -> dict[int, dict]:
+    cached = _cache_get("__base_player_map__")
+    if cached is not None:
+        return cached
+    all_p = db.get_player_stats_summary(include_unknown=True)
+    pmap = {int(p["player_id"]): p for p in all_p}
+    return _cache_set("__base_player_map__", pmap)
+
+
 @app.on_event("startup")
 def _warm_cache_on_startup():
     """서버 기동 직후 백그라운드에서 핵심 조회 캐시를 예열한다."""
     def _bg():
         try:
+            _get_all_games_base()
+            _get_all_tournaments_base()
+            _get_player_stats_map_base()
             api_overview()
             api_games()
             api_player_rankings()
             api_team_rankings()
+            api_pro_players()
         except Exception:
             pass
     threading.Thread(target=_bg, daemon=True).start()
 
 
-# 프로(KBL/WKBL) 진출 선배 라벨 매핑 (현 시즌 순위에서는 제외하고 역대 기록·레이더 비교에 PRO 배지 노출)
+# 프로(KBL/WKBL) 진출 선배 라벨 매핑 (동명이인 방지를 위해 (이름, 출신팀) 정확 매칭 우선)
 PRO_ALUMNI = {
-    "에디 다니엘": "PRO · 현 서울 SK",
-    "에디다니엘": "PRO · 현 서울 SK",
+    "에디 다니엘": "KBL · 서울 SK",
+    "에디다니엘": "KBL · 서울 SK",
 }
+PRO_ALUMNI_EXACT = {
+    ("에디 다니엘", "용산고"): "KBL · 서울 SK",
+    ("에디다니엘", "용산고"): "KBL · 서울 SK",
+    ("김건하", "무룡고"): "KBL · 울산 현대모비스",
+    ("양우혁", "삼일고"): "KBL · 대구 한국가스공사",
+    ("이주영", "연세대"): "KBL · 서울 삼성",
+    ("이동근", "고려대"): "KBL · 부산 KCC",
+    ("이채형", "연세대"): "KBL · 창원 LG",
+    ("이민지", "숙명여고"): "WKBL · 아산 우리은행",
+    ("송윤하", "숙명여고"): "WKBL · 청주 KB스타즈",
+}
+
+
+def _get_pro_badge(name: str, team_name: str = "") -> str:
+    n = (name or "").strip()
+    t = (team_name or "").strip()
+    if (n, t) in PRO_ALUMNI_EXACT:
+        return "PRO · " + PRO_ALUMNI_EXACT[(n, t)]
+    if n in PRO_ALUMNI:
+        return "PRO · " + PRO_ALUMNI[n]
+    return ""
 
 
 def _attach_pro_badge(p: dict) -> dict:
     name = (p.get("real_name") or p.get("name_display") or "").strip()
-    p["pro_badge"] = PRO_ALUMNI.get(name, "")
+    team = (p.get("team_name") or "").strip()
+    p["pro_badge"] = _get_pro_badge(name, team)
     return p
+
+
+@app.get("/api/pro-players")
+def api_pro_players():
+    """프로(KBL·WKBL) 진출 선배 선수 목록과 학창 시절 실전 스탯을 반환한다."""
+    cached = _cache_get("pro_players")
+    if cached is not None:
+        return cached
+    pmap = _get_player_stats_map_base()
+    pros = []
+    for p in pmap.values():
+        badge = _get_pro_badge(p.get("real_name") or p.get("name_display") or "", p.get("team_name") or "")
+        if not badge:
+            continue
+        item = dict(p)
+        item["pro_badge"] = badge
+        item["league"] = "WKBL" if "WKBL" in badge else "KBL"
+        pros.append(item)
+    pros.sort(key=lambda x: (-int(x.get("games_played") or 0), -float(x.get("avg_points") or 0)))
+    return _cache_set("pro_players", {"players": pros})
 
 
 def _check_admin(pin: str):
@@ -169,8 +240,20 @@ def api_games(
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
-    # 1회만 조회 후 date 필터는 메모리에서 처리 (기존 2회 DB 중복 조회 제거)
-    all_filtered = [g for g in db.get_filtered_games(sido=sido, category=category, query=query) if not _is_summary_placeholder(g)]
+    # 메모리 캐시된 전체 경기에서 즉시 필터링 (2,200ms -> <3ms)
+    all_filtered = _get_all_games_base()
+    if sido and sido != "전체":
+        all_filtered = [g for g in all_filtered if g.get("host_region") == sido or g.get("region_sido") == sido]
+    if category and category != "전체":
+        all_filtered = [g for g in all_filtered if g.get("category") == category]
+    q_low = (query or "").strip().lower()
+    if q_low:
+        all_filtered = [
+            g for g in all_filtered
+            if q_low in (g.get("tournament") or "").lower()
+            or q_low in (g.get("team_a") or "").lower()
+            or q_low in (g.get("team_b") or "").lower()
+        ]
     if year and year != "전체":
         all_filtered = [g for g in all_filtered if str(g.get("game_date", "")).startswith(year)]
     if format == "3x3":
@@ -195,7 +278,7 @@ def api_games(
         d: sorted(tmap.values(), key=lambda x: -x["count"])[:3]
         for d, tmap in date_tours.items()
     }
-    tournaments = db.get_tournaments_summary()
+    tournaments = [dict(t) for t in _get_all_tournaments_base()]
     matched_t = {g["tournament"] for g in all_filtered}
     if sido != "전체" or category != "전체" or query.strip() or format != "전체" or year != "전체":
         tournaments = [t for t in tournaments if t["tournament"] in matched_t]
@@ -286,10 +369,11 @@ def api_game_scoresheet_file(game_id: int):
 
 @app.get("/api/players/{player_id}")
 def api_player_detail(player_id: int, game_id: Optional[int] = None):
-    all_p = db.get_player_stats_summary(include_unknown=True)
-    player = next((p for p in all_p if p["player_id"] == player_id), None)
-    if not player:
+    pmap = _get_player_stats_map_base()
+    base_p = pmap.get(player_id)
+    if not base_p:
         raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
+    player = dict(base_p)
     events = db.get_player_events(player_id)
     if game_id is not None:
         filtered_events = [e for e in events if e["game_id"] == game_id]

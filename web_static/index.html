@@ -147,9 +147,9 @@
                 <span style="font-size:11px; font-weight:800; color:#FF8A65; letter-spacing:0.04em;">PRO VS ME</span>
                 <span class="tag" style="background:rgba(232,80,26,0.25); color:#FF8A65;">6각 레이더</span>
               </div>
-              <h2 style="margin:0 0 6px; font-size:16px; font-weight:900;">KBL 프로 선배 vs 내 스탯 비교</h2>
+              <h2 style="margin:0 0 6px; font-size:16px; font-weight:900;">프로 선배 vs 내 스탯 비교</h2>
               <p style="margin:0 0 12px; font-size:12.5px; color:#CBD5E1; line-height:1.5;">
-                에디 다니엘(현 서울 SK)의 고교 시절 기록과 내 기록·우리 아이 기록을 6각 레이더로 바로 비교해 보세요.
+                프로 선배들의 학창 시절 기록과 내 기록·우리 아이 기록을 6각 레이더로 바로 비교해 보세요.
               </p>
               <button class="btn-primary" style="width:100%;" onclick="openProCompare()">지금 바로 비교하기 ›</button>
             </div>
@@ -295,9 +295,19 @@
 
         <!-- 2-3. 팀 · 선수 6각 레이더 비교 -->
         <div id="rsub-radar" class="rsub-pane" style="display:none;">
+          <!-- 프로 선배 선택 목록 -->
+          <div class="card" style="background:linear-gradient(135deg,#14181F,#1E2633); color:#fff; border-color:#262C36; margin-bottom:12px; padding:14px 16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+              <div>
+                <span style="font-size:11px; font-weight:800; color:#FF8A65; letter-spacing:0.04em;">PRO ALUMNI LINEUP</span>
+                <h3 style="margin:2px 0 0; font-size:15px; font-weight:900;">프로 선배 목록 — 클릭해서 바로 6각 레이더 비교</h3>
+              </div>
+              <span style="font-size:12px; color:#94A3B8;">KBL · WKBL 진출 선배 학창 시절 실전 기록</span>
+            </div>
+            <div id="pro-roster-panel" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(195px,1fr)); gap:8px;"></div>
+          </div>
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
             <div class="sec-sub"><strong>종별 → 팀 → 선수 클릭</strong>으로 최대 4명을 담거나, 순위표·경기 박스스코어의 <strong>[+ 비교]</strong> 버튼으로 담아 바로 비교하세요.</div>
-            <button class="btn-primary btn-sm" onclick="presetProMatchup()">PRO 선배(에디 다니엘) vs 내 스탯 세팅</button>
           </div>
           <!-- 선택된 비교 선수 칩 -->
           <div id="radar-selected-chips" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:10px; min-height:46px; align-items:center;"></div>

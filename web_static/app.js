@@ -123,7 +123,58 @@ function compareCurrentPlayerWithPro() {
 
 async function presetProMatchup() {
   await initRadarCompare(true, null);
-  toast('KBL 프로 선배(에디 다니엘 고교 시절)와 비교 세팅 완료!');
+  toast('프로 선배 목록이 준비되었습니다! 원하는 프로 선수를 클릭해 비교해 보세요.');
+}
+
+async function loadProRosterPanel() {
+  const wrap = document.getElementById('pro-roster-panel');
+  if (!wrap) return;
+  if (!STATE.proPlayers) {
+    wrap.innerHTML = '<div style="font-size:12px; color:#94A3B8;">프로 선배 목록 불러오는 중...</div>';
+    try {
+      const d = await apiGet('/api/pro-players');
+      STATE.proPlayers = d.players || [];
+    } catch {
+      STATE.proPlayers = [];
+    }
+  }
+  const pickedIds = new Set((STATE.radarPicked || []).map(p => String(p.player_id)));
+  if (!STATE.proPlayers.length) {
+    wrap.innerHTML = '<div style="font-size:12px; color:#94A3B8;">등록된 프로 선배 기록이 없습니다.</div>';
+    return;
+  }
+  wrap.innerHTML = STATE.proPlayers.map(p => {
+    const active = pickedIds.has(String(p.player_id));
+    const badgeColor = p.league === 'WKBL' ? '#F472B6' : '#FF8A65';
+    return `<button type="button" onclick="pickProForRadar(${p.player_id})"
+      style="text-align:left; padding:10px 12px; border-radius:10px; cursor:pointer; transition:all .15s;
+             border:1px solid ${active ? '#E8501A' : '#334155'};
+             background:${active ? 'rgba(232,80,26,0.22)' : 'rgba(255,255,255,0.05)'}; color:#fff;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+        <span style="font-size:10.5px; font-weight:800; color:${badgeColor};">${esc(p.pro_badge)}</span>
+        ${active ? '<span style="font-size:10px; font-weight:800; color:#FDE68A;">✓ 비교중</span>' : '<span style="font-size:10px; color:#94A3B8;">+ 비교</span>'}
+      </div>
+      <div style="font-size:14px; font-weight:900;">${esc(p.name_display)} <span style="font-size:11.5px; font-weight:600; color:#CBD5E1;">(${esc(p.team_name)})</span></div>
+      <div style="font-size:11.5px; color:#94A3B8; margin-top:3px;">${p.games_played}경기 · 평균 <strong style="color:#fff;">${p.avg_points}점</strong> · 리바 ${p.avg_rebounds} · 어시 ${p.avg_assists}</div>
+    </button>`;
+  }).join('');
+}
+
+function pickProForRadar(pid) {
+  const pro = (STATE.proPlayers || []).find(p => String(p.player_id) === String(pid));
+  if (!pro) return;
+  STATE.radarPicked = STATE.radarPicked || [];
+  const exists = STATE.radarPicked.findIndex(p => String(p.player_id) === String(pid));
+  if (exists >= 0) {
+    STATE.radarPicked.splice(exists, 1);
+  } else {
+    if (STATE.radarPicked.length >= 4) STATE.radarPicked.shift();
+    STATE.radarPicked.unshift(pro);
+  }
+  renderRadarChips();
+  drawRadar();
+  loadProRosterPanel();
+  toast(`${pro.name_display} (${pro.pro_badge}) 레이더 비교 반영!`);
 }
 
 async function apiGet(url) {
@@ -652,12 +703,13 @@ async function loadTeamRankings() {
 const RADAR_COLORS = ['#E8501A', '#1D4ED8', '#117A4B', '#6D28D9'];
 
 async function initRadarCompare(proPreset = false, targetPid = null) {
+  await loadProRosterPanel();
   if (!STATE.allTimePlayers.length) {
     const allData = await apiGet('/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=all');
     STATE.allTimePlayers = allData.players || [];
   }
   const pool = STATE.allTimePlayers;
-  const proPlayer = pool.find(p => p.pro_badge);
+  const proPlayer = (STATE.proPlayers && STATE.proPlayers[0]) || pool.find(p => p.pro_badge);
 
   if (proPreset && proPlayer) {
     const second = (targetPid && pool.find(p => String(p.player_id) === String(targetPid))) || pool.find(p => p.player_id !== proPlayer.player_id);
@@ -667,6 +719,7 @@ async function initRadarCompare(proPreset = false, targetPid = null) {
   }
   renderRadarChips();
   drawRadar();
+  loadProRosterPanel();
   await loadStepTeams('radar');
 }
 
