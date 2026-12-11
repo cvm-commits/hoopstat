@@ -89,8 +89,19 @@ def _get_player_stats_map_base() -> dict[int, dict]:
     cached = _cache_get("__base_player_map__")
     if cached is not None:
         return cached
-    all_p = db.get_player_stats_summary(include_unknown=True)
-    pmap = {int(p["player_id"]): p for p in all_p}
+    import json as _json
+    conn = db.get_connection()
+    try:
+        rows = conn.execute("SELECT player_id, payload_json FROM player_summary_cache WHERE period = 'all'").fetchall()
+    except Exception:
+        rows = []
+    finally:
+        conn.close()
+    if rows:
+        pmap = {int(r["player_id"]): _json.loads(r["payload_json"]) for r in rows}
+    else:
+        all_p = db.get_player_stats_summary(include_unknown=True)
+        pmap = {int(p["player_id"]): p for p in all_p}
     return _cache_set("__base_player_map__", pmap)
 
 
@@ -235,8 +246,12 @@ def api_games(
     date: Optional[str] = None,
     format: str = "전체",
     year: str = "전체",
+    limit: int = 24,
+    offset: int = 0,
 ):
-    ckey = ("games", sido, category, query.strip(), date or "", format, year)
+    limit = max(1, min(100, int(limit or 24)))
+    offset = max(0, int(offset or 0))
+    ckey = ("games", sido, category, query.strip(), date or "", format, year, limit, offset)
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
@@ -297,14 +312,19 @@ def api_games(
         {"date": "2027-01-23 ~ 01-31", "tournament": "2027 춘계 한국초등학교농구연맹전", "category": "초등부", "status": "접수예정"},
     ]
 
+    page_games = games[offset : offset + limit]
     return _cache_set(ckey, {
         "total_filtered": len(all_filtered),
-        "games": games[:60],
-        "dates": [{"date": d, "count": c} for d, c in dates_sorted],
-        "date_tournaments": date_tours_out,
-        "tournaments": tournaments,
-        "upcoming": upcoming,
-        "upcoming_schedule": upcoming_schedule,
+        "total_matching_date": len(games),
+        "offset": offset,
+        "limit": limit,
+        "has_more": (offset + limit) < len(games),
+        "games": page_games,
+        "dates": [{"date": d, "count": c} for d, c in dates_sorted] if offset == 0 else [],
+        "date_tournaments": date_tours_out if offset == 0 else {},
+        "tournaments": tournaments if offset == 0 else [],
+        "upcoming": upcoming if offset == 0 else [],
+        "upcoming_schedule": upcoming_schedule if offset == 0 else [],
     })
 
 
@@ -472,63 +492,136 @@ def api_player_rankings(
     season: str = "전체",
     period: str = "2026",
     query: str = "",
+    limit: int = 30,
+    offset: int = 0,
 ):
-    ckey = ("r_players", rank_mode, sort_by, category, sido, min_games, season, period, query.strip())
+    limit = max(1, min(150, int(limit or 30)))
+    offset = max(0, int(offset or 0))
+    ckey = ("r_players", rank_mode, sort_by, category, sido, min_games, season, period, query.strip(), limit, offset)
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
-    eff_season = period if period in ("2026", "2025", "2024", "2023") else season
-    rows = db.get_player_stats_summary(
-        search_text=query,
-        category_filter=category,
-        sido_filter=sido,
-        include_unknown=False,
-        sort_by=sort_by,
-        rank_mode=rank_mode,
-        min_games=min_games,
-        season_filter=eff_season,
-    )
-    rows = [_attach_pro_badge(r) for r in rows]
 
-    # 2026 현역 시즌 기본 조회 시 프로 진출 선배 제외 (역대 전체 'all'에서는 PRO 배지와 함께 노출)
+    import json as _json
+    eff_period = period if period in ("all", "2026", "2025", "2024") else (season if season in ("2026", "2025", "2024") else "all")
+    base_key = ("__psc__", eff_period)
+    rows = _cache_get(base_key)
+    if rows is None:
+        conn = db.get_connection()
+        try:
+            c_rows = conn.execute(
+                "SELECT payload_json FROM player_summary_cache WHERE period = ?",
+                (eff_period,),
+            ).fetchall()
+        except Exception:
+            c_rows = []
+        finally:
+            conn.close()
+        if c_rows:
+            rows = [_attach_pro_badge(_json.loads(r["payload_json"])) for r in c_rows]
+        else:
+            eff_season = eff_period if eff_period != "all" else "전체"
+            rows = [_attach_pro_badge(r) for r in db.get_player_stats_summary(include_unknown=True, season_filter=eff_season)]
+        _cache_set(base_key, rows)
+
+    # 메모리 초고속 필터링 (1,200ms -> <5ms)
+    filtered = [r for r in rows if r.get("jersey_no") not in ("미상", "벤치", "팀") and int(r.get("games_played") or 0) >= min_games]
+    if category and category != "전체":
+        filtered = [r for r in filtered if r.get("category") == category]
+    if sido and sido != "전체":
+        filtered = [r for r in filtered if r.get("region_sido") == sido]
+    q_low = (query or "").strip().lower()
+    if q_low:
+        filtered = [
+            r for r in filtered
+            if q_low in (r.get("name_display") or "").lower()
+            or q_low in (r.get("team_name") or "").lower()
+            or q_low in str(r.get("jersey_no") or "").lower()
+        ]
+
     if period == "2026":
-        rows = [r for r in rows if not r.get("pro_badge")]
+        filtered = [r for r in filtered if not r.get("pro_badge")]
     elif period == "30d":
-        # DB 내 가장 최근 경기일 기준 최근 30일 경기 출전 선수 필터
-        all_g = db.get_filtered_games()
+        all_g = _get_all_games_base()
         if all_g:
             from datetime import timedelta
             latest_dt = datetime.strptime(all_g[0]["game_date"][:10], "%Y-%m-%d")
             cutoff = (latest_dt - timedelta(days=30)).strftime("%Y-%m-%d")
-            recent_gids = {g["id"] for g in all_g if g["game_date"][:10] >= cutoff}
-            conn = db.get_conn()
+            recent_gids = [g["id"] for g in all_g if g["game_date"][:10] >= cutoff]
+            conn = db.get_connection()
             recent_pids = {
                 row[0]
                 for row in conn.execute(
                     f"SELECT DISTINCT player_id FROM events WHERE game_id IN ({','.join('?'*len(recent_gids))})",
-                    list(recent_gids),
+                    recent_gids,
                 ).fetchall()
             } if recent_gids else set()
             conn.close()
-            rows = [r for r in rows if r["player_id"] in recent_pids and not r.get("pro_badge")]
+            filtered = [r for r in filtered if r["player_id"] in recent_pids and not r.get("pro_badge")]
 
-    return _cache_set(ckey, {"total": len(rows), "period": period, "players": rows[:150]})
+    avg = rank_mode == "평균"
+    sort_key_map = {
+        "득점순": "ppg" if avg else "total_pts",
+        "리바운드순": "rpg" if avg else "reb",
+        "어시스트순": "apg" if avg else "ast",
+        "스틸순": "spg" if avg else "stl",
+        "블록순": "bpg" if avg else "blk",
+        "공헌도순": "eff_pg" if avg else "eff",
+    }
+    sk = sort_key_map.get(sort_by, "ppg" if avg else "total_pts")
+    filtered.sort(key=lambda r: (float(r.get(sk) or 0), int(r.get("total_pts") or 0)), reverse=True)
+
+    page = filtered[offset : offset + limit]
+    return _cache_set(ckey, {
+        "total": len(filtered),
+        "period": period,
+        "offset": offset,
+        "limit": limit,
+        "has_more": (offset + limit) < len(filtered),
+        "players": page,
+    })
 
 
 @app.get("/api/rankings/teams")
-def api_team_rankings(category: str = "전체", sido: str = "전체"):
-    ckey = ("r_teams", category, sido)
+def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_limit: int = 8):
+    per_cat_limit = max(1, min(200, int(per_cat_limit or 8)))
+    ckey = ("r_teams", category, sido, per_cat_limit)
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
-    rows = db.get_team_rankings(category_filter=category, sido_filter=sido)
+    import json as _json
+    base_teams = _cache_get("__tsc__")
+    if base_teams is None:
+        conn = db.get_connection()
+        try:
+            t_rows = conn.execute("SELECT payload_json FROM team_summary_cache").fetchall()
+        except Exception:
+            t_rows = []
+        finally:
+            conn.close()
+        base_teams = [_json.loads(r["payload_json"]) for r in t_rows] if t_rows else db.get_team_rankings()
+        _cache_set("__tsc__", base_teams)
+
+    rows = base_teams
+    if category and category != "전체":
+        rows = [r for r in rows if r.get("category") == category]
+    if sido and sido != "전체":
+        rows = [r for r in rows if r.get("region_sido") == sido]
+
     grouped = {}
     for r in rows:
         grouped.setdefault(r["category"], []).append(r)
     ordered_cats = db.sort_categories(grouped.keys())
     return _cache_set(ckey, {
-        "groups": [{"category": c, "teams": grouped[c]} for c in ordered_cats],
-        "all_teams": rows,
+        "groups": [
+            {
+                "category": c,
+                "total_teams": len(grouped[c]),
+                "has_more": len(grouped[c]) > per_cat_limit,
+                "teams": grouped[c][:per_cat_limit],
+            }
+            for c in ordered_cats
+        ],
     })
 
 
