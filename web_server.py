@@ -423,6 +423,22 @@ def api_player_detail(player_id: int, game_id: Optional[int] = None):
         label for label in db.get_player_affiliations(player_id)
         if label["status"] in ("active", "former")
     ]
+    # KBL 유스 공식 프로필(출생연도·신장·포지션) 보강 조회 (14세 미만 보호: 연도만 노출)
+    try:
+        conn_p = db.get_connection()
+        prow = conn_p.execute(
+            "SELECT birth_year, height_cm, position_name, profile_source, kbl_player_no FROM players WHERE id = ?",
+            (player_id,),
+        ).fetchone()
+        conn_p.close()
+        if prow:
+            player["birth_year"] = prow["birth_year"] or player.get("birth_year")
+            player["height_cm"] = prow["height_cm"]
+            player["position_name"] = prow["position_name"] or ""
+            player["profile_source"] = prow["profile_source"] or ""
+            player["kbl_player_no"] = prow["kbl_player_no"]
+    except Exception:
+        pass
     player["play_up_games"] = db.get_play_up_games(game_log)
     season_hist = db.get_player_season_history(player_id)
 

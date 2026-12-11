@@ -964,6 +964,13 @@ async function openPlayerDetail(playerId, gameId = null) {
   const playUpCnt = (p.play_up_games || []).length;
   const playUpHtml = playUpCnt > 0 ? `<span class="tag tag-accent">🔥 올려치기 ${playUpCnt}경기</span>` : '';
   document.getElementById('btn-admin-edit-player').style.display = STATE.adminPin ? 'inline-flex' : 'none';
+  const bioBits = [];
+  if (p.birth_year) bioBits.push(`${p.birth_year}년생`);
+  if (p.height_cm) bioBits.push(`${p.height_cm}cm`);
+  if (p.position_name) bioBits.push(p.position_name);
+  const bioHtml = bioBits.length
+    ? `<div style="margin-top:4px; font-size:12.5px; color:var(--ink-2); font-weight:600;">${esc(bioBits.join(' · '))}${p.profile_source ? ` <span style="font-size:11px; color:var(--ink-3); font-weight:500;">(${esc(p.profile_source)})</span>` : ''}</div>`
+    : '';
   document.getElementById('player-hero-mount').innerHTML = `
     <div class="player-header">
       <div class="ph-id">
@@ -971,6 +978,7 @@ async function openPlayerDetail(playerId, gameId = null) {
         <div>
           <div class="ph-meta" style="flex-wrap:wrap;gap:6px;">${affHtml}<span class="${catTagClass(p.category)}">${esc(p.category)}</span><span>${esc(p.region_full)}</span>${proBadgeHtml(p)}${playUpHtml}</div>
           <h1 class="ph-name">${esc(p.name_display)}</h1>
+          ${bioHtml}
         </div>
       </div>
       <div class="ph-kpis">

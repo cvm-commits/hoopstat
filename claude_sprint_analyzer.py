@@ -27,7 +27,7 @@ import db
 
 QUEUE_PATH = os.path.join(REPO, "campaign_video_queue.json")
 LOG_PATH = os.path.join(REPO, "claude_sprint_log.json")
-TMP_ROOT = os.path.join(REPO, "tmp_sprint")
+TMP_ROOT = r"D:\hoopstat_tmp_sprint" if os.path.exists("D:\\") else os.path.join(REPO, "tmp_sprint")
 
 _LOCK = threading.Lock()
 _STOP_EVENT = threading.Event()
@@ -244,6 +244,23 @@ def _analyze_sheets_claude(
         timeout=240,
     )
     raw = (r.stdout or "").strip()
+    err = (r.stderr or "").strip()
+    combined_low = (raw + " " + err).lower()
+    # 5시간 한도 / 레이트 리밋 감지 시 자동 15분 휴식 후 재시도 (퇴근 후 무인 장시간 주행용)
+    if any(k in combined_low for k in ("rate limit", "usage limit", "hit your limit", "overloaded", "too many requests")):
+        print(f"  [PAUSE] Claude 한도 감지 -> 15분 대기 후 자동 재개합니다...", flush=True)
+        time.sleep(900)
+        r = subprocess.run(
+            ["claude.cmd", "-p", "--allowedTools", "Read"],
+            input=prompt,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=work_dir,
+            timeout=240,
+        )
+        raw = (r.stdout or "").strip()
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         return []
