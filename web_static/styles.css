@@ -412,16 +412,20 @@ table.box tbody tr:hover { background: var(--surface-sub); }
     max-width: 100vw;
     overflow-x: hidden;
   }
-  .wrap, .main-grid, .card, .game-card, .games-grid, .filter-bar, .filter-bar-3 {
+  .wrap, .main-grid, .home-grid, .home-main, .home-side, .cal-box, .card, .game-card, .games-grid, .filter-bar, .filter-bar-3, .upcoming-banner {
     max-width: 100% !important;
     min-width: 0 !important;
     box-sizing: border-box;
   }
+  .home-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
   .card {
     padding: 14px 12px !important;
+    overflow: hidden;
   }
   /* 912px 고정 달력 오버플로우 완전 해결: 7열 균등 분할 + 모바일 컴팩트 셀 */
-  .cal-grid {
+  .cal-grid, #cal-grid {
     grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
     gap: 3px !important;
     width: 100% !important;
@@ -429,18 +433,31 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   }
   .cal-day {
     min-width: 0 !important;
-    width: auto !important;
-    min-height: 46px !important;
+    width: 100% !important;
+    min-height: 44px !important;
     padding: 4px 2px !important;
     overflow: hidden;
   }
-  .cal-day .cal-tour, .cal-day .cal-tour-badge {
+  .cal-day .cal-tour, .cal-day .cal-tour-badge, .cal-day .cal-tour-pill {
     display: none !important;
   }
-  .cal-day .cal-cnt {
-    font-size: 10px !important;
+  .cal-day-top {
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    font-size: 11px;
+  }
+  .cal-day .cal-cnt, .cal-day-cnt {
+    font-size: 9.5px !important;
     padding: 1px 4px !important;
     white-space: nowrap;
+  }
+  .subtabs, .subtab-bar, .chip-scroll, .ticker-track {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .subtabs::-webkit-scrollbar, .subtab-bar::-webkit-scrollbar, .chip-scroll::-webkit-scrollbar {
+    display: none;
   }
   /* 입력창 iOS 자동 확대 방지 (16px) */
   input, select, textarea {

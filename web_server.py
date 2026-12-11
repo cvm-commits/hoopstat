@@ -696,7 +696,7 @@ def api_team_roster(category: str = "전체", team_name: str = "", query: str = 
             where.append("p.team_name LIKE ?")
             params.append(f"%{query.strip()}%")
         sql = f"""
-            SELECT p.team_name, COALESCE(t.category,'미지정') AS category,
+            SELECT p.team_name, COALESCE(MAX(t.category),'미지정') AS category,
                    COUNT(DISTINCT p.id) AS player_cnt
             FROM players p
             LEFT JOIN teams t ON p.team_name = t.team_name

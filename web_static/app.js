@@ -106,10 +106,13 @@ function setRankPeriod(period, btn) {
 
 async function openProCompare(targetPid) {
   switchView('rankings');
+  document.querySelectorAll('.mobile-nav button, .nav-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('[data-view="compare"]').forEach(b => b.classList.add('active'));
   const radarBtn = Array.from(document.querySelectorAll('#rank-subtabs .subtab-btn')).find(b => b.textContent.includes('레이더'));
   if (radarBtn) {
     document.querySelectorAll('#rank-subtabs .subtab-btn').forEach(b => b.classList.remove('active'));
     radarBtn.classList.add('active');
+    radarBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
     document.querySelectorAll('.rsub-pane').forEach(p => p.style.display = 'none');
     document.getElementById('rsub-radar').style.display = 'block';
   }
@@ -155,7 +158,7 @@ async function loadProRosterPanel() {
         ${active ? '<span style="font-size:10px; font-weight:800; color:#FDE68A;">✓ 비교중</span>' : '<span style="font-size:10px; color:#94A3B8;">+ 비교</span>'}
       </div>
       <div style="font-size:14px; font-weight:900;">${esc(p.name_display)} <span style="font-size:11.5px; font-weight:600; color:#CBD5E1;">(${esc(p.team_name)})</span></div>
-      <div style="font-size:11.5px; color:#94A3B8; margin-top:3px;">${p.games_played}경기 · 평균 <strong style="color:#fff;">${p.avg_points}점</strong> · 리바 ${p.avg_rebounds} · 어시 ${p.avg_assists}</div>
+      <div style="font-size:11.5px; color:#94A3B8; margin-top:3px;">${p.games_played}경기 · 평균 <strong style="color:#fff;">${p.ppg ?? p.avg_points ?? 0}점</strong> · 리바 ${p.rpg ?? p.avg_rebounds ?? 0} · 어시 ${p.apg ?? p.avg_assists ?? 0}</div>
     </button>`;
   }).join('');
 }
