@@ -2,6 +2,8 @@
 const STATE = {
   view: 'games',
   prevView: 'games',
+  rankSub: 'players',
+  _navSeq: 0,
   selectedDate: null,
   gameFormat: '전체',
   gameYear: '전체',
@@ -104,8 +106,10 @@ function setRankPeriod(period, btn) {
   loadPlayerRankings();
 }
 
-async function openProCompare(targetPid) {
-  switchView('rankings');
+async function openProCompare(targetPid, opts = {}) {
+  switchView('rankings', { silent: true });
+  STATE.rankSub = 'radar';
+  if (!opts.fromPop) navPush({ view: 'rankings', rankSub: 'radar' });
   document.querySelectorAll('.mobile-nav button, .nav-btn').forEach(b => b.classList.remove('active'));
   document.querySelectorAll('[data-view="compare"]').forEach(b => b.classList.add('active'));
   const radarBtn = Array.from(document.querySelectorAll('#rank-subtabs .subtab-btn')).find(b => b.textContent.includes('레이더'));
@@ -196,10 +200,96 @@ async function apiPostJson(url, body) {
   return data;
 }
 
+/* ==================== 브라우저 뒤로가기 (History API) ==================== */
+function _navHash(st) {
+  if (st.view === 'player' && st.playerId) {
+    return st.playerGameId ? `#player/${st.playerId}/${st.playerGameId}` : `#player/${st.playerId}`;
+  }
+  if (st.view === 'games' && st.gameId) return `#game/${st.gameId}`;
+  if (st.view === 'rankings') return st.rankSub && st.rankSub !== 'players' ? `#rankings/${st.rankSub}` : '#rankings';
+  if (st.view && st.view !== 'games') return `#${st.view}`;
+  return '#games';
+}
+function _navKey(st) {
+  return JSON.stringify([st.view || 'games', st.gameId || null, st.playerId || null, st.playerGameId || null, st.rankSub || 'players', st.modalId || null]);
+}
+function navPush(partial) {
+  const cur = history.state && history.state.hoopstat ? history.state : { hoopstat: true, depth: 0, view: 'games', rankSub: 'players' };
+  const next = {
+    hoopstat: true,
+    depth: (cur.depth || 0) + 1,
+    view: partial.view || 'games',
+    gameId: partial.gameId ?? null,
+    playerId: partial.playerId ?? null,
+    playerGameId: partial.playerGameId ?? null,
+    rankSub: partial.rankSub || STATE.rankSub || 'players',
+    modalId: partial.modalId ?? null,
+  };
+  if (_navKey(cur) === _navKey(next)) return;
+  history.pushState(next, '', _navHash(next));
+}
+function navReplace(partial) {
+  const cur = history.state && history.state.hoopstat ? history.state : { hoopstat: true, depth: 0, view: 'games', rankSub: 'players' };
+  const next = {
+    hoopstat: true,
+    depth: cur.depth || 0,
+    view: partial.view || cur.view || 'games',
+    gameId: partial.gameId !== undefined ? partial.gameId : (cur.gameId ?? null),
+    playerId: partial.playerId !== undefined ? partial.playerId : (cur.playerId ?? null),
+    playerGameId: partial.playerGameId !== undefined ? partial.playerGameId : (cur.playerGameId ?? null),
+    rankSub: partial.rankSub || cur.rankSub || STATE.rankSub || 'players',
+    modalId: partial.modalId !== undefined ? partial.modalId : null,
+  };
+  history.replaceState(next, '', _navHash(next));
+}
+function openModalEl(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.add('open');
+  const cur = history.state && history.state.hoopstat ? history.state : { view: STATE.view, gameId: STATE.currentGameId, rankSub: STATE.rankSub };
+  navPush({ ...cur, modalId: id });
+}
+function _closeAllModalsDom() {
+  document.querySelectorAll('.modal.open').forEach(m => m.classList.remove('open'));
+}
+window.addEventListener('popstate', async (ev) => {
+  const st = ev.state;
+  _closeAllModalsDom();
+  if (!st || !st.hoopstat) {
+    switchView('games', { fromPop: true });
+    return;
+  }
+  if (st.modalId) {
+    const el = document.getElementById(st.modalId);
+    if (el) el.classList.add('open');
+    return;
+  }
+  if (st.view === 'player' && st.playerId) {
+    await openPlayerDetail(st.playerId, st.playerGameId || null, { fromPop: true });
+    return;
+  }
+  if (st.view === 'games' && st.gameId) {
+    await openGameDetail(st.gameId, { fromPop: true });
+    return;
+  }
+  if (st.view === 'rankings') {
+    switchView('rankings', { fromPop: true });
+    const sub = st.rankSub || 'players';
+    const rbtn = Array.from(document.querySelectorAll('#rank-subtabs .subtab-btn')).find(b => (b.getAttribute('onclick') || '').includes(`'${sub}'`));
+    if (rbtn) switchRankSub(sub, rbtn, { fromPop: true });
+    return;
+  }
+  switchView(st.view || 'games', { fromPop: true });
+});
+
 /* ==================== 뷰 전환 ==================== */
-function switchView(name) {
+function switchView(name, opts = {}) {
   if (STATE.view !== 'player') STATE.prevView = STATE.view;
   STATE.view = name;
+  if (!opts.fromPop && !opts.silent) {
+    STATE._navSeq++;
+    navPush({ view: name, gameId: null, playerId: null, rankSub: name === 'rankings' ? STATE.rankSub : 'players' });
+  }
   document.querySelectorAll('.view-section').forEach(el => el.classList.remove('active'));
   document.getElementById('view-' + name).classList.add('active');
   document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === name));
@@ -209,7 +299,7 @@ function switchView(name) {
     document.getElementById('games-list-stage').style.display = 'block';
     document.getElementById('game-detail-stage').style.display = 'none';
   }
-  if (name === 'rankings') loadPlayerRankings();
+  if (name === 'rankings' && !opts.silent) loadPlayerRankings();
   if (name === 'map') {
     onMapTypeChange();
     setTimeout(() => { if (STATE.leafletMap) STATE.leafletMap.invalidateSize(); }, 180);
@@ -279,12 +369,29 @@ async function initApp() {
     </div>
   `).join('');
 
-  // 공유 링크(?player_id=XX) 진입 처리
+  // 초기 히스토리 기준점 설정 + 공유 링크(?player_id=XX) / URL 해시(#game/ID, #player/ID, #rankings/sub) 복원
+  navReplace({ view: 'games', gameId: null, playerId: null, rankSub: 'players' });
   const urlParams = new URLSearchParams(window.location.search);
   const qpPid = urlParams.get('player_id');
+  const hash = (window.location.hash || '').replace(/^#/, '');
   await loadGames();
   if (qpPid && /^\d+$/.test(qpPid)) {
     openPlayerDetail(parseInt(qpPid, 10));
+  } else if (hash.startsWith('game/')) {
+    const gid = parseInt(hash.split('/')[1], 10);
+    if (gid) openGameDetail(gid);
+  } else if (hash.startsWith('player/')) {
+    const parts = hash.split('/');
+    const pid = parseInt(parts[1], 10);
+    const gid = parts[2] ? parseInt(parts[2], 10) : null;
+    if (pid) openPlayerDetail(pid, gid);
+  } else if (hash.startsWith('rankings')) {
+    const sub = hash.split('/')[1] || 'players';
+    switchView('rankings');
+    const rbtn = Array.from(document.querySelectorAll('#rank-subtabs .subtab-btn')).find(b => (b.getAttribute('onclick') || '').includes(`'${sub}'`));
+    if (rbtn && sub !== 'players') switchRankSub(sub, rbtn);
+  } else if (['map', 'upload'].includes(hash)) {
+    switchView(hash);
   }
 }
 
@@ -558,21 +665,30 @@ function renderCalendar() {
 }
 
 /* ==================== 경기 박스스코어 상세 ==================== */
-async function openGameDetail(gameId) {
+async function openGameDetail(gameId, opts = {}) {
+  const seq = ++STATE._navSeq;
   STATE.currentGameId = gameId;
-  switchView('games');
+  switchView('games', { silent: true });
+  if (!opts.fromPop) navPush({ view: 'games', gameId });
   document.getElementById('games-list-stage').style.display = 'none';
   document.getElementById('game-detail-stage').style.display = 'block';
-  await reloadCurrentGame();
+  await reloadCurrentGame(seq);
 }
 function closeGameDetail() {
+  if (history.state && history.state.hoopstat && (history.state.depth || 0) > 0) {
+    history.back();
+    return;
+  }
+  STATE.currentGameId = null;
   document.getElementById('game-detail-stage').style.display = 'none';
   document.getElementById('games-list-stage').style.display = 'block';
+  navReplace({ view: 'games', gameId: null });
 }
-async function reloadCurrentGame() {
+async function reloadCurrentGame(reqSeq = null) {
   const sort = document.getElementById('gd-sort').value;
   const incUnk = document.getElementById('gd-inc-unk').checked;
   const data = await apiGet(`/api/games/${STATE.currentGameId}?sort_by=${encodeURIComponent(sort)}&include_unknown=${incUnk}`);
+  if (reqSeq !== null && reqSeq !== STATE._navSeq) return;
   const g = data.game;
   document.getElementById('gd-breadcrumb').textContent = `${g.tournament} › ${g.team_a} vs ${g.team_b}`;
   const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
@@ -635,9 +751,11 @@ async function reloadCurrentGame() {
 }
 
 /* ==================== VIEW 2: 순위 · 선수 검색 ==================== */
-function switchRankSub(name, btn) {
+function switchRankSub(name, btn, opts = {}) {
+  STATE.rankSub = name;
+  if (!opts.fromPop) navReplace({ view: 'rankings', rankSub: name });
   document.querySelectorAll('#rank-subtabs .subtab-btn').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
+  if (btn) btn.classList.add('active');
   document.querySelectorAll('.rsub-pane').forEach(p => p.style.display = 'none');
   document.getElementById('rsub-' + name).style.display = 'block';
   if (name === 'players') loadPlayerRankings();
@@ -1016,12 +1134,15 @@ async function loadOfficialRecords() {
 }
 
 /* ==================== VIEW 3: 선수 상세 & 4대 프로 스튜디오 ==================== */
-async function openPlayerDetail(playerId, gameId = null) {
+async function openPlayerDetail(playerId, gameId = null, opts = {}) {
+  const seq = ++STATE._navSeq;
+  if (!opts.fromPop) navPush({ view: 'player', playerId, playerGameId: gameId });
   const qs = gameId ? `?game_id=${gameId}` : '';
   const data = await apiGet(`/api/players/${playerId}${qs}`);
+  if (seq !== STATE._navSeq) return;
   STATE.currentPlayerData = data;
   STATE.playerStatFilter = '전체';
-  switchView('player');
+  switchView('player', { silent: true });
 
   const p = data.player;
   const affHtml = (p.affiliations && p.affiliations.length)
@@ -1090,6 +1211,10 @@ async function openPlayerDetail(playerId, gameId = null) {
 }
 
 function goBackFromPlayer() {
+  if (history.state && history.state.hoopstat && (history.state.depth || 0) > 0) {
+    history.back();
+    return;
+  }
   if (STATE.prevView === 'games' && STATE.currentGameId) {
     STATE.view = 'games';
     document.querySelectorAll('.view-section').forEach(el => el.classList.remove('active'));
@@ -1435,7 +1560,7 @@ function openShareCardModal() {
   const url = `${window.location.origin}/?player_id=${p.player_id}`;
   document.getElementById('share-kakao-preview').textContent =
     `🏀 [HoopStat 공식 스탯카드]\n${p.team_name} #${p.jersey_no} ${p.name_display} (${p.category})\n• 득점 ${p.total_pts}점 (평균 ${p.ppg}점) | 야투 ${p.fg_str}\n• 리바 ${p.reb} | 어시 ${p.ast} | 스틸 ${p.stl} | 공헌도 EFF ${p.eff}\n▶ 영상 하이라이트 & 샷차트 보기:\n${url}`;
-  document.getElementById('modal-share-card').classList.add('open');
+  openModalEl('modal-share-card');
 }
 
 function renderShareCardCanvas(p, allEvents) {
@@ -1660,7 +1785,7 @@ function openEventModal(mode, evId, curJno) {
       toast('등번호 수정 제안이 등록되었습니다!');
     };
   }
-  document.getElementById('modal-event-action').classList.add('open');
+  openModalEl('modal-event-action');
 }
 
 /* ==================== VIEW 4: 전국 팀 지도 (실제 Leaflet 180팀) ==================== */
@@ -1805,9 +1930,15 @@ async function submitAttachScoresheet(e) {
 /* ==================== 관리자 PIN & 모달 ==================== */
 function openAdminModal() {
   if (STATE.adminPin) { switchView('admin'); return; }
-  document.getElementById('modal-admin').classList.add('open');
+  openModalEl('modal-admin');
 }
-function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.remove('open');
+  if (history.state && history.state.hoopstat && history.state.modalId === id) {
+    history.back();
+  }
+}
 async function verifyAdminPin() {
   const pin = document.getElementById('admin-pin-in').value.trim();
   try {
@@ -1849,7 +1980,7 @@ function openPlayerEditModal() {
   document.getElementById('ep-name').value = p.is_name_public ? (p.real_name || '') : '';
   document.getElementById('ep-by').value = p.is_name_public && p.birth_year ? p.birth_year : '';
   document.getElementById('ep-pub').checked = Boolean(p.is_name_public);
-  document.getElementById('modal-edit-player').classList.add('open');
+  openModalEl('modal-edit-player');
 }
 async function savePlayerEdit() {
   const p = STATE.currentPlayerData.player;
@@ -1894,7 +2025,7 @@ async function openPlayerMergeModal() {
 
   // 2. 유사 선수 자동 추천 조회
   document.getElementById('pm-similar-list').innerHTML = '<div class="sec-sub">유사 기록 찾는 중...</div>';
-  document.getElementById('modal-player-merge').classList.add('open');
+  openModalEl('modal-player-merge');
   try {
     const res = await apiGet(`/api/players/${p.player_id}/similar`);
     const cands = res.candidates || [];
