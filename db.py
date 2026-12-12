@@ -529,12 +529,49 @@ def get_play_up_games(game_log):
     return list(dict.fromkeys(game_id for game_id, season, age in appearances if age > home_age[season]))
 
 
+_NON_REGION_SIDOS = {"", "전국", "미지정", "대한민국", "기타", "해외"}
+_MALFORMED_TEAM_RE = re.compile(
+    r"(^결승_|_결승_|준결승|일반부\d+강|공식집계|횡성한우컵|금천구대회|함양군수배|농구대회_|장배농구대회|-\d+경기$)"
+)
+_TEAM_NOISE_SUFFIX_RE = re.compile(
+    r"(\s*(?:충북|충남|전북|전남|경북|경남|경기|서울|부산|대구|인천|광주|대전|울산|세종|강원|제주)?\s*(?:i[1-4]\s*리그|아이리그|디비전\s*리그|리그)(?:\s*\([남여]\))?|\s*_(?:초|중|고)등부_[가-힣()0-9]+|\s*(?:남|여|남초|여초)\(\)\s*$|\s*__[가-힣]+$)",
+    re.IGNORECASE,
+)
+
+
+def normalize_region_sido(sido: str) -> str:
+    """법정 시·도명을 통일하고 비지역 값(전국·대한민국·미지정)은 '미지정'으로 정규화한다."""
+    s = (sido or "").strip()
+    if s in ("전라북도", "전북"):
+        return "전북특별자치도"
+    if s in ("강원도", "강원"):
+        return "강원특별자치도"
+    if s in _NON_REGION_SIDOS:
+        return "미지정"
+    return s
+
+
+def is_malformed_tournament_team(team_name: str) -> bool:
+    """경기명·대회명 자체가 팀명으로 잘못 들어간 오염 행인지 판별한다(경기고·경기성남초 등 정식 학교명 보호)."""
+    return bool(_MALFORMED_TEAM_RE.search((team_name or "").strip()))
+
+
+def clean_team_display_name(team_name: str) -> str:
+    """팀명 뒤에 붙은 리그·부서·지역 접미사 노이즈만 안전하게 걷어낸 표시명을 반환한다."""
+    raw = (team_name or "").strip()
+    if not raw:
+        return raw
+    cleaned = _TEAM_NOISE_SUFFIX_RE.sub("", raw).strip(" _-")
+    return cleaned if len(cleaned) >= 2 else raw
+
+
 def format_player_label(team_name: str, jersey_no: str, real_name: str, is_name_public: int) -> str:
-    """등번호와 이름(등록 시)을 함께 표시한다."""
+    """등번호와 이름(등록 시)을 함께 표시한다. 자리표시값('팀명 #번호') 중복은 차단한다."""
     if jersey_no in ("미상", "벤치"):
         return f"{team_name} #{jersey_no}"
-    if is_name_public and real_name and real_name.strip():
-        return f"#{jersey_no} {real_name.strip()}"
+    rn = (real_name or "").strip()
+    if is_name_public and rn and "#" not in rn:
+        return f"#{jersey_no} {rn}"
     return f"#{jersey_no} (이름 미등록)"
 
 
@@ -805,14 +842,18 @@ def get_player_stats_summary(
     rank_mode: str = "평균",
     min_games: int = 0,
     season_filter: str = "전체",
+    game_category_filter: str = "전체",
 ):
-    """선수별 통산·평균 스탯 요약 표를 조건·정렬(시즌 포함)에 맞춰 반환한다."""
+    """선수별 통산·평균 스탯 요약 표를 조건·정렬(시즌·경기종별 포함)에 맞춰 반환한다."""
     conn = get_connection()
     where_clauses = []
     params = []
     if season_filter != "전체":
         where_clauses.append("substr(g.game_date, 1, 4) = ?")
         params.append(season_filter)
+    if game_category_filter and game_category_filter != "전체":
+        where_clauses.append("g.category = ?")
+        params.append(game_category_filter)
 
     if where_clauses:
         cond_sql = " AND ".join(where_clauses)
@@ -825,7 +866,7 @@ def get_player_stats_summary(
                 p.is_name_public,
                 p.birth_year,
                 COALESCE(p.age_confidence, '') AS age_confidence,
-                COALESCE(MAX(t.region_sido), '경기도') AS region_sido,
+                COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
                 COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
                 COALESCE(NULLIF(p.home_category, ''), NULLIF(MAX(t.category), ''), MAX(g.category), '유소년 U12') AS category,
                 COUNT(DISTINCT g.id) AS games_played,
@@ -852,10 +893,6 @@ def get_player_stats_summary(
             GROUP BY p.id
         """
         rows = [dict(r) for r in conn.execute(query, params).fetchall()]
-        team_game_cnt = {}
-        for g in conn.execute(f"SELECT team_a, team_b FROM games g WHERE {cond_sql}", params).fetchall():
-            team_game_cnt[g["team_a"]] = team_game_cnt.get(g["team_a"], 0) + 1
-            team_game_cnt[g["team_b"]] = team_game_cnt.get(g["team_b"], 0) + 1
     else:
         query = """
             SELECT
@@ -866,7 +903,7 @@ def get_player_stats_summary(
                 p.is_name_public,
                 p.birth_year,
                 COALESCE(p.age_confidence, '') AS age_confidence,
-                COALESCE(MAX(t.region_sido), '경기도') AS region_sido,
+                COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
                 COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
                 COALESCE(NULLIF(p.home_category, ''), NULLIF(MAX(t.category), ''), MAX(g.category), '유소년 U12') AS category,
                 COUNT(DISTINCT e.game_id) AS games_played,
@@ -893,10 +930,6 @@ def get_player_stats_summary(
             GROUP BY p.id
         """
         rows = [dict(r) for r in conn.execute(query).fetchall()]
-        team_game_cnt = {}
-        for g in conn.execute("SELECT team_a, team_b FROM games").fetchall():
-            team_game_cnt[g["team_a"]] = team_game_cnt.get(g["team_a"], 0) + 1
-            team_game_cnt[g["team_b"]] = team_game_cnt.get(g["team_b"], 0) + 1
     conn.close()
 
     filtered = []
@@ -907,17 +940,18 @@ def get_player_stats_summary(
             continue
         if category_filter != "전체" and r["category"] != category_filter:
             continue
+        r["region_sido"] = normalize_region_sido(r["region_sido"])
         region_full = f"{r['region_sido']} {r['region_sigungu']}"
         r["region_full"] = region_full
         if region_filter != "전체" and region_filter not in (r["region_sido"], region_full):
             continue
-        if sido_filter != "전체" and r["region_sido"] != sido_filter:
+        if sido_filter != "전체" and r["region_sido"] != normalize_region_sido(sido_filter):
             continue
         if sigungu_filter != "전체" and r["region_sigungu"] != sigungu_filter:
             continue
 
-        # 출전 경기 수 (기록이 없어도 팀 로스터 등록 선수는 팀 경기 수 기준 1경기 반영)
-        gp = r["games_played"] if r["games_played"] > 0 else team_game_cnt.get(r["team_name"], 0)
+        # 실제 개인 이벤트가 기록된 경기 수만 반영 (팀 전체 경기 수 덮어쓰기 폴백 제거)
+        gp = int(r["games_played"] or 0)
         r["games_played"] = gp
         if gp < min_games:
             continue
@@ -937,9 +971,10 @@ def get_player_stats_summary(
             r["team_name"], r["jersey_no"], r["real_name"], r["is_name_public"]
         )
         r["display_name"] = f"{r['team_name']} {r['player_label']}"
+        rn_clean = r["real_name"].strip()
         r["name_display"] = (
-            r["real_name"].strip()
-            if (r["is_name_public"] and r["real_name"].strip())
+            rn_clean
+            if (r["is_name_public"] and rn_clean and "#" not in rn_clean)
             else ("-" if r["jersey_no"] in ("미상", "벤치") else "미등록")
         )
 
@@ -1186,49 +1221,51 @@ def get_filtered_games(sido: str = "전체", category: str = "전체", query: st
 
 
 def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: str = "득점순"):
-    """특정 1경기의 양 팀 출전 선수별 박스스코어를 반환한다."""
+    """특정 1경기의 양 팀 실제 출전(이벤트 기록) 선수별 박스스코어를 반환한다.
+    - 타 종별(U10/U12/U15) 미출전 선수가 섞이는 현상을 차단하고,
+      올려치기 출전 선수(예: U10 선수가 U12 경기에 실제 출전)는 이벤트 존재 기준으로 100% 보존한다.
+    """
     conn = get_connection()
     game = conn.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone()
     if not game:
         conn.close()
         return None, []
     game = dict(game)
+    g_cat = game.get("category") or "유소년 U12"
     rows = conn.execute(
         """
         SELECT
-            COALESCE(e.player_id, p.id) AS player_id,
+            e.player_id AS player_id,
             p.team_name,
             p.jersey_no,
             COALESCE(p.real_name, '') AS real_name,
             p.is_name_public,
-            COALESCE(MAX(t.region_sido), '경기도') AS region_sido,
+            COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
             COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
-            COALESCE(MAX(t.category), '유소년 U10') AS category,
             1 AS games_played,
-            COALESCE(SUM(CASE WHEN e.game_id = ? THEN e.points ELSE 0 END), 0) AS total_pts,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '리바운드' AND e.memo LIKE '%공격%' THEN 1 ELSE 0 END) AS oreb,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-            SUM(CASE WHEN e.game_id = ? AND e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
-            SUM(CASE WHEN e.game_id = ? AND e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
-        FROM players p
+            COALESCE(SUM(e.points), 0) AS total_pts,
+            SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
+            SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
+            SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
+            SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
+            SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
+            SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
+            SUM(CASE WHEN e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
+            SUM(CASE WHEN e.event_type = '리바운드' AND e.memo LIKE '%공격%' THEN 1 ELSE 0 END) AS oreb,
+            SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
+            SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
+            SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
+            SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
+            SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
+            SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
+            SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
+        FROM events e
+        JOIN players p ON p.id = COALESCE(e.original_player_id, e.player_id)
         LEFT JOIN teams t ON p.team_name = t.team_name
-        LEFT JOIN events e ON p.id = COALESCE(e.original_player_id, e.player_id)
-                          AND e.game_id = ?
-        WHERE p.team_name IN (?, ?)
+        WHERE e.game_id = ? AND p.team_name IN (?, ?)
         GROUP BY p.id, e.player_id
         """,
-        (game_id,) * 17 + (game["team_a"], game["team_b"]),
+        (game_id, game["team_a"], game["team_b"]),
     ).fetchall()
     conn.close()
 
@@ -1237,11 +1274,14 @@ def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: 
         r = dict(row)
         if not include_unknown and r["jersey_no"] in ("미상", "벤치"):
             continue
+        r["category"] = g_cat
+        r["region_sido"] = normalize_region_sido(r["region_sido"])
         r["region_full"] = f"{r['region_sido']} {r['region_sigungu']}"
         r["player_label"] = format_player_label(r["team_name"], r["jersey_no"], r["real_name"], r["is_name_public"])
+        rn_clean = r["real_name"].strip()
         r["name_display"] = (
-            r["real_name"].strip()
-            if (r["is_name_public"] and r["real_name"].strip())
+            rn_clean
+            if (r["is_name_public"] and rn_clean and "#" not in rn_clean)
             else ("-" if r["jersey_no"] in ("미상", "벤치") else "미등록")
         )
         _enrich_kbl_stats(r)
@@ -1323,18 +1363,20 @@ def get_team_rankings(
         for tname, opp in ((g["team_a"], g["team_b"]), (g["team_b"], g["team_a"])):
             meta = teams_meta.get(
                 tname,
-                {"region_sido": "경기도", "region_sigungu": "미지정", "category": g_cat},
+                {"region_sido": "미지정", "region_sigungu": "미지정", "category": g_cat},
             )
-            # 팀별 순위는 철저하게 '팀 본래 정체성(teams.category)' 기준으로 분류
-            t_cat = meta.get("category") or g_cat
+            # 다종별 학원(U10/U12/U15)의 전적이 한 종별로 뭉치지 않도록 경기 종별(g.category)로 분리 집계
+            t_cat = g_cat or meta.get("category") or "유소년 U12"
             if category_filter != "전체" and t_cat != category_filter:
                 continue
-            region_full = f"{meta['region_sido']} {meta['region_sigungu']}"
-            if region_filter != "전체" and region_filter not in (meta["region_sido"], region_full):
+            r_sido = normalize_region_sido(meta.get("region_sido", ""))
+            r_sigungu = (meta.get("region_sigungu") or "미지정").strip()
+            region_full = f"{r_sido} {r_sigungu}"
+            if region_filter != "전체" and region_filter not in (r_sido, region_full):
                 continue
-            if sido_filter != "전체" and meta["region_sido"] != sido_filter:
+            if sido_filter != "전체" and r_sido != normalize_region_sido(sido_filter):
                 continue
-            if sigungu_filter != "전체" and meta["region_sigungu"] != sigungu_filter:
+            if sigungu_filter != "전체" and r_sigungu != sigungu_filter:
                 continue
 
             agg_key = (tname, t_cat)
@@ -1342,9 +1384,10 @@ def get_team_rankings(
                 agg_key,
                 {
                     "team_name": tname,
+                    "display_team_name": clean_team_display_name(tname),
                     "category": t_cat,
-                    "region_sido": meta["region_sido"],
-                    "region_sigungu": meta["region_sigungu"],
+                    "region_sido": r_sido,
+                    "region_sigungu": r_sigungu,
                     "region_full": region_full,
                     "games": 0,
                     "wins": 0,
@@ -1410,24 +1453,42 @@ def get_region_rankings(
 
     region_mvp = {}
     for p in players:
-        key = p["region_sido"] if level == "시·도별" else p["region_full"]
+        if p.get("games_played", 0) <= 0:
+            continue
+        if is_malformed_tournament_team(p.get("team_name", "")):
+            continue
+        r_sido = normalize_region_sido(p.get("region_sido", ""))
+        if r_sido == "미지정":
+            continue
+        key = r_sido if level == "시·도별" else f"{r_sido} {p['region_sigungu']}"
+        if level != "시·도별" and p.get("region_sigungu", "미지정") == "미지정":
+            continue
         if key not in region_mvp:
-            region_mvp[key] = f"{p['team_name']} {p['player_label']} (평균 {p['ppg']}점)"
+            clean_tn = clean_team_display_name(p["team_name"])
+            region_mvp[key] = f"{clean_tn} {p['player_label']} (평균 {p['ppg']}점)"
 
     reg_agg = {}
     for t in team_rows:
-        key = t["region_sido"] if level == "시·도별" else t["region_full"]
+        if is_malformed_tournament_team(t.get("team_name", "")):
+            continue
+        r_sido = normalize_region_sido(t.get("region_sido", ""))
+        if r_sido == "미지정":
+            continue
+        if level != "시·도별" and t.get("region_sigungu", "미지정") == "미지정":
+            continue
+        key = r_sido if level == "시·도별" else f"{r_sido} {t['region_sigungu']}"
+        clean_tn = t.get("display_team_name") or clean_team_display_name(t["team_name"])
         entry = reg_agg.setdefault(
             key,
             {
                 "region_full": key,
-                "region_sido": t["region_sido"],
+                "region_sido": r_sido,
                 "region_sigungu": "-" if level == "시·도별" else t["region_sigungu"],
                 "team_count": 0,
                 "total_games": 0,
                 "total_wins": 0,
                 "total_pts": 0,
-                "top_team": t["team_name"],
+                "top_team": clean_tn,
                 "region_mvp": region_mvp.get(key, "-"),
             },
         )
@@ -1478,17 +1539,9 @@ def get_player_season_history(player_id: int):
     p_info = dict(p_row)
     real_name = (p_info.get("real_name") or "").strip()
 
-    # 실명이 등록된 선수는 같은 팀·같은 실명으로 타 종별/시즌 기록까지 자동 연결
-    if real_name and "#" not in real_name:
-        pids = [
-            r["id"]
-            for r in conn.execute(
-                "SELECT id FROM players WHERE id = ? OR (real_name = ? AND team_name = ?)",
-                (player_id, real_name, p_info["team_name"]),
-            ).fetchall()
-        ]
-    else:
-        pids = [player_id]
+    # 상단 요약·경기일지·샷차트가 모두 동일한 단일 player_id 기준으로 일치하도록 통일
+    # (승인된 병합은 merge_requests가 events.player_id를 이미 통합함)
+    pids = [player_id]
 
     placeholders = ",".join("?" for _ in pids)
     rows = conn.execute(
@@ -1549,16 +1602,8 @@ def get_player_game_log(player_id: int):
     p_info = dict(p_row)
     real_name = (p_info.get("real_name") or "").strip()
 
-    if real_name and "#" not in real_name:
-        pids = [
-            r["id"]
-            for r in conn.execute(
-                "SELECT id FROM players WHERE id = ? OR (real_name = ? AND team_name = ?)",
-                (player_id, real_name, p_info["team_name"]),
-            ).fetchall()
-        ]
-    else:
-        pids = [player_id]
+    # 상단 요약(games_played)과 하단 경기별 기록지(game_log)가 항상 100% 일치하도록 동일 player_id 기준 사용
+    pids = [player_id]
 
     placeholders = ",".join("?" for _ in pids)
     rows = conn.execute(

@@ -370,26 +370,28 @@ def api_games(
 
 
 @app.get("/api/tournaments/bracket")
-def api_tournament_bracket(tournament: str):
-    """특정 대회의 일자·라운드별 대진표 매치업을 반환한다."""
-    all_g = [g for g in db.get_filtered_games(query=tournament) if not _is_summary_placeholder(g) and g["tournament"] == tournament]
-    by_date = {}
+def api_tournament_bracket(tournament: str, category: str = "전체"):
+    """특정 대회의 종별·일자별 대진표 매치업을 반환한다."""
+    all_g = [
+        g for g in db.get_filtered_games(query=tournament, category_filter=category)
+        if not _is_summary_placeholder(g) and g["tournament"] == tournament
+    ]
+    by_key = {}
     for g in all_g:
-        by_date.setdefault(g["game_date"], []).append(g)
+        key = (g["game_date"], g.get("category") or "기타")
+        by_key.setdefault(key, []).append(g)
     rounds = []
-    sorted_dates = sorted(by_date.keys(), reverse=True)
-    for idx, d in enumerate(sorted_dates):
-        glist = by_date[d]
-        if idx == 0 and len(glist) <= 2:
-            rlabel = "결승 / 최종 라운드"
-        elif idx == 0 and len(glist) <= 4:
-            rlabel = "결선 / 4강 라운드"
-        elif idx == 1 and len(glist) <= 8:
-            rlabel = "본선 토너먼트"
+    sorted_keys = sorted(by_key.keys(), key=lambda x: (x[0], x[1]), reverse=True)
+    for idx, (d, cat) in enumerate(sorted_keys):
+        glist = by_key[(d, cat)]
+        if len(glist) <= 2 and idx == 0:
+            rlabel = f"[{cat}] 결승 / 최종 라운드"
+        elif len(glist) <= 4 and idx == 0:
+            rlabel = f"[{cat}] 결선 / 4강 라운드"
         else:
-            rlabel = f"{d} 매치업"
-        rounds.append({"date": d, "label": rlabel, "games": glist})
-    return {"tournament": tournament, "total_games": len(all_g), "rounds": rounds}
+            rlabel = f"[{cat}] {d} 매치업"
+        rounds.append({"date": d, "category": cat, "label": rlabel, "games": glist})
+    return {"tournament": tournament, "category": category, "total_games": len(all_g), "rounds": rounds}
 
 
 @app.get("/api/games/{game_id}")
@@ -496,10 +498,23 @@ def api_player_detail(player_id: int, game_id: Optional[int] = None):
     active_gid = game_id or (filtered_events[0]["game_id"] if filtered_events else None)
     angle_videos = db.get_game_videos(active_gid, primary_only=True) if active_gid else []
 
+    # 반코트 샷 차트용 위치 확인 여부 플래그 (영상 분석 완료 슛만 true, 기록지 선반영은 false)
+    shot_events = []
+    for ev in events:
+        src = str(ev.get("source") or "")
+        memo = str(ev.get("memo") or "")
+        has_loc = bool(
+            (ev.get("timestamp_sec") or 0) > 0
+            and ("기록지" not in src)
+            and ("선반영" not in memo)
+            and ("기록지 선반영" not in memo)
+        )
+        shot_events.append({**ev, "has_location": has_loc})
+
     return {
         "player": _attach_pro_badge(player),
         "events": enriched_events,
-        "all_events_for_shot": events,
+        "all_events_for_shot": shot_events,
         "game_log": game_log,
         "season_history": season_hist,
         "official_records": official,
@@ -684,22 +699,24 @@ def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_li
 
 @app.get("/api/teams/roster")
 def api_team_roster(category: str = "전체", team_name: str = "", query: str = ""):
-    """단계별 3단 선수 선택기(종별 -> 팀 -> 팀 로스터)용 초고속 API."""
-    conn = db.get_conn()
+    """단계별 3단 선수 선택기(종별 -> 팀 -> 팀 로스터)용 초고속 API (종별 기준 엄격 분리)."""
+    conn = db.get_connection()
     if not team_name.strip():
         params = []
         where = ["p.jersey_no NOT IN ('미상','벤치','팀')"]
         if category and category != "전체":
-            where.append("COALESCE(t.category,'') = ?")
+            where.append("g.category = ?")
             params.append(category)
         if query.strip():
             where.append("p.team_name LIKE ?")
             params.append(f"%{query.strip()}%")
         sql = f"""
-            SELECT p.team_name, COALESCE(MAX(t.category),'미지정') AS category,
+            SELECT p.team_name,
+                   COALESCE(MAX(g.category), '미지정') AS category,
                    COUNT(DISTINCT p.id) AS player_cnt
-            FROM players p
-            LEFT JOIN teams t ON p.team_name = t.team_name
+            FROM events e
+            JOIN games g ON e.game_id = g.id
+            JOIN players p ON p.id = COALESCE(e.original_player_id, e.player_id)
             WHERE {' AND '.join(where)}
             GROUP BY p.team_name
             ORDER BY player_cnt DESC, p.team_name ASC
@@ -711,12 +728,13 @@ def api_team_roster(category: str = "전체", team_name: str = "", query: str = 
     conn.close()
     rows = db.get_player_stats_summary(
         team_filter=team_name.strip(),
+        game_category_filter=category if (category and category != "전체") else "전체",
         include_unknown=False,
         sort_by="득점순",
         rank_mode="평균",
     )
     rows = [_attach_pro_badge(r) for r in rows]
-    return {"team_name": team_name.strip(), "players": rows}
+    return {"team_name": team_name.strip(), "category": category, "players": rows}
 
 
 @app.get("/api/rankings/regions")

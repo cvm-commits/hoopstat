@@ -662,12 +662,13 @@ async function loadStepTeams(prefix) {
 
 async function loadStepRoster(prefix) {
   const tname = document.getElementById(`${prefix}-team`)?.value || '';
+  const cat = document.getElementById(`${prefix}-cat`)?.value || '전체';
   if (!tname) {
     if (prefix === 'rsc') searchShotPlayers();
     else searchRadarPlayers();
     return;
   }
-  const data = await apiGet(`/api/teams/roster?team_name=${encodeURIComponent(tname)}`);
+  const data = await apiGet(`/api/teams/roster?team_name=${encodeURIComponent(tname)}&category=${encodeURIComponent(cat)}`);
   const players = data.players || [];
   if (prefix === 'rsc') {
     STATE.shotSearchPool = players;
@@ -715,7 +716,11 @@ async function selectShotPlayer(pid) {
   document.getElementById('rsc-selected-label').innerHTML =
     `선택된 선수: <span style="color:var(--accent);">#${esc(p.jersey_no)} ${esc(p.name_display)}</span> (${esc(p.team_name)} · ${esc(p.category)})${proBadgeHtml(p)}`;
   renderRankShotChart();
-  searchShotPlayers();
+  if (document.getElementById('rsc-team')?.value) {
+    loadStepRoster('rsc');
+  } else {
+    searchShotPlayers();
+  }
 }
 function renderRankShotChart() {
   const data = STATE.rankShotPlayerData;
@@ -1212,47 +1217,110 @@ function renderShotChart() {
 
 function renderShotChartInto(evs, svgMountId, tableMountId, playerMeta) {
   const zones = { '페인트존': {m:0,a:0}, '미들레인지': {m:0,a:0}, '3점 윙/코너': {m:0,a:0}, '3점 탑': {m:0,a:0} };
-  const dots = evs.map((e, i) => {
+  const unknown = { m2:0, a2:0, m3:0, a3:0 };
+  const locShots = [];
+
+  // 영상 위치가 확인된 슛(has_location=true)과 기록지 선반영(위치 미상)을 엄격히 분리
+  evs.forEach((e) => {
     const made = e.event_type === '2점' || e.event_type === '3점';
     const is3 = e.event_type.startsWith('3점');
     const memo = e.memo || '';
-    let x = 180, y = 70, z = '페인트존';
-    if (is3) {
-      if (memo.includes('코너') || memo.includes('왼쪽') || memo.includes('오른쪽')) {
-        x = memo.includes('왼쪽') ? 45 + (i * 17 % 35) : 280 + (i * 19 % 35);
-        y = 140 + (i * 23 % 70);
-        z = '3점 윙/코너';
-      } else {
-        x = 135 + (i * 29 % 90); y = 215 + (i * 13 % 30); z = '3점 탑';
-      }
-    } else if (memo.includes('미들') || memo.includes('점프')) {
-      x = 95 + (i * 31 % 170); y = 135 + (i * 17 % 45); z = '미들레인지';
-    } else {
-      x = 140 + (i * 23 % 80); y = 45 + (i * 19 % 55); z = '페인트존';
+    const hasLoc = (e.has_location !== undefined)
+      ? Boolean(e.has_location)
+      : (Number(e.timestamp_sec || 0) > 0 && !memo.includes('선반영') && !memo.includes('공식 기록지'));
+
+    if (!hasLoc) {
+      if (is3) { unknown.a3++; if (made) unknown.m3++; }
+      else { unknown.a2++; if (made) unknown.m2++; }
+      return;
     }
-    zones[z].a++; if (made) zones[z].m++;
+
+    let z = '페인트존';
+    if (is3) {
+      if (/코너|왼쪽|오른쪽|좌측|우측|윙/.test(memo)) z = '3점 윙/코너';
+      else z = '3점 탑';
+    } else if (/미들|점프|엘보|베이스라인|풀업|페이드/.test(memo)) {
+      z = '미들레인지';
+    } else {
+      z = '페인트존';
+    }
+    zones[z].a++;
+    if (made) zones[z].m++;
+    locShots.push({ e, made, is3, memo, z });
+  });
+
+  // 선수·장면별 고유 해시(event.id + timestamp_sec) 기반 배치 (모든 선수가 동일 패턴이 되는 버그 제거)
+  const dots = locShots.map(({ e, made, memo, z }) => {
+    const seed = (Number(e.id || 1) * 2654435761 + Number(e.timestamp_sec || 7) * 40503) >>> 0;
+    const u1 = (seed % 1000) / 1000;
+    const u2 = ((seed >>> 10) % 1000) / 1000;
+    let x = 180, y = 70;
+    if (z === '3점 윙/코너') {
+      const isLeft = /왼쪽|좌측/.test(memo) || (!/오른쪽|우측/.test(memo) && (seed & 1) === 0);
+      x = isLeft ? (26 + u1 * 34) : (300 + u1 * 34);
+      y = 95 + u2 * 115;
+    } else if (z === '3점 탑') {
+      x = 120 + u1 * 120;
+      y = 212 + u2 * 38;
+    } else if (z === '미들레인지') {
+      x = 85 + u1 * 190;
+      y = 128 + u2 * 52;
+    } else {
+      x = 138 + u1 * 84;
+      y = 32 + u2 * 78;
+    }
     return made
-      ? `<circle cx="${x}" cy="${y}" r="6" fill="#E8501A" stroke="#fff" stroke-width="1.5"/>`
-      : `<text x="${x}" y="${y+4}" text-anchor="middle" font-size="11" font-weight="900" fill="#64748B">×</text>`;
+      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.5" fill="#E8501A" stroke="#fff" stroke-width="1.4" opacity="0.92"/>`
+      : `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="900" fill="#64748B" opacity="0.88">×</text>`;
   }).join('');
+
+  const zFill = (z) => {
+    const { m, a } = zones[z];
+    if (!a) return 'rgba(241,245,249,0.5)';
+    const pct = m / a;
+    if (pct >= 0.5) return 'rgba(232,80,26,0.22)';
+    if (pct >= 0.35) return 'rgba(245,158,11,0.18)';
+    return 'rgba(100,116,139,0.14)';
+  };
+  const zBadge = (z, bx, by) => {
+    const { m, a } = zones[z];
+    if (!a) return '';
+    const pct = Math.round((m * 100) / a);
+    return `<g><rect x="${bx - 24}" y="${by - 10}" width="48" height="19" rx="5" fill="#0F172A" opacity="0.82"/><text x="${bx}" y="${by + 3}" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">${pct}% (${m}/${a})</text></g>`;
+  };
+
+  const unkTotal = unknown.a2 + unknown.a3;
+  const unkMade = unknown.m2 + unknown.m3;
+  const emptyOverlay = locShots.length === 0
+    ? `<rect x="45" y="102" width="270" height="68" rx="10" fill="#0F172A" opacity="0.86"/>
+       <text x="180" y="131" text-anchor="middle" font-size="12.5" font-weight="800" fill="#fff">${unkTotal > 0 ? '영상 위치 분석 대기중 (기록지 선반영)' : '등록된 야투 기록이 없습니다'}</text>
+       <text x="180" y="152" text-anchor="middle" font-size="11" fill="#CBD5E1">${unkTotal > 0 ? `위치 미상 야투 ${unkMade}/${unkTotal} (2점 ${unknown.m2}/${unknown.a2} · 3점 ${unknown.m3}/${unknown.a3})` : '영상 분석이 완료되면 구역별 샷 차트가 표시됩니다'}</text>`
+    : '';
 
   document.getElementById(svgMountId).innerHTML = `
     <svg viewBox="0 0 360 280" style="width:100%; max-width:400px; background:#F8FAFC; border:1px solid #E5E8EB; border-radius:10px;">
       <rect x="10" y="10" width="340" height="260" fill="none" stroke="#94A3B8" stroke-width="2"/>
-      <rect x="125" y="10" width="110" height="110" fill="#FFF2ED" stroke="#94A3B8" stroke-width="1.5"/>
+      <rect x="125" y="10" width="110" height="110" fill="${zFill('페인트존')}" stroke="#94A3B8" stroke-width="1.5"/>
       <path d="M 35 10 L 35 105 A 145 145 0 0 0 325 105 L 325 10" fill="none" stroke="#94A3B8" stroke-width="1.8"/>
       <circle cx="180" cy="40" r="9" fill="none" stroke="#E8501A" stroke-width="2"/>
       ${dots}
+      ${zBadge('페인트존', 180, 114)}
+      ${zBadge('미들레인지', 180, 162)}
+      ${zBadge('3점 탑', 180, 246)}
+      ${emptyOverlay}
     </svg>
-    <div class="sec-sub" style="margin-top:6px;">● 성공 (오렌지) · × 실패 (회색) · 총 ${evs.length}개 야투</div>`;
+    <div class="sec-sub" style="margin-top:6px;">● 성공(오렌지) · × 실패(회색) · 영상 위치 확인 <strong>${locShots.length}개</strong>${unkTotal > 0 ? ` · 위치 미상(기록지) <strong>${unkTotal}개</strong>` : ''}</div>`;
 
   const hdr = playerMeta ? `<div style="margin-bottom:10px; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-size:13px;">
     <strong>#${esc(playerMeta.jersey_no)} ${esc(playerMeta.name_display)}</strong> · ${esc(playerMeta.team_name)} (${esc(playerMeta.category)}) · 야투 <strong>${esc(playerMeta.fg_str)}</strong> · 3점 <strong>${esc(playerMeta.fg3_str)}</strong>
   </div>` : '';
+  const unkRow = unkTotal > 0
+    ? `<tr style="background:#FFFBEB;"><td class="l"><strong>위치 미상 (기록지 선반영)</strong></td><td>${unkMade} / ${unkTotal} <span style="font-size:11px;color:var(--ink-3);">(2P ${unknown.m2}/${unknown.a2} · 3P ${unknown.m3}/${unknown.a3})</span></td><td class="pts-b">${(unkMade * 100 / unkTotal).toFixed(1)}%</td></tr>`
+    : '';
   document.getElementById(tableMountId).innerHTML = hdr + `
     <table class="box">
-      <thead><tr><th class="l">구역</th><th>성공 / 시도</th><th>성공률</th></tr></thead>
-      <tbody>${Object.entries(zones).map(([k, v]) => `<tr><td class="l"><strong>${k}</strong></td><td>${v.m} / ${v.a}</td><td class="pts-b">${v.a ? (v.m*100/v.a).toFixed(1) + '%' : '-'}</td></tr>`).join('')}</tbody>
+      <thead><tr><th class="l">구역 (영상 분석 기준)</th><th>성공 / 시도</th><th>성공률</th></tr></thead>
+      <tbody>${Object.entries(zones).map(([k, v]) => `<tr><td class="l"><strong>${k}</strong></td><td>${v.m} / ${v.a}</td><td class="pts-b">${v.a ? (v.m*100/v.a).toFixed(1) + '%' : '-'}</td></tr>`).join('')}${unkRow}</tbody>
     </table>`;
 }
 
@@ -1425,7 +1493,7 @@ function renderShareCardCanvas(p, allEvents) {
   ctx.fillText(`${p.team_name}  ·  ${p.region_full || '대한민국'}`, 196, 206);
   ctx.fillStyle = '#94A3B8';
   ctx.font = '600 18px Pretendard, sans-serif';
-  ctx.fillText(`출전 ${p.games_played || 1}경기 기준  ·  AI 멀티앵글 영상 기록`, 196, 236);
+  ctx.fillText(`출전 ${p.games_played ?? 0}경기 기준  ·  AI 멀티앵글 영상 기록`, 196, 236);
 
   // 6대 스탯 KPI 박스 (3x2)
   const fgPctCalc = (p.has_video_stats && p.fg_att) ? `${((p.fg_made * 100) / p.fg_att).toFixed(1)}%` : '분석중';
