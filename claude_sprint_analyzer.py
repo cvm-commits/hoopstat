@@ -242,7 +242,7 @@ def _analyze_sheets_claude(
 {{"start_score_a": 0, "start_score_b": 0, "end_score_a": 0, "end_score_b": 0, "events": [{{"timestamp_sec": {s_sec + 10}, "team": "{meta['team_a']}", "jersey_no": "10", "event_type": "2점", "memo": "돌파 레이업"}}]}}"""
 
     r = subprocess.run(
-        ["claude.cmd", "-p", "--allowedTools", "Read"],
+        ["claude.cmd", "-p", "--no-session-persistence", "--allowedTools", "Read"],
         input=prompt,
         capture_output=True,
         text=True,
@@ -259,7 +259,7 @@ def _analyze_sheets_claude(
         print(f"  [PAUSE] Claude 한도 감지 -> 15분 대기 후 자동 재개합니다...", flush=True)
         time.sleep(900)
         r = subprocess.run(
-            ["claude.cmd", "-p", "--allowedTools", "Read"],
+            ["claude.cmd", "-p", "--no-session-persistence", "--allowedTools", "Read"],
             input=prompt,
             capture_output=True,
             text=True,

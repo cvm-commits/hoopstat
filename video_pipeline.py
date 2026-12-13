@@ -95,7 +95,7 @@ def verify_basketball_video(video_path: str) -> dict:
             )
             try:
                 r = subprocess.run(
-                    [claude_bin, "-p", prompt, "--permission-mode", "plan"],
+                    [claude_bin, "-p", prompt, "--no-session-persistence", "--permission-mode", "plan"],
                     cwd=tmp_dir,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,

@@ -2,7 +2,7 @@
 
 ## 1. 3개 AI 합의 원칙 (2026-12-11 사용자 영구 규칙)
 - **사용자가 요청하는 모든 기능 설계·데이터 처리·구조 변경·문제 해결은 반드시 3개 AI(Antigravity + Claude CLI + Codex CLI)가 먼저 의논하고 합의한 뒤 진행한다.**
-- Claude CLI: `claude.cmd -p --tools ""` (UTF-8 stdin)
+- Claude CLI: `claude.cmd -p --no-session-persistence --tools ""` (UTF-8 stdin)
 - Codex CLI: `codex.cmd exec -s read-only -` (또는 작업 시 `-s workspace-write`)
 - 합의된 결론과 근거를 사용자에게 짧고 명확하게 보고하고 실행한다.
 
