@@ -226,12 +226,18 @@
 
         <!-- 2-1. 선수별 순위 -->
         <div id="rsub-players" class="rsub-pane">
-          <div style="display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; align-items:center;" id="rp-period-tabs">
-            <button class="chip accent-active" onclick="setRankPeriod('2026', this)">2026 시즌</button>
-            <button class="chip" onclick="setRankPeriod('2025', this)">2025 시즌</button>
-            <button class="chip" onclick="setRankPeriod('2024', this)">2024 시즌</button>
-            <button class="chip" onclick="setRankPeriod('30d', this)">최근 30일 (HOT)</button>
-            <button class="chip" onclick="setRankPeriod('all', this)">역대 전체 (PRO 포함)</button>
+          <div style="display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; align-items:center; justify-content:space-between;" id="rp-period-tabs">
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <button class="chip accent-active" onclick="setRankPeriod('2026', this)">2026 시즌</button>
+              <button class="chip" onclick="setRankPeriod('2025', this)">2025 시즌</button>
+              <button class="chip" onclick="setRankPeriod('2024', this)">2024 시즌</button>
+              <button class="chip" onclick="setRankPeriod('30d', this)">최근 30일 (HOT)</button>
+              <button class="chip" onclick="setRankPeriod('all', this)">역대 전체 (PRO 포함)</button>
+            </div>
+            <select id="rp-min-games" onchange="loadPlayerRankings()" style="height:32px; padding:0 10px; border:1px solid var(--line); border-radius:8px; background:#fff; font:inherit; font-size:12.5px; font-weight:700; color:var(--ink);">
+              <option value="5" selected>공식 순위 (5경기 이상)</option>
+              <option value="1">전체 보기 (잠정 포함)</option>
+            </select>
           </div>
           <div class="filter-bar-5">
             <div class="field">
@@ -276,7 +282,7 @@
           <div class="filter-bar-3" style="grid-template-columns:1fr 1fr 1fr;">
             <div class="field"><label>종별</label><select id="rt-cat" onchange="loadTeamRankings()"><option value="전체">전체</option></select></div>
             <div class="field"><label>지역</label><select id="rt-sido" onchange="loadTeamRankings()"><option value="전체">전체</option></select></div>
-            <div></div>
+            <div class="field"><label>규정경기수</label><select id="rt-min-games" onchange="loadTeamRankings()"><option value="5" selected>공식 순위 (5경기 이상)</option><option value="1">전체 보기 (잠정 포함)</option></select></div>
           </div>
           <div id="rt-groups"></div>
         </div>
@@ -789,6 +795,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261214c"></script>
+<script src="/static/app.js?v=20261214d"></script>
 </body>
 </html>

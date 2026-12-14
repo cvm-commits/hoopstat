@@ -86,7 +86,8 @@ async function loadSideScorers(period, btn) {
   if (btn) btn.classList.add('accent-active');
   const lblMap = { '2026': '2026 시즌', '30d': '최근 30일', 'all': '역대 전체' };
   document.getElementById('side-period-tag').textContent = lblMap[period] || period;
-  const data = await apiGet(`/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=${encodeURIComponent(period)}`);
+  const minG = period === '30d' ? 2 : 5;
+  const data = await apiGet(`/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=${encodeURIComponent(period)}&min_games=${minG}`);
   const top = (data.players || []).slice(0, 8);
   document.getElementById('side-top-scorers').innerHTML = top.map((p, idx) => `
     <div class="leader-item" onclick="openPlayerDetail(${p.player_id})">
@@ -924,13 +925,17 @@ async function loadPlayerRankings(append = false) {
   const sido = document.getElementById('rp-sido').value;
   const query = document.getElementById('rp-query').value.trim();
   const period = STATE.rankPeriod || '2026';
+  const selMinG = parseInt(document.getElementById('rp-min-games')?.value || '5', 10);
+  // 이름·팀 직접 검색 시에는 1경기 선수도 찾을 수 있도록 자동 완화 (잠정 배지 표기)
+  const minGames = query ? 1 : (period === '30d' ? Math.min(selMinG, 2) : selMinG);
   const limit = 30;
   const offset = append ? (STATE.allRankedPlayers || []).length : 0;
-  const data = await apiGet(`/api/rankings/players?rank_mode=${encodeURIComponent(mode)}&sort_by=${encodeURIComponent(sort)}&category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&period=${encodeURIComponent(period)}&query=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}`);
+  const data = await apiGet(`/api/rankings/players?rank_mode=${encodeURIComponent(mode)}&sort_by=${encodeURIComponent(sort)}&category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&period=${encodeURIComponent(period)}&min_games=${minGames}&query=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}`);
   STATE.allRankedPlayers = append ? [...(STATE.allRankedPlayers || []), ...data.players] : data.players;
   const avg = mode === '평균';
   const pLbl = period === '2026' ? '2026 시즌 현역' : (period === '30d' ? '최근 30일' : '역대 전체(PRO 포함)');
-  document.getElementById('rp-summary').textContent = `[${pLbl}] 검색된 선수 ${data.total.toLocaleString()}명 (${STATE.allRankedPlayers.length}명 표시 · 클릭 시 개인 타임라인 이동)`;
+  const qLbl = minGames >= 5 ? ' · 공식 순위(5경기 이상)' : ' · 잠정 기록(1~4경기) 포함';
+  document.getElementById('rp-summary').textContent = `[${pLbl}${qLbl}] 검색된 선수 ${data.total.toLocaleString()}명 (${STATE.allRankedPlayers.length}명 표시 · 클릭 시 개인 타임라인 이동)`;
   const remain = Math.max(0, data.total - STATE.allRankedPlayers.length);
   document.getElementById('rp-table-wrap').innerHTML = `
     <table class="box">
@@ -944,7 +949,7 @@ async function loadPlayerRankings(append = false) {
           </td>
           <td class="l"><strong>${esc(p.team_name)}</strong> <span style="color:var(--ink-3);font-size:11px;">${esc(p.region_full)}</span></td>
           <td><span class="${catTagClass(p.category)}">${esc(p.category)}</span></td>
-          <td>${p.games_played}</td>
+          <td>${p.games_played}${p.games_played < 5 ? ' <span class="tag" style="font-size:10px;padding:1px 4px;background:#FEF3C7;color:#B45309;">잠정</span>' : ''}</td>
           <td class="pts-b">${avg ? p.ppg : p.total_pts}</td>
           <td>${esc(p.fg_str)}</td><td>${esc(p.fg3_str)}</td><td>${esc(p.ft_str)}</td>
           <td>${avg ? p.rpg : p.reb}</td><td>${avg ? p.apg : p.ast}</td><td>${avg ? p.spg : p.stl}</td>
@@ -958,8 +963,9 @@ async function loadPlayerRankings(append = false) {
 async function loadTeamRankings(perCatLimit = 8) {
   const cat = document.getElementById('rt-cat').value;
   const sido = document.getElementById('rt-sido').value;
-  const lim = (cat && cat !== '전체') ? 60 : perCatLimit;
-  const data = await apiGet(`/api/rankings/teams?category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&per_cat_limit=${lim}`);
+  const minGames = parseInt(document.getElementById('rt-min-games')?.value || '5', 10);
+  const lim = (cat && cat !== '전체') ? 50 : perCatLimit;
+  const data = await apiGet(`/api/rankings/teams?category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&per_cat_limit=${lim}&min_games=${minGames}`);
   document.getElementById('rt-groups').innerHTML = data.groups.map((grp) => `
     <div style="margin-bottom:18px;">
       <div class="sec-head" style="margin-bottom:8px;">
@@ -974,7 +980,7 @@ async function loadTeamRankings(perCatLimit = 8) {
               <td><strong>${i + 1}위</strong></td>
               <td class="l"><button class="p-link-btn" onclick="filterByTeamGames('${esc(t.team_name)}')"><strong>${esc(t.team_name)}</strong></button></td>
               <td class="l">${esc(t.region_full)}</td>
-              <td>${t.games}</td><td>${t.wins}승 ${t.losses}패</td>
+              <td>${t.games}${t.games < 5 ? ' <span class="tag" style="font-size:10px;padding:1px 4px;background:#FEF3C7;color:#B45309;">잠정</span>' : ''}</td><td>${t.wins}승 ${t.losses}패</td>
               <td class="pts-b">${t.win_rate}%</td>
               <td>${t.avg_pts}</td><td>${t.avg_allowed}</td><td>${t.pt_diff > 0 ? '+' : ''}${t.pt_diff}</td>
             </tr>`).join('')}

@@ -327,11 +327,16 @@ def api_overview():
     import json as _json
     tours = [t for t in _get_all_tournaments_base() if "공식 시즌기록" not in t["tournament"] and "공식 랭킹" not in t["tournament"] and "공식 리그" not in t["tournament"]]
     games = _get_all_games_base()
-    # 사전 집계 테이블에서 상위 20명만 SQL LIMIT으로 초고속 조회 (3,597ms -> <15ms!)
+    # 사전 집계 테이블에서 규정경기수(5경기 이상) 충족 & #미상 제외 상위 20명 초고속 조회
     conn = db.get_connection()
     try:
         top_rows = conn.execute(
-            "SELECT payload_json FROM player_summary_cache WHERE period = '2026' ORDER BY ppg DESC LIMIT 20"
+            """
+            SELECT payload_json FROM player_summary_cache
+            WHERE period = '2026' AND games_played >= 5
+            ORDER BY ppg DESC, games_played DESC
+            LIMIT 40
+            """
         ).fetchall()
         players_cnt = conn.execute("SELECT COUNT(*) FROM players WHERE jersey_no NOT IN ('미상','벤치','팀')").fetchone()[0]
     except Exception:
@@ -344,11 +349,16 @@ def api_overview():
             _attach_pro_badge(_json.loads(r["payload_json"]))
             for r in top_rows
         ]
-        players_2026 = [p for p in players_2026 if not p.get("pro_badge")]
+        players_2026 = [
+            p for p in players_2026
+            if not p.get("pro_badge")
+            and p.get("jersey_no") not in ("미상", "벤치", "팀")
+            and int(p.get("games_played") or 0) >= 5
+        ]
     else:
         players_2026 = [
             _attach_pro_badge(p)
-            for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균", season_filter="2026")[:20]
+            for p in db.get_player_stats_summary(include_unknown=False, sort_by="득점순", rank_mode="평균", season_filter="2026", min_games=5)[:20]
         ]
         players_2026 = [p for p in players_2026 if not p.get("pro_badge")]
     teams = db.get_all_teams()
@@ -809,12 +819,14 @@ def api_player_rankings(
         "공헌도순": "eff_pg" if avg else "eff",
     }
     sk = sort_key_map.get(sort_by, "ppg" if avg else "total_pts")
-    filtered.sort(key=lambda r: (float(r.get(sk) or 0), int(r.get("total_pts") or 0)), reverse=True)
+    # 동률일 때는 출전 경기 수가 많은 선수를 우선
+    filtered.sort(key=lambda r: (float(r.get(sk) or 0), int(r.get("games_played") or 0), int(r.get("total_pts") or 0)), reverse=True)
 
     page = filtered[offset : offset + limit]
     return _cache_set(ckey, {
         "total": len(filtered),
         "period": period,
+        "min_games": min_games,
         "offset": offset,
         "limit": limit,
         "has_more": (offset + limit) < len(filtered),
@@ -823,9 +835,10 @@ def api_player_rankings(
 
 
 @app.get("/api/rankings/teams")
-def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_limit: int = 8):
+def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_limit: int = 8, min_games: int = 5):
     per_cat_limit = max(1, min(50, int(per_cat_limit or 8)))
-    ckey = ("r_teams", category, sido, per_cat_limit)
+    min_games = max(1, min(20, int(min_games or 1)))
+    ckey = ("r_teams", category, sido, per_cat_limit, min_games)
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
@@ -842,17 +855,21 @@ def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_li
         base_teams = [_json.loads(r["payload_json"]) for r in t_rows] if t_rows else db.get_team_rankings()
         _cache_set("__tsc__", base_teams)
 
-    rows = base_teams
+    rows = [r for r in base_teams if int(r.get("games") or 0) >= min_games]
     if category and category != "전체":
         rows = [r for r in rows if r.get("category") == category]
     if sido and sido != "전체":
         rows = [r for r in rows if r.get("region_sido") == sido]
+
+    # 동률일 때는 경기 수가 많은 팀 우선, 그다음 득실차·평균득점 순
+    rows.sort(key=lambda x: (-float(x.get("win_rate") or 0), -int(x.get("games") or 0), -float(x.get("pt_diff") or 0), -float(x.get("avg_pts") or 0)))
 
     grouped = {}
     for r in rows:
         grouped.setdefault(r["category"], []).append(r)
     ordered_cats = db.sort_categories(grouped.keys())
     return _cache_set(ckey, {
+        "min_games": min_games,
         "groups": [
             {
                 "category": c,
