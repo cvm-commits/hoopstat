@@ -415,21 +415,57 @@ function setGameYear(yr, btn) {
   loadGames();
 }
 
+const _SHIELD_PALETTE = ['#1B4DFF', '#DC2626', '#059669', '#7C3AED', '#EA580C', '#0284C7', '#D97706', '#0F172A'];
+function _teamShieldColor(name) {
+  let h = 0;
+  const s = String(name || '');
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return _SHIELD_PALETTE[h % _SHIELD_PALETTE.length];
+}
+function _fmtYtTime(sec) {
+  const s = parseInt(sec || 0, 10);
+  if (!s || s <= 0) return '';
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  return `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}:${String(ss).padStart(2,'0')}`;
+}
+
 function _renderGameCardHtml(g) {
   const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
   const monoA = esc((g.team_a || '').replace(/\s/g, '').slice(0, 2));
   const monoB = esc((g.team_b || '').replace(/\s/g, '').slice(0, 2));
-  const ytBadge = g.youtube_id ? '<span style="background:#FF0000;color:#fff;font-size:10px;font-weight:800;padding:1px 5px;border-radius:4px;margin-left:5px;">▶ 영상</span>' : '';
-  return `<article class="game-card" onclick="openGameDetail(${g.id})">
-    <div class="gc-top">
-      <span class="gc-top-title">${esc(g.game_date)} · ${esc(g.tournament)}</span>
-      <span class="${catTagClass(g.category)}">${esc(g.category)}</span>
+  const colA = _teamShieldColor(g.team_a);
+  const colB = _teamShieldColor(g.team_b);
+  const shortDate = (g.game_date || '').length >= 10 ? g.game_date.slice(5).replace('-', '.') : (g.game_date || '');
+  const stSec = parseInt(g.video_start_sec || 0, 10);
+  const ytHref = g.youtube_id
+    ? (g.youtube_url || `https://www.youtube.com/watch?v=${encodeURIComponent(g.youtube_id)}${stSec > 0 ? '&t=' + stSec + 's' : ''}`)
+    : '';
+  const ytPill = g.youtube_id
+    ? `<a class="codex-yt-pill" href="${esc(ytHref)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">▶ ${stSec > 0 ? '중계 ' + _fmtYtTime(stSec) : '중계 영상'}</a>`
+    : `<span class="codex-ev-pill">장면 ${g.event_count || 0}건</span>`;
+
+  return `<article class="codex-game-card" onclick="openGameDetail(${g.id})">
+    <div class="cgc-top">
+      <div class="cgc-meta">
+        <span class="${catTagClass(g.category)}">${esc(g.category)}</span>
+        <span class="cgc-tour">${esc(g.tournament)} · ${esc(shortDate)}</span>
+      </div>
+      ${ytPill}
     </div>
-    <div class="sb-row ${aW ? 'win' : (bW ? 'lose' : '')}"><span class="sb-team"><span class="mono-badge">${monoA}</span><span class="sb-team-name">${esc(g.team_a)}</span></span><span class="sb-score">${g.score_a}</span></div>
-    <div class="sb-row ${bW ? 'win' : (aW ? 'lose' : '')}"><span class="sb-team"><span class="mono-badge">${monoB}</span><span class="sb-team-name">${esc(g.team_b)}</span></span><span class="sb-score">${g.score_b}</span></div>
-    <div class="gc-foot">
-      <span>${esc(g.host_region || '대한민국')} · 장면 ${g.event_count}건${ytBadge}</span>
-      <span class="gc-link">박스스코어 ›</span>
+    <div class="cgc-board">
+      <div class="cgc-team left ${aW ? 'win' : (bW ? 'lose' : '')}">
+        <span class="cgc-tname">${esc(g.team_a)}</span>
+        <span class="shield-emblem" style="background:${colA};">${monoA}</span>
+      </div>
+      <div class="cgc-score-box">
+        <span class="cgc-num ${aW ? 'win' : ''}">${g.score_a}</span>
+        <span class="cgc-status">종료</span>
+        <span class="cgc-num ${bW ? 'win' : ''}">${g.score_b}</span>
+      </div>
+      <div class="cgc-team right ${bW ? 'win' : (aW ? 'lose' : '')}">
+        <span class="shield-emblem" style="background:${colB};">${monoB}</span>
+        <span class="cgc-tname">${esc(g.team_b)}</span>
+      </div>
     </div>
   </article>`;
 }
@@ -460,13 +496,38 @@ async function loadGames(append = false) {
     STATE.dateToursMap = data.date_tournaments || {};
     (data.dates || []).forEach(d => { STATE.datesMap[d.date] = d.count; });
 
-    // 다가오는 대회 · 예정 일정
+    // 코덱스 시안 스타일 달력 하단 1줄 요약 (선택 날짜 대회 또는 다가오는 공식 일정)
     const upBox = document.getElementById('upcoming-strip');
     if (upBox) {
-      const items = (data.upcoming && data.upcoming.length)
-        ? data.upcoming.map(u => `<span class="chip" style="background:#fff;border-color:#FDD4C6;" onclick="openGameDetail(${u.id})"><strong>${esc(u.date.slice(5))}</strong> ${esc(u.team_a)} vs ${esc(u.team_b)}</span>`).join('')
-        : (data.upcoming_schedule || []).map(u => `<span class="chip" style="background:#fff;border-color:#FDD4C6;"><strong>${esc(u.date)}</strong> ${esc(u.tournament)} <em style="color:var(--accent);font-style:normal;">(${esc(u.status)})</em></span>`).join('');
-      upBox.innerHTML = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><strong style="font-size:12.5px;color:var(--accent);white-space:nowrap;">📅 다가오는 일정</strong>${items}</div>`;
+      const selDate = STATE.selectedDate;
+      const selTours = selDate && STATE.dateToursMap ? (STATE.dateToursMap[selDate] || []) : [];
+      if (selDate && selTours.length) {
+        const t0 = selTours[0];
+        const mmdd = `${parseInt(selDate.slice(5, 7), 10)}월 ${parseInt(selDate.slice(8, 10), 10)}일`;
+        upBox.innerHTML = `<div class="ccf-left">
+          <strong class="ccf-date">${mmdd}</strong>
+          <span class="${catTagClass(t0.category)}">${esc(t0.category || '대회')}</span>
+          <span class="ccf-title">${esc(t0.tournament)}${selTours.length > 1 ? ` 외 ${selTours.length - 1}개 대회` : ''}</span>
+        </div>
+        <button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">경기 보기 ›</button>`;
+      } else if (data.upcoming && data.upcoming.length) {
+        const u = data.upcoming[0];
+        const mmdd = `${parseInt(u.date.slice(5, 7), 10)}월 ${parseInt(u.date.slice(8, 10), 10)}일`;
+        upBox.innerHTML = `<div class="ccf-left">
+          <strong class="ccf-date">${mmdd}</strong>
+          <span class="${catTagClass(u.category)}">${esc(u.category || '예정')}</span>
+          <span class="ccf-title">${esc(u.tournament)} · ${esc(u.team_a)} vs ${esc(u.team_b)}</span>
+        </div>
+        <button class="ccf-link" onclick="openGameDetail(${u.id})">경기 보기 ›</button>`;
+      } else if (data.upcoming_schedule && data.upcoming_schedule.length) {
+        const u = data.upcoming_schedule[0];
+        upBox.innerHTML = `<div class="ccf-left">
+          <strong class="ccf-date">${esc(u.date)}</strong>
+          <span class="${catTagClass(u.category)}">${esc(u.category || '예정')}</span>
+          <span class="ccf-title">${esc(u.tournament)} <em style="color:var(--accent);font-style:normal;font-size:12px;">(${esc(u.status)})</em></span>
+        </div>
+        <button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">경기 보기 ›</button>`;
+      }
     }
 
     if (!STATE._calInitDone && (data.dates || []).length) {
@@ -648,17 +709,19 @@ function renderCalendar() {
   }
   const firstDow = new Date(STATE.calYear, STATE.calMonth - 1, 1).getDay();
   const daysInMonth = new Date(STATE.calYear, STATE.calMonth, 0).getDate();
-  let html = ['일','월','화','수','목','금','토'].map(d => `<div class="cal-dow">${d}</div>`).join('');
-  for (let i = 0; i < firstDow; i++) html += `<button class="cal-day empty" style="background:transparent;border-color:transparent;"></button>`;
+  let html = ['일','월','화','수','목','금','토'].map((d, idx) => `<div class="cal-dow ${idx===0?'sun':(idx===6?'sat':'')}">${d}</div>`).join('');
+  for (let i = 0; i < firstDow; i++) html += `<span class="cal-day empty"></span>`;
   for (let d = 1; d <= daysInMonth; d++) {
     const ds = `${STATE.calYear}-${String(STATE.calMonth).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const cnt = STATE.datesMap[ds] || 0;
     const tours = (STATE.dateToursMap && STATE.dateToursMap[ds]) || [];
+    const dow = (firstDow + d - 1) % 7;
+    const dowCls = dow === 0 ? 'sun' : (dow === 6 ? 'sat' : '');
     const cls = STATE.selectedDate === ds ? 'selected' : (cnt > 0 ? 'has-game' : '');
-    const pills = tours.slice(0, 2).map(t => `<span class="cal-tour-pill" title="${esc(t.tournament)}">${esc(t.short)}</span>`).join('');
-    html += `<button class="cal-day ${cls}" onclick="selectDate('${ds}')">
-      <div class="cal-day-top"><span>${d}</span>${cnt > 0 ? `<span class="cal-day-cnt">${cnt}</span>` : ''}</div>
-      ${pills}
+    const tip = cnt > 0 ? `${ds} · ${cnt}경기${tours.length ? ' (' + tours.map(t => t.short).join(', ') + ')' : ''}` : ds;
+    html += `<button class="cal-day ${dowCls} ${cls}" title="${esc(tip)}" onclick="selectDate('${ds}')">
+      <span class="cal-num">${d}</span>
+      ${cnt > 0 ? '<i class="cal-dot"></i>' : ''}
     </button>`;
   }
   document.getElementById('cal-grid').innerHTML = html;

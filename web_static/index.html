@@ -6,7 +6,7 @@
 <title>HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=20261214b">
+<link rel="stylesheet" href="/static/styles.css?v=20261214c">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body>
@@ -65,13 +65,34 @@
         </section>
         <div class="grid-main">
           <div>
-            <div class="card">
-              <div class="sec-head">
-                <div>
-                  <h2 class="sec-title">경기 일정 · 결과</h2>
+            <!-- 카드 1: 코덱스 시안 스타일 컴팩트 월간 대회 일정 + 하단 1줄 요약 -->
+            <div class="card codex-cal-card" id="calendar-wrap">
+              <div class="sec-head" style="margin-bottom:14px;">
+                <h2 class="sec-title" style="display:flex;align-items:center;gap:8px;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1B4DFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                  대회 일정
+                </h2>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <button class="cal-nav-btn" onclick="shiftMonth(-1)" aria-label="이전 달">‹</button>
+                  <strong id="cal-month-title" style="font-size:14.5px; min-width:86px; text-align:center;">2026년 12월</strong>
+                  <button class="cal-nav-btn" onclick="shiftMonth(1)" aria-label="다음 달">›</button>
+                  <button class="btn-ghost btn-sm" onclick="selectDate(null)" style="margin-left:4px;">전체</button>
+                  <button class="btn-primary btn-sm mobile-cal-toggle" id="btn-cal-toggle" onclick="toggleMobileCalendar()" style="display:none;">달력 펼치기 ▾</button>
                 </div>
+              </div>
+              <div class="cal-grid codex-cal" id="cal-grid"></div>
+              <div id="upcoming-strip" class="codex-cal-foot"></div>
+            </div>
+
+            <!-- 카드 2: 코덱스 시안 스타일 최근 경기 스코어보드 카드 -->
+            <div class="card">
+              <div class="sec-head" style="margin-bottom:12px;">
+                <h2 class="sec-title" style="display:flex;align-items:center;gap:8px;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1B4DFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="12" y1="5" x2="12" y2="19"/><circle cx="12" cy="12" r="3"/></svg>
+                  최근 경기
+                </h2>
                 <div style="display:flex; gap:6px;">
-                  <button class="btn-ghost btn-sm" onclick="toggleCalendar()">월간 달력</button>
+                  <button class="btn-ghost btn-sm" onclick="toggleCalendar()">달력 숨기기</button>
                   <button class="btn-ghost btn-sm" onclick="switchView('map')">내 근처 팀</button>
                 </div>
               </div>
@@ -84,10 +105,10 @@
                   <button class="subtab-btn" onclick="setGameFormat('3x3', this)">3x3 농구 (1점/2점)</button>
                 </div>
                 <div style="display:flex; gap:4px; align-items:center;" id="game-year-tabs">
-                  <button class="chip accent-active" style="padding:4px 9px; font-size:12px;" onclick="setGameYear('전체', this)">전체 연도</button>
-                  <button class="chip" style="padding:4px 9px; font-size:12px;" onclick="setGameYear('2026', this)">2026</button>
-                  <button class="chip" style="padding:4px 9px; font-size:12px;" onclick="setGameYear('2025', this)">2025</button>
-                  <button class="chip" style="padding:4px 9px; font-size:12px;" onclick="setGameYear('2024', this)">2024</button>
+                  <button class="chip accent-active" style="padding:4px 10px; font-size:12px;" onclick="setGameYear('전체', this)">전체 연도</button>
+                  <button class="chip" style="padding:4px 10px; font-size:12px;" onclick="setGameYear('2026', this)">2026</button>
+                  <button class="chip" style="padding:4px 10px; font-size:12px;" onclick="setGameYear('2025', this)">2025</button>
+                  <button class="chip" style="padding:4px 10px; font-size:12px;" onclick="setGameYear('2024', this)">2024</button>
                 </div>
               </div>
 
@@ -106,30 +127,14 @@
                 </div>
               </div>
 
-              <!-- 다가오는 대회 · 예정 일정 -->
-              <div id="upcoming-strip" style="margin-bottom:12px; padding:10px 12px; border:1px solid #FDD4C6; border-radius:10px; background:var(--accent-soft);"></div>
-
-              <!-- 메인 상시 노출 월간 대회·경기 달력 -->
-              <div id="calendar-wrap" style="display:block; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-sub); margin-bottom:14px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                  <button class="btn-ghost btn-sm" onclick="shiftMonth(-1)">◀ 이전 달</button>
-                  <strong id="cal-month-title" style="font-size:15px;">2026년 11월</strong>
-                  <div style="display:flex; gap:6px;">
-                    <button class="btn-ghost btn-sm" onclick="selectDate(null)">전체 날짜</button>
-                    <button class="btn-ghost btn-sm" onclick="shiftMonth(1)">다음 달 ▶</button>
-                    <button class="btn-primary btn-sm mobile-cal-toggle" id="btn-cal-toggle" onclick="toggleMobileCalendar()" style="display:none;">달력 펼치기 ▾</button>
-                  </div>
-                </div>
-                <div class="cal-grid" id="cal-grid"></div>
-              </div>
-
               <!-- 선택 대회 대진표 패널 -->
               <div id="tournament-bracket-wrap" style="display:none; margin-bottom:14px;"></div>
 
-              <!-- ESPN 스타일 날짜 칩 스트립 -->
+              <!-- 날짜 칩 스트립 -->
               <div class="chip-scroll" id="date-strip"></div>
 
-              <div class="games-grid" id="games-grid"></div>
+              <!-- 1열 가로형 코덱스 스코어보드 리스트 -->
+              <div class="games-list-codex" id="games-grid"></div>
             </div>
 
             <div class="card">
@@ -784,6 +789,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261214b"></script>
+<script src="/static/app.js?v=20261214c"></script>
 </body>
 </html>
