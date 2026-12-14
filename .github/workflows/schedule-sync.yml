@@ -1,0 +1,36 @@
+name: HoopStat Auto Schedule Sync
+
+on:
+  schedule:
+    # 매일 한국시간 오전 06:00 (UTC 21:00) 전체 공식 일정(KBA + KBL 유스 + 유튜브 예정중계) 동기화
+    - cron: '0 21 * * *'
+    # 3시간마다 유튜브 예정 중계 및 임박 경기 일정 동기화
+    - cron: '0 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Sync mode (full or upcoming)'
+        required: false
+        default: 'full'
+
+jobs:
+  trigger-schedule-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine sync mode
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "val=${{ github.event.inputs.mode }}" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.schedule }}" = "0 21 * * *" ]; then
+            echo "val=full" >> $GITHUB_OUTPUT
+          else
+            echo "val=upcoming" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Trigger Cloud Run schedule sync endpoint
+        run: |
+          curl -fsSL -X POST "https://hoopstat.web.app/api/admin/schedules/sync?mode=${{ steps.mode.outputs.val }}" \
+            -H "Content-Type: application/json" \
+            -H "X-HS-Client: web-v4" \
+            -d "{\"pin\": \"${{ secrets.HOOPSTAT_ADMIN_PIN || '2026' }}\"}"

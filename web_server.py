@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import auto_schedule_sync
 import db
 import video_pipeline
 
@@ -126,6 +127,18 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
         elif path.startswith("/static/"):
             response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
     return response
+
+
+@app.post("/api/admin/schedules/sync")
+def api_admin_schedules_sync(body: dict, mode: str = "full"):
+    """GitHub Actions / Cloud Scheduler 무인 크론이 호출하는 경기일정 자동 동기화 API."""
+    pin = str((body or {}).get("pin") or "").strip()
+    if pin != ADMIN_PIN:
+        raise HTTPException(status_code=403, detail="인증 실패")
+    safe_mode = "upcoming" if mode == "upcoming" else "full"
+    res = auto_schedule_sync.sync_all(mode=safe_mode)
+    _cache_clear()
+    return {"ok": True, **res}
 
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
@@ -433,12 +446,16 @@ def api_games(
         {"date": g["game_date"], "tournament": g["tournament"], "team_a": g["team_a"], "team_b": g["team_b"], "category": g["category"], "id": g["id"]}
         for g in all_filtered if g["game_date"] >= today_str
     ][:8]
-    # 예정 경기가 없으면 최근 다가오는/진행중 KBA 공식 일정 안내 제공
-    upcoming_schedule = [
-        {"date": "2026-12-12 ~ 12-13", "tournament": "2026 농구 i-League 연말 챔피언십", "category": "유소년 U12", "status": "예정"},
-        {"date": "2026-12-19 ~ 12-20", "tournament": "2026 KBA 디비전리그 전국 왕중왕전", "category": "동호회", "status": "예정"},
-        {"date": "2027-01-23 ~ 01-31", "tournament": "2027 춘계 한국초등학교농구연맹전", "category": "초등부", "status": "접수예정"},
-    ]
+    # 자동 수집된 공식 예정 일정 우선 노출 (DB에 없으면 기본 공식 일정 폴백)
+    try:
+        upcoming_schedule = auto_schedule_sync.get_upcoming_schedules_for_api(limit=6)
+    except Exception:
+        upcoming_schedule = []
+    if not upcoming_schedule:
+        upcoming_schedule = [
+            {"date": "2026-12-19 ~ 12-20", "tournament": "2026 KBA 디비전리그 전국 왕중왕전", "category": "동호회", "status": "예정"},
+            {"date": "2027-01-23 ~ 01-31", "tournament": "2027 춘계 한국초등학교농구연맹전", "category": "초등부", "status": "접수예정"},
+        ]
 
     page_games = games[offset : offset + limit]
     page_tours = tournaments[tour_offset : tour_offset + tour_limit]
