@@ -6,17 +6,27 @@
 <title>HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=20261211b">
+<link rel="stylesheet" href="/static/styles.css?v=20261214b">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body>
 
-  <!-- 상단 58px 고정 글로벌 내비게이션 -->
+  <!-- 최상단 라이브 스코어 티커 -->
+  <section class="ticker-bar" aria-label="최근 경기 스코어">
+    <div class="ticker-inner" id="ticker-inner">
+      <div class="ticker-label">
+        <strong>SCORES</strong>
+        <span id="ticker-count">로딩 중</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 상단 고정 글로벌 내비게이션 -->
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" onclick="switchView('games')">
-        <div class="brand-mark">HS</div>
-        <span class="brand-name">HOOPSTAT</span>
+        <svg width="37" height="37" viewBox="0 0 40 40"><circle cx="20" cy="20" r="19" fill="#1B4DFF"/><path d="M6 32L34 8M8 6Q25 19 32 34M2 17Q17 20 16 2M38 23Q22 21 24 38" fill="none" stroke="white" stroke-width="2.5"/></svg>
+        <span class="brand-name">Hoop<em>Stat</em></span>
         <span class="brand-sub">대한민국 농구 기록실</span>
       </a>
       <nav class="nav-links" aria-label="주 메뉴">
@@ -34,28 +44,31 @@
     </div>
   </header>
 
-  <!-- 최상단 라이브 스코어 티커 -->
-  <section class="ticker-bar" aria-label="최근 경기 스코어">
-    <div class="ticker-inner" id="ticker-inner">
-      <div class="ticker-label">
-        <strong>SCORES</strong>
-        <span id="ticker-count">로딩 중</span>
-      </div>
-    </div>
-  </section>
-
   <main class="container">
 
     <!-- ==================== VIEW 1: 경기 · 일정 ==================== -->
     <section id="view-games" class="view-section active">
       <div id="games-list-stage">
+        <section class="home-hero">
+          <svg class="art" aria-hidden="true" viewBox="0 0 700 280"><defs>
+<radialGradient id=orange cx=".32" cy=".2" r=".83"><stop stop-color="#ffb85c"/><stop offset=".45" stop-color="#ff7825"/><stop offset=".76" stop-color="#e84309"/><stop offset="1" stop-color="#671910"/></radialGradient>
+<pattern id=texture width="5" height="4" patternUnits="userSpaceOnUse"><path d="M0 1h1M2.5 3h1" stroke="#521005" stroke-width="1.5" stroke-linecap="round" opacity=".42"/></pattern>
+<clipPath id=ball><circle r="157"/></clipPath></defs>
+<g transform="rotate(-22 420 140)" fill="none" stroke="white" opacity=".34" stroke-width="2"><rect x="95" y="-205" width="530" height="675"/><circle cx="363" cy="125" r="206"/><circle cx="363" cy="125" r="73"/><path d="M290 125V470H436V125ZM95 125H625"/></g>
+<path d="M10 280L700 15V70L150 280Z" fill="#fff" opacity=".08"/>
+<g transform="translate(447 175) rotate(-31)" clip-path="url(#ball)"><circle r="157" fill="url(#orange)"/><circle r="157" fill="url(#texture)"/><g stroke="#211e26" stroke-width="7" fill="none"><path d="M-160 -9Q-26 -86 160 14M-22 -160Q-120 -50 -28 164M-132 -97C-83 -75 35 -64 66 -157M-152 72C-82 -2 55 -64 139 88"/></g></g>
+<path d="M199 274Q583 180 719 35" stroke="#fff" stroke-width="2" fill="none" opacity=".85"/><circle cx="625" cy="112" r="5" fill="#fff"/></svg>
+          <div class="eyebrow">HOOPSTAT &nbsp; / &nbsp; KOREA BASKETBALL</div>
+          <h1>한국 농구의 모든 순간을 기록하다</h1>
+          <div class="sec-sub" id="hero-kpi-line">로딩 중...</div>
+          <button class="hero-cta" onclick="openProCompare()">프로 선배 vs 내 스탯 비교 <span aria-hidden="true">→</span></button>
+        </section>
         <div class="grid-main">
           <div>
             <div class="card">
               <div class="sec-head">
                 <div>
-                  <h1 class="sec-title">경기 일정 · 결과</h1>
-                  <div class="sec-sub" id="hero-kpi-line">로딩 중...</div>
+                  <h2 class="sec-title">경기 일정 · 결과</h2>
                 </div>
                 <div style="display:flex; gap:6px;">
                   <button class="btn-ghost btn-sm" onclick="toggleCalendar()">월간 달력</button>
@@ -160,6 +173,7 @@
                 <h2 class="sec-title">전국 농구팀 지도</h2>
                 <span class="sec-sub" id="side-teams-cnt">180팀</span>
               </div>
+              <svg viewBox="0 0 210 260" class="team-outline" aria-hidden="true"><path fill="#d8e6ff" stroke="#abc7ff" stroke-width="2" d="M42 51L63 28 80 34 91 23 115 24 130 7 143 35 174 74 169 96 181 110 174 143 184 143 169 175 153 191 129 187 113 199 93 192 83 209 65 205 42 222 37 210 21 213 34 193 22 177 42 154 38 135 54 124 42 115 30 90 55 77 51 65Z M23 240Q67 222 64 242Q47 256 23 249Z"/><path d="M90 25L101 64 84 91 55 77M84 91L104 115 89 144 38 135M101 64L174 74M104 115L131 85 170 96M89 144L113 199M96 165L176 156" fill=none stroke=white stroke-width="2"/></svg>
               <p style="margin:0 0 12px; font-size:13px; color:var(--ink-2); line-height:1.55;">
                 우리 집 근처 엘리트 초·중·고·대 농구부, KBL 유소년 클럽, 동호회 위치와 실제 전적을 한눈에 비교하세요.
               </p>
@@ -770,6 +784,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261214a"></script>
+<script src="/static/app.js?v=20261214b"></script>
 </body>
 </html>
