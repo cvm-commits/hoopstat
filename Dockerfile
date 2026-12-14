@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum && 
 COPY requirements_web.txt .
 RUN pip install --no-cache-dir -r requirements_web.txt
 
-COPY db.py pg_adapter.py video_pipeline.py web_server.py ./
+COPY db.py pg_adapter.py video_pipeline.py auto_schedule_sync.py web_server.py ./
 COPY web_static ./web_static
 
 ENV PORT=8080
