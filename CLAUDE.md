@@ -11,4 +11,5 @@
 - 프로덕션 웹: https://hoopstat.web.app (Firebase Hosting CDN → 서울 Cloud Run `hoopstat-web`)
 - `hoopstat.db`는 GitHub에 커밋하지 않는다(`.gitignore` 유지).
 - 영상 대량 분석은 API 비용 0원(Claude CLI 병렬 비전 분석 + `D:\hoopstat_tmp_sprint` 임시 폴더) 원칙을 지킨다.
+- **저장 위치 원칙 (2026-12-14 사용자 지침)**: 실행에 바로 쓰는 주요 코드·DB(`hoopstat.db` 등 소용량 핵심 파일)는 로컬(C 드라이브)에 유지하고, 용량이 크고 즉각 쓰지 않지만 보관해야 하는 대용량 백업·아카이브 데이터는 Google Drive(`cvmax1515@gmail.com` → `HoopStat_Backups/`, 폴더 ID `1GYjTR7jC9RawE_9EVhdCLDljObupocIQ`)에 업로드·검증 후 로컬에서 비운다.
 - 경기명·대회명이 팀명으로 들어간 9개 팀(`db.is_malformed_tournament_team()` 필터 대상: `결승_부천하이피`, `남초부_결승_장평초`, `26.08.29횡성한우컵-1경기`, `금천구대회`, `함양군수배`, `장배농구대회_일반부준결승전_딱좋아`, `협회장배농구대회_일반부6강_딱좋아` 등)은 DB 원본을 삭제하지 않고 보존해 두었으며, 추후 영상 분석 재개 시 실제 팀명으로 정정한다.
