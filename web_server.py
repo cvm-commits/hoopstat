@@ -3,7 +3,10 @@
 HoopStat 프로덕션 웹 서버 (FastAPI + Antigravity 시안 풀기능 SPA + Google Cloud Run 배포용)
 - 기존 hoopstat.db / db.py / video_pipeline.py 100% 직결
 """
+from collections import deque
 from datetime import datetime
+import hashlib
+import json as _json_mod
 import os
 import re
 import shutil
@@ -12,10 +15,10 @@ import threading
 import time
 from typing import Literal, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -34,17 +37,107 @@ app = FastAPI(title="HoopStat Web", version="4.0.0")
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
+# ==================== 데이터 보호 · 크롤링 방지 · 워터마크 ====================
+_RL_LOCK = threading.Lock()
+_RL_GENERAL: dict[str, deque] = {}
+_RL_DETAIL: dict[str, deque] = {}
+_BOT_UA_RE = re.compile(r"(python|scrapy|curl|wget|aiohttp|httpx|go-http-client|headless|playwright|selenium|puppeteer)", re.IGNORECASE)
+_DETAIL_PATH_RE = re.compile(r"^/api/(players|games)/\d+")
+_WATERMARK_SALT = os.environ.get("HOOPSTAT_WM_SALT", "HoopStat-KR-2026-DB93").strip()
+_CANARY_PLAYER_IDS = {990001, 990002, 990003}
+_CANARY_GAME_IDS = {990001, 990002}
+
+
+def _client_ip(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return (request.client.host if request.client else "unknown") or "unknown"
+
+
+def _make_fp(kind: str, obj_id: int) -> str:
+    raw = f"{_WATERMARK_SALT}:{kind}:{obj_id}".encode("utf-8")
+    return f"HS-{kind[:1].upper()}-{hashlib.sha256(raw).hexdigest()[:12]}"
+
+
+def _log_security_event(event: str, request: Request, extra: dict | None = None):
+    payload = {
+        "security_event": event,
+        "ts": datetime.now().isoformat(timespec="seconds"),
+        "ip": _client_ip(request),
+        "path": request.url.path,
+        "ua": (request.headers.get("user-agent") or "")[:120],
+        **(extra or {}),
+    }
+    print(f"[HOOPSTAT_SEC] {_json_mod.dumps(payload, ensure_ascii=False)}", flush=True)
+
+
 @app.middleware("http")
-async def _cdn_cache_headers(request, call_next):
-    """Firebase Hosting 글로벌 엣지 CDN이 공개 GET API를 서울 엣지에서 30ms 내에 즉시 응답하도록 캐시 헤더를 부여한다."""
-    response = await call_next(request)
+async def _rate_limit_and_cdn_headers(request: Request, call_next):
+    """IP별 슬라이딩 윈도우 호출 제한(대량 크롤링 차단) + 공개 GET API CDN 캐시 헤더 부여."""
     path = request.url.path
+    if path.startswith("/api/") and not path.startswith("/api/admin"):
+        ip = _client_ip(request)
+        ua = request.headers.get("user-agent") or ""
+        has_client_hdr = request.headers.get("x-hs-client") == "web-v4"
+        is_bot_ua = bool(_BOT_UA_RE.search(ua)) or (not ua.strip())
+        is_detail = bool(_DETAIL_PATH_RE.match(path))
+
+        # 정상 브라우저(web-v4): 분당 일반 120 / 상세 40 | 자동화 UA·직접 호출: 분당 일반 20 / 상세 10
+        max_gen = 120 if (has_client_hdr and not is_bot_ua) else 20
+        max_det = 40 if (has_client_hdr and not is_bot_ua) else 10
+        now = time.time()
+        window = 60.0
+
+        blocked = False
+        with _RL_LOCK:
+            if len(_RL_GENERAL) > 5000:
+                _RL_GENERAL.clear()
+                _RL_DETAIL.clear()
+            gq = _RL_GENERAL.setdefault(ip, deque())
+            while gq and now - gq[0] > window:
+                gq.popleft()
+            if len(gq) >= max_gen:
+                blocked = True
+            else:
+                gq.append(now)
+                if is_detail:
+                    dq = _RL_DETAIL.setdefault(ip, deque())
+                    while dq and now - dq[0] > window:
+                        dq.popleft()
+                    if len(dq) >= max_det:
+                        blocked = True
+                    else:
+                        dq.append(now)
+
+        if blocked:
+            _log_security_event("RATE_LIMIT_429", request, {"is_detail": is_detail, "is_bot_ua": is_bot_ua})
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요. (자동화 대량 수집은 약관상 금지되어 있습니다.)"},
+                headers={"Retry-After": "60"},
+            )
+
+    response = await call_next(request)
     if request.method == "GET" and response.status_code == 200:
         if path.startswith("/api/") and not path.startswith("/api/admin"):
             response.headers["Cache-Control"] = "public, max-age=30, s-maxage=120"
+            response.headers["X-HoopStat-License"] = "Protected-DB-Art93-No-Bulk-Scraping"
         elif path.startswith("/static/"):
             response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
     return response
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def robots_txt():
+    """검색엔진 메인 페이지 색인은 허용하되 /api/ 자동화 수집은 명시적으로 금지한다."""
+    return (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        "# HoopStat DB is protected under Korean Copyright Act Art. 93 and UCPA.\n"
+        "# Automated scraping, bulk downloading, and commercial redistribution are prohibited.\n"
+    )
 
 
 app.add_middleware(
@@ -282,10 +375,10 @@ def api_games(
     tour_limit: int = 6,
     tour_offset: int = 0,
 ):
-    limit = max(1, min(60, int(limit or 8)))
-    offset = max(0, int(offset or 0))
-    tour_limit = max(1, min(100, int(tour_limit or 6)))
-    tour_offset = max(0, int(tour_offset or 0))
+    limit = max(1, min(50, int(limit or 8)))
+    offset = max(0, min(500, int(offset or 0)))
+    tour_limit = max(1, min(50, int(tour_limit or 6)))
+    tour_offset = max(0, min(300, int(tour_offset or 0)))
     ckey = ("games", sido, category, query.strip(), date or "", format, year, limit, offset, tour_limit, tour_offset)
     cached = _cache_get(ckey)
     if cached is not None:
@@ -395,7 +488,27 @@ def api_tournament_bracket(tournament: str, category: str = "전체"):
 
 
 @app.get("/api/games/{game_id}")
-def api_game_detail(game_id: int, sort_by: str = "득점순", include_unknown: bool = False):
+def api_game_detail(game_id: int, request: Request, sort_by: str = "득점순", include_unknown: bool = False):
+    if game_id in _CANARY_GAME_IDS:
+        _log_security_event("HONEYPOT_GAME_HIT", request, {"game_id": game_id})
+        return {
+            "game": {
+                "id": game_id,
+                "tournament": "2026 포천 아카이브 시범리그",
+                "game_date": "2026-02-29",
+                "category": "유소년 U12",
+                "team_a": "한빛농구클럽",
+                "team_b": "청솔스포츠",
+                "score_a": 42,
+                "score_b": 39,
+                "youtube_url": "",
+                "has_scoresheet_file": False,
+            },
+            "team_a_players": [],
+            "team_b_players": [],
+            "videos": [],
+            "_meta": {"source": "HoopStat", "fp": f"HS-CNRY-G-{game_id}", "notice": "Protected-DB-Art93"},
+        }
     game_info, all_players = db.get_game_player_stats(game_id, include_unknown=True, sort_by=sort_by)
     if not game_info:
         raise HTTPException(status_code=404, detail="경기를 찾을 수 없습니다.")
@@ -417,6 +530,11 @@ def api_game_detail(game_id: int, sort_by: str = "득점순", include_unknown: b
         "team_a_players": [p for p in players if p["team_name"] == game_info["team_a"]],
         "team_b_players": [p for p in players if p["team_name"] == game_info["team_b"]],
         "videos": videos,
+        "_meta": {
+            "source": "HoopStat",
+            "notice": "Protected under Korean Copyright Act Art. 93 & UCPA. Automated scraping prohibited.",
+            "fp": _make_fp("game", game_id),
+        },
     }
 
 
@@ -431,7 +549,35 @@ def api_game_scoresheet_file(game_id: int):
 
 
 @app.get("/api/players/{player_id}")
-def api_player_detail(player_id: int, game_id: Optional[int] = None):
+def api_player_detail(player_id: int, request: Request, game_id: Optional[int] = None):
+    if player_id in _CANARY_PLAYER_IDS:
+        _log_security_event("HONEYPOT_PLAYER_HIT", request, {"player_id": player_id})
+        return {
+            "player": {
+                "player_id": player_id,
+                "team_name": "한빛농구클럽",
+                "jersey_no": "99",
+                "real_name": "서진호",
+                "name_display": "서진호",
+                "category": "유소년 U12",
+                "region_full": "경기도 포천시",
+                "games_played": 1,
+                "total_pts": 11,
+                "ppg": 11.0,
+                "reb": 4,
+                "ast": 2,
+                "eff": 13.0,
+                "fg_str": "4/9 (44.4%)",
+                "fg3_str": "1/3 (33.3%)",
+            },
+            "events": [],
+            "all_events_for_shot": [],
+            "game_log": [],
+            "season_history": [],
+            "official_records": [],
+            "angle_videos": [],
+            "_meta": {"source": "HoopStat", "fp": f"HS-CNRY-P-{player_id}", "notice": "Protected-DB-Art93"},
+        }
     pmap = _get_player_stats_map_base()
     base_p = pmap.get(player_id)
     if not base_p:
@@ -519,6 +665,11 @@ def api_player_detail(player_id: int, game_id: Optional[int] = None):
         "season_history": season_hist,
         "official_records": official,
         "angle_videos": angle_videos,
+        "_meta": {
+            "source": "HoopStat",
+            "notice": "Protected under Korean Copyright Act Art. 93 & UCPA. Automated scraping prohibited.",
+            "fp": _make_fp("player", player_id),
+        },
     }
 
 
@@ -567,8 +718,8 @@ def api_player_rankings(
     limit: int = 30,
     offset: int = 0,
 ):
-    limit = max(1, min(150, int(limit or 30)))
-    offset = max(0, int(offset or 0))
+    limit = max(1, min(50, int(limit or 30)))
+    offset = max(0, min(500, int(offset or 0)))
     ckey = ("r_players", rank_mode, sort_by, category, sido, min_games, season, period, query.strip(), limit, offset)
     cached = _cache_get(ckey)
     if cached is not None:
@@ -656,7 +807,7 @@ def api_player_rankings(
 
 @app.get("/api/rankings/teams")
 def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_limit: int = 8):
-    per_cat_limit = max(1, min(200, int(per_cat_limit or 8)))
+    per_cat_limit = max(1, min(50, int(per_cat_limit or 8)))
     ckey = ("r_teams", category, sido, per_cat_limit)
     cached = _cache_get(ckey)
     if cached is not None:

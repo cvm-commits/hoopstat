@@ -185,14 +185,14 @@ function pickProForRadar(pid) {
 }
 
 async function apiGet(url) {
-  const r = await fetch(url);
+  const r = await fetch(url, { headers: { 'X-HS-Client': 'web-v4' } });
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 }
 async function apiPostJson(url, body) {
   const r = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-HS-Client': 'web-v4' },
     body: JSON.stringify(body),
   });
   const data = await r.json().catch(() => ({}));
