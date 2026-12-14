@@ -226,6 +226,8 @@
 
         <!-- 2-1. 선수별 순위 -->
         <div id="rsub-players" class="rsub-pane">
+          <!-- 검수용 샘플 데이터 (종별 2명 · 영상 타임라인 + 반코트 샷차트 완비) -->
+          <div id="qa-showcase-players" style="margin-bottom:14px;"></div>
           <div style="display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; align-items:center; justify-content:space-between;" id="rp-period-tabs">
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
               <button class="chip accent-active" onclick="setRankPeriod('2026', this)">2026 시즌</button>
@@ -289,6 +291,7 @@
 
         <!-- 2-2.5. 반코트 샷 차트 탐색기 -->
         <div id="rsub-shotchart" class="rsub-pane" style="display:none;">
+          <div id="qa-showcase-shot" style="margin-bottom:12px;"></div>
           <div class="sec-sub" style="margin-bottom:10px;"><strong>종별 → 우리 팀 → 등번호</strong> 순서로 고르거나, 선수명을 바로 검색해서 반코트 샷 차트를 확인하세요.</div>
           <div class="filter-bar" style="margin-bottom:8px;">
             <div class="field">
@@ -795,6 +798,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261214d"></script>
+<script src="/static/app.js?v=20261214e"></script>
 </body>
 </html>

@@ -732,6 +732,67 @@ def api_create_merge_request(body: MergeRequestBody):
     return {"ok": True, "request_id": request_id, "status": "대기"}
 
 
+@app.get("/api/qa/showcase-players")
+def api_qa_showcase_players():
+    """검수용 샘플 데이터: 종별 영상 타임라인 + 반코트 샷차트가 완비된 상위 선수 2명씩 반환한다."""
+    cached = _cache_get("__qa_showcase__")
+    if cached is not None:
+        return cached
+    conn = db.get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                e.player_id,
+                p.team_name,
+                p.jersey_no,
+                COALESCE(p.real_name, '') AS real_name,
+                p.is_name_public,
+                COALESCE(NULLIF(p.home_category,''), MAX(g.category)) AS category,
+                COUNT(DISTINCT e.game_id) AS games_cnt,
+                SUM(CASE WHEN e.timestamp_sec > 0 AND COALESCE(g.youtube_id,'') != '' THEN 1 ELSE 0 END) AS vid_ev_cnt,
+                SUM(CASE WHEN e.timestamp_sec > 0 AND COALESCE(g.youtube_id,'') != ''
+                          AND e.event_type IN ('2점','2점실패','3점','3점실패')
+                          AND COALESCE(e.memo,'') NOT LIKE '%선반영%'
+                          AND COALESCE(e.source,'') NOT LIKE '%기록지%' THEN 1 ELSE 0 END) AS shot_loc_cnt,
+                COALESCE(SUM(e.points), 0) AS total_pts
+            FROM events e
+            JOIN players p ON e.player_id = p.id
+            JOIN games g ON e.game_id = g.id
+            WHERE p.jersey_no NOT IN ('미상', '벤치', '팀')
+              AND e.timestamp_sec > 0
+              AND COALESCE(g.youtube_id, '') != ''
+            GROUP BY e.player_id, p.team_name, p.jersey_no, p.real_name, p.is_name_public, p.home_category
+            HAVING SUM(CASE WHEN e.timestamp_sec > 0 AND e.event_type IN ('2점','2점실패','3점','3점실패')
+                             AND COALESCE(e.memo,'') NOT LIKE '%선반영%'
+                             AND COALESCE(e.source,'') NOT LIKE '%기록지%' THEN 1 ELSE 0 END) >= 3
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    by_cat: dict[str, list[dict]] = {}
+    for r in rows:
+        d = dict(r)
+        rn = (d.get("real_name") or "").strip()
+        has_real = bool(d.get("is_name_public") and rn and "#" not in rn)
+        d["name_display"] = rn if has_real else "미등록"
+        d["has_real_name"] = 1 if has_real else 0
+        d["is_sample"] = True
+        cat = d.get("category") or "기타"
+        by_cat.setdefault(cat, []).append(d)
+
+    groups = []
+    for cat in db.sort_categories(by_cat.keys()):
+        cands = sorted(
+            by_cat[cat],
+            key=lambda x: (-x["has_real_name"], -int(x["shot_loc_cnt"] or 0), -int(x["vid_ev_cnt"] or 0), -int(x["total_pts"] or 0)),
+        )[:2]
+        groups.append({"category": cat, "players": cands})
+
+    return _cache_set("__qa_showcase__", {"groups": groups, "total_players": sum(len(g["players"]) for g in groups)})
+
+
 @app.get("/api/rankings/players")
 def api_player_rankings(
     rank_mode: str = "평균",
