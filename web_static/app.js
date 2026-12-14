@@ -838,7 +838,7 @@ async function loadStepTeams(prefix) {
   if (!sel) return;
   sel.innerHTML = '<option value="">-- 팀을 고르세요 --</option>' +
     (data.teams || []).map(t => `<option value="${esc(t.team_name)}">${esc(t.team_name)} (${t.player_cnt}명 · ${esc(t.category)})</option>`).join('');
-  if (prefix === 'rsc') searchShotPlayers();
+  if (prefix === 'rsc') { loadQaShowcase(); searchShotPlayers(); }
   else searchRadarPlayers();
 }
 
@@ -846,7 +846,7 @@ async function loadStepRoster(prefix) {
   const tname = document.getElementById(`${prefix}-team`)?.value || '';
   const cat = document.getElementById(`${prefix}-cat`)?.value || '전체';
   if (!tname) {
-    if (prefix === 'rsc') searchShotPlayers();
+    if (prefix === 'rsc') { loadQaShowcase(); searchShotPlayers(); }
     else searchRadarPlayers();
     return;
   }
@@ -870,40 +870,56 @@ async function loadStepRoster(prefix) {
   }
 }
 
-async function loadQaShowcase() {
-  if (STATE._qaShowcaseLoaded) return;
-  STATE._qaShowcaseLoaded = true;
+async function loadQaShowcase(forceShuffle = false) {
   try {
-    const data = await apiGet('/api/qa/showcase-players');
-    const groups = data.groups || [];
+    if (!STATE._qaShowcaseGroups) {
+      const data = await apiGet('/api/qa/showcase-players');
+      STATE._qaShowcaseGroups = data.groups || [];
+    }
+    const groups = STATE._qaShowcaseGroups || [];
     if (!groups.length) return;
-    const renderBox = (mode) => `
-      <div style="background:#FFFBEB; border:1.5px solid #F59E0B; border-radius:12px; padding:12px 14px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-            <span style="background:#D97706; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:6px;">샘플데이터 · 검수용</span>
-            <strong style="font-size:13.5px; color:#78350F;">종별 영상 타임라인 + 반코트 샷차트 완비 선수 (각 2명)</strong>
-          </div>
-          <span style="font-size:11.5px; color:#92400E;">기존 순위 데이터와 구분된 검수 전용 바로가기</span>
+
+    const pickFor = (cat) => {
+      if (cat && cat !== '전체') {
+        const g = groups.find(x => x.category === cat);
+        return { label: `${cat} 검수 샘플 2명`, list: g ? g.players.slice(0, 2) : [] };
+      }
+      if (forceShuffle || !STATE._qaRandPair) {
+        const pool = groups.flatMap(g => g.players.map(p => ({ ...p, category: g.category })));
+        for (let i = pool.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [pool[i], pool[j]] = [pool[j], pool[i]];
+        }
+        STATE._qaRandPair = pool.slice(0, 2);
+      }
+      return { label: '전체 랜덤 검수 샘플 2명', list: STATE._qaRandPair };
+    };
+
+    const renderCompact = (mode, cat) => {
+      const { label, list } = pickFor(cat);
+      if (!list.length) return '';
+      return `<div style="background:#FFFBEB; border:1px solid #FCD34D; border-radius:10px; padding:8px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+          <span style="background:#D97706; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:6px; white-space:nowrap;">샘플데이터</span>
+          <span style="font-size:12px; font-weight:800; color:#92400E; white-space:nowrap;">${esc(label)}</span>
+          ${list.map(p => {
+            const act = mode === 'shot' ? `selectShotPlayer(${p.player_id})` : `openPlayerDetail(${p.player_id})`;
+            return `<button class="chip" style="background:#fff; border-color:#F59E0B; color:#1E293B; font-size:12px; padding:3px 9px;" onclick="${act}">
+              ${cat === '전체' ? `<span style="color:#D97706;font-weight:800;">[${esc(p.category)}]</span> ` : ''}${esc(p.team_name)} #${esc(p.jersey_no)} <strong>${esc(p.name_display)}</strong>
+              <span style="color:#64748B; font-size:11px;">(샷 ${p.shot_loc_cnt} · 영상 ${p.vid_ev_cnt})</span>
+            </button>`;
+          }).join('')}
         </div>
-        <div style="display:flex; flex-direction:column; gap:6px;">
-          ${groups.map(g => `
-            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-              <span class="${catTagClass(g.category)}" style="min-width:74px; text-align:center;">${esc(g.category)}</span>
-              ${g.players.map(p => {
-                const act = mode === 'shot' ? `selectShotPlayer(${p.player_id})` : `openPlayerDetail(${p.player_id})`;
-                return `<button class="chip" style="background:#fff; border-color:#FCD34D; color:#1E293B; font-size:12px; padding:4px 9px;" onclick="${act}">
-                  <strong style="color:#D97706;">[샘플]</strong> ${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)}
-                  <span style="color:#64748B; font-size:11px;">(샷 ${p.shot_loc_cnt} · 영상 ${p.vid_ev_cnt}장면)</span>
-                </button>`;
-              }).join('')}
-            </div>`).join('')}
-        </div>
+        ${cat === '전체' ? `<button class="btn-ghost btn-sm" style="height:26px;font-size:11.5px;" onclick="loadQaShowcase(true)">🎲 다른 샘플</button>` : ''}
       </div>`;
+    };
+
+    const rpCat = document.getElementById('rp-cat')?.value || '전체';
+    const rscCat = document.getElementById('rsc-cat')?.value || '전체';
     const elP = document.getElementById('qa-showcase-players');
     const elS = document.getElementById('qa-showcase-shot');
-    if (elP) elP.innerHTML = renderBox('player');
-    if (elS) elS.innerHTML = renderBox('shot');
+    if (elP) elP.innerHTML = renderCompact('player', rpCat);
+    if (elS) elS.innerHTML = renderCompact('shot', rscCat);
   } catch (e) {}
 }
 
