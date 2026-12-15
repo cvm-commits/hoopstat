@@ -700,7 +700,7 @@ async function openTournamentBracket(name) {
   if (!data.rounds || !data.rounds.length) { wrap.style.display = 'none'; return; }
   wrap.style.display = 'block';
   wrap.innerHTML = `
-    <div style="padding:14px; border:1.5px solid var(--ink); border-radius:12px; background:#fff;">
+    <div style="padding:14px; border:1px solid var(--line-strong); border-radius:12px; background:var(--surface);">
       <div class="sec-head" style="margin-bottom:10px;">
         <div>
           <strong style="font-size:15px;">🏆 ${esc(data.tournament)} — 대진표 · 라운드별 매치업</strong>
@@ -714,7 +714,7 @@ async function openTournamentBracket(name) {
             <div style="font-size:12px; font-weight:800; color:var(--accent); margin-bottom:8px;">${esc(rd.label)} (${rd.games.length})</div>
             ${rd.games.slice(0, 6).map(g => {
               const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
-              return `<div onclick="openGameDetail(${g.id})" style="background:#fff; border:1px solid var(--line); border-radius:7px; padding:7px 9px; margin-bottom:6px; cursor:pointer; font-size:12px;">
+              return `<div onclick="openGameDetail(${g.id})" style="background:var(--surface); border:1px solid var(--line); border-radius:7px; padding:7px 9px; margin-bottom:6px; cursor:pointer; font-size:12px;">
                 <div style="display:flex; justify-content:space-between; font-weight:${aW?'800':'500'}; color:${aW?'var(--ink)':'var(--ink-2)'};"><span>${esc(g.team_a)}</span><span>${g.score_a}</span></div>
                 <div style="display:flex; justify-content:space-between; font-weight:${bW?'800':'500'}; color:${bW?'var(--ink)':'var(--ink-2)'}; margin-top:2px;"><span>${esc(g.team_b)}</span><span>${g.score_b}</span></div>
               </div>`;
@@ -950,15 +950,15 @@ async function loadQaShowcase(forceShuffle = false) {
     const renderCompact = (mode, cat) => {
       const { label, list } = pickFor(cat);
       if (!list.length) return '';
-      return `<div style="background:#FFFBEB; border:1px solid #FCD34D; border-radius:10px; padding:8px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+      return `<div style="background:rgba(232,108,44,0.10); border:1px solid rgba(232,108,44,0.35); border-radius:10px; padding:8px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
         <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-          <span style="background:#D97706; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:6px; white-space:nowrap;">샘플데이터</span>
-          <span style="font-size:12px; font-weight:800; color:#92400E; white-space:nowrap;">${esc(label)}</span>
+          <span style="background:#E86C2C; color:#08090C; font-size:11px; font-weight:900; padding:2px 7px; border-radius:6px; white-space:nowrap;">샘플데이터</span>
+          <span style="font-size:12px; font-weight:800; color:#FDBA74; white-space:nowrap;">${esc(label)}</span>
           ${list.map(p => {
             const act = mode === 'shot' ? `selectShotPlayer(${p.player_id})` : `openPlayerDetail(${p.player_id})`;
-            return `<button class="chip" style="background:#fff; border-color:#F59E0B; color:#1E293B; font-size:12px; padding:3px 9px;" onclick="${act}">
-              ${cat === '전체' ? `<span style="color:#D97706;font-weight:800;">[${esc(p.category)}]</span> ` : ''}${esc(p.team_name)} #${esc(p.jersey_no)} <strong>${esc(p.name_display)}</strong>
-              <span style="color:#64748B; font-size:11px;">(샷 ${p.shot_loc_cnt} · 영상 ${p.vid_ev_cnt})</span>
+            return `<button class="chip" style="background:#161920; border-color:rgba(232,108,44,0.45); color:#F4F5F7; font-size:12px; padding:3px 9px;" onclick="${act}">
+              ${cat === '전체' ? `<span style="color:#FB923C;font-weight:800;">[${esc(p.category)}]</span> ` : ''}${esc(p.team_name)} #${esc(p.jersey_no)} <strong>${esc(p.name_display)}</strong>
+              <span style="color:#9EA5B0; font-size:11px;">(샷 ${p.shot_loc_cnt} · 영상 ${p.vid_ev_cnt})</span>
             </button>`;
           }).join('')}
         </div>
@@ -1599,24 +1599,24 @@ function renderShotChartInto(evs, svgMountId, tableMountId, playerMeta) {
     : '';
 
   document.getElementById(svgMountId).innerHTML = `
-    <svg viewBox="0 0 360 280" style="width:100%; max-width:400px; background:#F8FAFC; border:1px solid #E5E8EB; border-radius:10px;">
-      <rect x="10" y="10" width="340" height="260" fill="none" stroke="#94A3B8" stroke-width="2"/>
-      <rect x="125" y="10" width="110" height="110" fill="${zFill('페인트존')}" stroke="#94A3B8" stroke-width="1.5"/>
-      <path d="M 35 10 L 35 105 A 145 145 0 0 0 325 105 L 325 10" fill="none" stroke="#94A3B8" stroke-width="1.8"/>
-      <circle cx="180" cy="40" r="9" fill="none" stroke="#E8501A" stroke-width="2"/>
+    <svg viewBox="0 0 360 280" style="width:100%; max-width:400px; background:#0B0D11; border:1px solid rgba(255,255,255,0.12); border-radius:10px;">
+      <rect x="10" y="10" width="340" height="260" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.8"/>
+      <rect x="125" y="10" width="110" height="110" fill="${zFill('페인트존')}" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+      <path d="M 35 10 L 35 105 A 145 145 0 0 0 325 105 L 325 10" fill="none" stroke="rgba(255,255,255,0.26)" stroke-width="1.8"/>
+      <circle cx="180" cy="40" r="9" fill="none" stroke="#E86C2C" stroke-width="2.2"/>
       ${dots}
       ${zBadge('페인트존', 180, 114)}
       ${zBadge('미들레인지', 180, 162)}
       ${zBadge('3점 탑', 180, 246)}
       ${emptyOverlay}
     </svg>
-    <div class="sec-sub" style="margin-top:6px;">● 성공(오렌지) · × 실패(회색) · 영상 위치 확인 <strong>${locShots.length}개</strong>${unkTotal > 0 ? ` · 위치 미상(기록지) <strong>${unkTotal}개</strong>` : ''}</div>`;
+    <div class="sec-sub" style="margin-top:6px;">● 성공(앰버) · × 실패(실버) · 영상 위치 확인 <strong>${locShots.length}개</strong>${unkTotal > 0 ? ` · 위치 미상(기록지) <strong>${unkTotal}개</strong>` : ''}</div>`;
 
   const hdr = playerMeta ? `<div style="margin-bottom:10px; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-size:13px;">
     <strong>#${esc(playerMeta.jersey_no)} ${esc(playerMeta.name_display)}</strong> · ${esc(playerMeta.team_name)} (${esc(playerMeta.category)}) · 야투 <strong>${esc(playerMeta.fg_str)}</strong> · 3점 <strong>${esc(playerMeta.fg3_str)}</strong>
   </div>` : '';
   const unkRow = unkTotal > 0
-    ? `<tr style="background:#FFFBEB;"><td class="l"><strong>위치 미상 (기록지 선반영)</strong></td><td>${unkMade} / ${unkTotal} <span style="font-size:11px;color:var(--ink-3);">(2P ${unknown.m2}/${unknown.a2} · 3P ${unknown.m3}/${unknown.a3})</span></td><td class="pts-b">${(unkMade * 100 / unkTotal).toFixed(1)}%</td></tr>`
+    ? `<tr style="background:rgba(232,108,44,0.10);"><td class="l"><strong>위치 미상 (기록지 선반영)</strong></td><td>${unkMade} / ${unkTotal} <span style="font-size:11px;color:var(--ink-3);">(2P ${unknown.m2}/${unknown.a2} · 3P ${unknown.m3}/${unknown.a3})</span></td><td class="pts-b">${(unkMade * 100 / unkTotal).toFixed(1)}%</td></tr>`
     : '';
   document.getElementById(tableMountId).innerHTML = hdr + `
     <table class="box">
