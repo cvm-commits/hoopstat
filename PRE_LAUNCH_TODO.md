@@ -4,6 +4,9 @@
 > 위치: `C:\Users\seoji\.gemini\antigravity\scratch\hoopstat\PRE_LAUNCH_TODO.md`
 
 ## 1. 핵심 기능 개발 (미구현)
+- [ ] **런칭 직전 검색엔진 차단 해제 (`robots.txt` + `noindex`)** *(2026-12-15 추가)*
+  - 현재 상태: 런칭 전 전체 차단 적용 (`Disallow: /`, `X-Robots-Tag: noindex, nofollow`, `<meta name="robots" content="noindex, nofollow">`)
+  - 런칭 시 작업: 메인 페이지 검색 허용(`Allow: /`, `Disallow: /api/` 유지)으로 전환 + 구글 서치콘솔·네이버 서치어드바이저 등록
 - [ ] **하이라이트 자동 편집 기능 개발** *(2026-12-15 추가)*
   - 현재 상태: 개별 장면 타임스탬프(`&t=초`) 바로보기 링크 및 합본 중계 챕터 직통 버튼(`▶ 중계 03:51:07`)만 구현됨
   - 런칭 전 목표: 선수별·경기별 득점/어시스트/클러치 장면 구간을 자동으로 잘라 1편짜리 하이라이트 릴로 이어 붙이거나, 전용 하이라이트 연속 재생 플레이어 구현

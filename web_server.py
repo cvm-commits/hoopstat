@@ -120,6 +120,11 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
             )
 
     response = await call_next(request)
+    # 런칭 전 검색엔진 색인 완전 차단 헤더
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    # 홈 진입 시 초경량 방문자 기록 (비동기 스레드, 응답 지연 0ms, IP 원문 미저장)
+    if request.method == "GET" and response.status_code == 200 and path in ("/", "/api/overview"):
+        _record_visitor_async(request, path)
     if request.method == "GET" and response.status_code == 200:
         if path == "/":
             response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300, stale-while-revalidate=1800"
@@ -129,6 +134,142 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
         elif path.startswith("/static/"):
             response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400"
     return response
+
+
+_VISITOR_TABLE_READY = False
+_VISITOR_SEEN_LOCK = threading.Lock()
+_VISITOR_SEEN_DAY: str = ""
+_VISITOR_SEEN_SET: set[str] = set()
+
+
+def _ensure_visitor_table(conn):
+    global _VISITOR_TABLE_READY
+    if _VISITOR_TABLE_READY:
+        return
+    is_pg = bool(os.environ.get("DATABASE_URL", "").strip())
+    pk = "SERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS visitor_hits (
+            id {pk},
+            visit_date TEXT NOT NULL,
+            visitor_hash TEXT NOT NULL,
+            device_type TEXT DEFAULT 'desktop',
+            referrer TEXT DEFAULT '',
+            path TEXT DEFAULT '/',
+            hits INTEGER DEFAULT 1,
+            last_seen TEXT NOT NULL,
+            UNIQUE(visit_date, visitor_hash)
+        )
+        """
+    )
+    conn.commit()
+    _VISITOR_TABLE_READY = True
+
+
+def _record_visitor_async(request: Request, path: str):
+    """방문자 IP는 원문 저장 없이 일별 해시(12자)로만 익명 집계한다."""
+    try:
+        ip = _client_ip(request)
+        ua = (request.headers.get("user-agent") or "").lower()
+        ref = (request.headers.get("referer") or "").strip()[:160]
+        if any(k in ref for k in ("hoopstat.web.app", "run.app", "localhost")):
+            ref = ""
+        if any(k in ua for k in ("bot", "crawl", "spider", "slurp", "headless", "curl", "python")):
+            dev = "bot"
+        elif any(k in ua for k in ("mobile", "android", "iphone", "ipad")):
+            dev = "mobile"
+        else:
+            dev = "desktop"
+        today = datetime.now().strftime("%Y-%m-%d")
+        now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        vhash = hashlib.sha256(f"{today}|{ip}|hs-visit".encode("utf-8")).hexdigest()[:12]
+
+        # 같은 날 같은 방문자는 메모리에서 1차 필터링해 DB 쓰기 부하 최소화
+        is_first_in_mem = False
+        with _VISITOR_SEEN_LOCK:
+            global _VISITOR_SEEN_DAY
+            if _VISITOR_SEEN_DAY != today:
+                _VISITOR_SEEN_DAY = today
+                _VISITOR_SEEN_SET.clear()
+            if vhash not in _VISITOR_SEEN_SET:
+                _VISITOR_SEEN_SET.add(vhash)
+                is_first_in_mem = True
+        if not is_first_in_mem and path != "/":
+            return
+
+        def _bg_write():
+            try:
+                conn = db.get_connection()
+                _ensure_visitor_table(conn)
+                conn.execute(
+                    """
+                    INSERT INTO visitor_hits (visit_date, visitor_hash, device_type, referrer, path, hits, last_seen)
+                    VALUES (?, ?, ?, ?, ?, 1, ?)
+                    ON CONFLICT(visit_date, visitor_hash) DO UPDATE SET
+                        hits = visitor_hits.hits + 1,
+                        last_seen = excluded.last_seen,
+                        referrer = CASE WHEN visitor_hits.referrer = '' THEN excluded.referrer ELSE visitor_hits.referrer END
+                    """,
+                    (today, vhash, dev, ref, path[:40], now_s),
+                )
+                conn.commit()
+                conn.close()
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg_write, daemon=True).start()
+    except Exception:
+        pass
+
+
+@app.get("/api/admin/visitors")
+def api_admin_visitors(pin: str = ""):
+    """관리자 전용 자체 방문자 통계 조회 API (개인정보 IP 미포함, 익명 해시 집계)."""
+    if str(pin or "").strip() != ADMIN_PIN:
+        raise HTTPException(status_code=403, detail="인증 실패")
+    conn = db.get_connection()
+    _ensure_visitor_table(conn)
+    today = datetime.now().strftime("%Y-%m-%d")
+    t_row = conn.execute(
+        "SELECT COUNT(*) AS u, COALESCE(SUM(hits), 0) AS h FROM visitor_hits WHERE visit_date = ?",
+        (today,),
+    ).fetchone()
+    all_row = conn.execute(
+        "SELECT COUNT(*) AS u, COALESCE(SUM(hits), 0) AS h FROM visitor_hits"
+    ).fetchone()
+    daily = conn.execute(
+        """
+        SELECT visit_date,
+               COUNT(*) AS unique_visitors,
+               COALESCE(SUM(hits), 0) AS total_hits,
+               SUM(CASE WHEN device_type='mobile' THEN 1 ELSE 0 END) AS mobile,
+               SUM(CASE WHEN device_type='desktop' THEN 1 ELSE 0 END) AS desktop,
+               SUM(CASE WHEN device_type='bot' THEN 1 ELSE 0 END) AS bot
+        FROM visitor_hits
+        GROUP BY visit_date
+        ORDER BY visit_date DESC
+        LIMIT 14
+        """
+    ).fetchall()
+    recent = conn.execute(
+        """
+        SELECT visit_date, visitor_hash, device_type, referrer, hits, last_seen
+        FROM visitor_hits
+        ORDER BY last_seen DESC
+        LIMIT 20
+        """
+    ).fetchall()
+    conn.close()
+    return {
+        "today": today,
+        "today_unique": int(t_row["u"] or 0),
+        "today_hits": int(t_row["h"] or 0),
+        "total_unique_days": int(all_row["u"] or 0),
+        "total_hits": int(all_row["h"] or 0),
+        "daily_14d": [dict(r) for r in daily],
+        "recent": [dict(r) for r in recent],
+    }
 
 
 @app.post("/api/admin/schedules/sync")
@@ -145,13 +286,12 @@ def api_admin_schedules_sync(body: dict, mode: str = "full"):
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
 def robots_txt():
-    """검색엔진 메인 페이지 색인은 허용하되 /api/ 자동화 수집은 명시적으로 금지한다."""
+    """런칭 전 검색엔진 및 자동화 봇 전체 차단."""
     return (
         "User-agent: *\n"
-        "Allow: /\n"
-        "Disallow: /api/\n"
+        "Disallow: /\n"
+        "# Pre-launch mode: search engine indexing is temporarily disabled.\n"
         "# HoopStat DB is protected under Korean Copyright Act Art. 93 and UCPA.\n"
-        "# Automated scraping, bulk downloading, and commercial redistribution are prohibited.\n"
     )
 
 
