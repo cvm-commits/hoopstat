@@ -535,42 +535,76 @@ async function loadGames(append = false) {
       }
     });
 
-    // 코덱스 시안 스타일 달력 하단 1줄 요약 (선택 날짜 지난 경기 / 다가오는 일정 명확히 구분)
+    // 날짜 문자열('2026-12-19 ~ 12-20' 등)을 '12월 19일 ~ 20일' 형태로 변환 (연도 제거)
+    const fmtKrDate = (raw) => {
+      const m = String(raw || '').match(/(\d{4})-(\d{2})-(\d{2})(?:\s*~\s*(?:(\d{4})-)?(\d{2})-(\d{2}))?/);
+      if (!m) return String(raw || '');
+      const sm = parseInt(m[2], 10), sd = parseInt(m[3], 10);
+      if (!m[5]) return `${sm}월 ${sd}일`;
+      const em = parseInt(m[5], 10), ed = parseInt(m[6], 10);
+      return sm === em ? `${sm}월 ${sd}일 ~ ${ed}일` : `${sm}월 ${sd}일 ~ ${em}월 ${ed}일`;
+    };
+
+    // 달력 하단 요약 + 같은 날짜 여러 대회 펼쳐보기 지원
     const upBox = document.getElementById('upcoming-strip');
     if (upBox) {
       const selDate = STATE.selectedDate;
       const selTours = selDate && STATE.dateToursMap ? (STATE.dateToursMap[selDate] || []) : [];
       const selUp = selDate && STATE.upcomingDatesMap ? (STATE.upcomingDatesMap[selDate] || []) : [];
+
+      const renderFootWithExpand = (badgeHtml, dateLabel, isUp, items, rightBtnHtml) => {
+        const first = items[0];
+        const extra = items.slice(1);
+        const expandBtn = extra.length > 0
+          ? `<button class="ccf-expand-btn" id="ccf-expand-btn" onclick="toggleDayEventsList(${extra.length})">+${extra.length}개 펼쳐보기 ▾</button>`
+          : '';
+        const extraHtml = extra.length > 0
+          ? `<div class="ccf-extra-list" id="cal-day-extra-list" style="display:none;">
+              ${extra.map(it => `<div class="ccf-extra-row">
+                <span class="${catTagClass(it.category)}">${esc(it.category || (isUp ? '예정' : '대회'))}</span>
+                <span class="ccf-extra-title">${esc(it.tournament)}</span>
+                ${it.date ? `<span class="ccf-extra-date">${esc(fmtKrDate(it.date))}</span>` : ''}
+              </div>`).join('')}
+            </div>`
+          : '';
+        upBox.innerHTML = `<div class="ccf-main-row">
+          <div class="ccf-left">
+            ${badgeHtml}
+            <strong class="ccf-date ${isUp ? 'upcoming' : ''}">${esc(dateLabel)}</strong>
+            <span class="${catTagClass(first.category)}">${esc(first.category || (isUp ? '예정' : '대회'))}</span>
+            <span class="ccf-title">${esc(first.tournament)}</span>
+          </div>
+          <div class="ccf-right">
+            ${expandBtn}
+            ${rightBtnHtml}
+          </div>
+        </div>${extraHtml}`;
+      };
+
       if (selDate && selUp.length) {
-        const u = selUp[0];
-        const mmdd = `${parseInt(selDate.slice(5, 7), 10)}월 ${parseInt(selDate.slice(8, 10), 10)}일`;
-        upBox.innerHTML = `<div class="ccf-left">
-          <span class="ccf-badge upcoming">다가오는 일정</span>
-          <strong class="ccf-date upcoming">${mmdd}</strong>
-          <span class="${catTagClass(u.category)}">${esc(u.category || '예정')}</span>
-          <span class="ccf-title">${esc(u.tournament)}</span>
-        </div>
-        <button class="ccf-link" onclick="selectDate(null)">전체 보기 ›</button>`;
+        const mmdd = fmtKrDate(selDate);
+        renderFootWithExpand(
+          `<span class="ccf-badge upcoming">다가오는 일정</span>`,
+          mmdd, true, selUp,
+          `<button class="ccf-link" onclick="selectDate(null)">전체 보기 ›</button>`
+        );
       } else if (selDate && selTours.length) {
-        const t0 = selTours[0];
-        const mmdd = `${parseInt(selDate.slice(5, 7), 10)}월 ${parseInt(selDate.slice(8, 10), 10)}일`;
+        const mmdd = fmtKrDate(selDate);
         const dCnt = STATE.datesMap[selDate] || 0;
-        upBox.innerHTML = `<div class="ccf-left">
-          <span class="ccf-badge past">지난 경기 ${dCnt}건</span>
-          <strong class="ccf-date">${mmdd}</strong>
-          <span class="${catTagClass(t0.category)}">${esc(t0.category || '대회')}</span>
-          <span class="ccf-title">${esc(t0.tournament)}${selTours.length > 1 ? ` 외 ${selTours.length - 1}개 대회` : ''}</span>
-        </div>
-        <button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">경기 보기 ›</button>`;
+        renderFootWithExpand(
+          `<span class="ccf-badge past">지난 경기 ${dCnt}건</span>`,
+          mmdd, false, selTours,
+          `<button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">경기 보기 ›</button>`
+        );
       } else if (data.upcoming_schedule && data.upcoming_schedule.length) {
-        const u = data.upcoming_schedule[0];
-        upBox.innerHTML = `<div class="ccf-left">
-          <span class="ccf-badge upcoming">다가오는 일정</span>
-          <strong class="ccf-date upcoming">${esc(u.date)}</strong>
-          <span class="${catTagClass(u.category)}">${esc(u.category || '예정')}</span>
-          <span class="ccf-title">${esc(u.tournament)}</span>
-        </div>
-        <button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">최근 경기 ›</button>`;
+        const firstDateKey = String(data.upcoming_schedule[0].date || '').slice(0, 10);
+        const sameDayList = data.upcoming_schedule.filter(x => String(x.date || '').slice(0, 10) === firstDateKey);
+        const showList = sameDayList.length > 1 ? sameDayList : data.upcoming_schedule.slice(0, 6);
+        renderFootWithExpand(
+          `<span class="ccf-badge upcoming">다가오는 일정</span>`,
+          fmtKrDate(showList[0].date), true, showList,
+          `<button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">최근 경기 ›</button>`
+        );
       }
     }
 
@@ -734,6 +768,15 @@ function shiftMonth(delta) {
   if (STATE.calMonth > 12) { STATE.calMonth = 1; STATE.calYear++; }
   renderCalendar();
 }
+function toggleDayEventsList(extraCnt) {
+  const list = document.getElementById('cal-day-extra-list');
+  const btn = document.getElementById('ccf-expand-btn');
+  if (!list) return;
+  const open = list.style.display === 'none';
+  list.style.display = open ? 'flex' : 'none';
+  if (btn) btn.textContent = open ? '접기 ▴' : `+${extraCnt}개 펼쳐보기 ▾`;
+}
+
 function toggleMobileCalendar() {
   const grid = document.getElementById('cal-grid');
   const btn = document.getElementById('btn-cal-toggle');
@@ -747,9 +790,9 @@ function renderCalendar() {
   const gridEl = document.getElementById('cal-grid');
   if (window.innerWidth <= 768 && !STATE._mobileCalInit) {
     STATE._mobileCalInit = true;
-    if (gridEl) gridEl.classList.add('mobile-collapsed');
+    if (gridEl) gridEl.classList.remove('mobile-collapsed');
     const btn = document.getElementById('btn-cal-toggle');
-    if (btn) btn.textContent = '달력 펼치기 ▾';
+    if (btn) btn.textContent = '달력 접기 ▴';
   }
   const firstDow = new Date(STATE.calYear, STATE.calMonth - 1, 1).getDay();
   const daysInMonth = new Date(STATE.calYear, STATE.calMonth, 0).getDate();

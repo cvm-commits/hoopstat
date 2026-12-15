@@ -1047,3 +1047,38 @@ table.box tbody tr:hover { background: rgba(255, 255, 255, 0.05); }
   filter: brightness(0);
   opacity: 1;
 }
+
+
+/* ==================== Calendar Multi-Event Expandable Footer (2026-12-15) ==================== */
+.codex-cal-foot {
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+}
+.ccf-main-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+}
+.ccf-right {
+  display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0;
+}
+.ccf-expand-btn {
+  height: 26px; padding: 0 9px; border-radius: 6px;
+  background: rgba(232, 108, 44, 0.14);
+  border: 1px solid rgba(232, 108, 44, 0.42);
+  color: #FDBA74; font: inherit; font-size: 11.5px; font-weight: 800;
+  cursor: pointer; white-space: nowrap;
+}
+.ccf-expand-btn:hover { background: rgba(232, 108, 44, 0.24); }
+.ccf-extra-list {
+  display: flex; flex-direction: column; gap: 6px;
+  padding-top: 8px; border-top: 1px dashed var(--line);
+}
+.ccf-extra-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 10px; border-radius: 8px;
+  background: #14171D; border: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.ccf-extra-title { color: var(--ink); font-weight: 700; flex: 1; min-width: 120px; }
+.ccf-extra-date { color: var(--ink-3); font-size: 11.5px; font-weight: 700; white-space: nowrap; }
