@@ -4,10 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=20261214c">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="/static/styles.css?v=20261215a">
 </head>
 <body>
 
@@ -79,6 +78,11 @@
                   <button class="btn-ghost btn-sm" onclick="selectDate(null)" style="margin-left:4px;">전체</button>
                   <button class="btn-primary btn-sm mobile-cal-toggle" id="btn-cal-toggle" onclick="toggleMobileCalendar()" style="display:none;">달력 펼치기 ▾</button>
                 </div>
+              </div>
+              <div class="cal-legend">
+                <span><i class="lg-dot past"></i>지난 경기 (완료)</span>
+                <span><i class="lg-dot upcoming"></i>다가오는 일정 (예정)</span>
+                <span><i class="lg-dot sel"></i>선택됨</span>
               </div>
               <div class="cal-grid codex-cal" id="cal-grid"></div>
               <div id="upcoming-strip" class="codex-cal-foot"></div>
@@ -798,6 +802,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261214f"></script>
+<script src="/static/app.js?v=20261215a"></script>
 </body>
 </html>

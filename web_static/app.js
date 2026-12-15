@@ -283,6 +283,23 @@ window.addEventListener('popstate', async (ev) => {
   switchView(st.view || 'games', { fromPop: true });
 });
 
+function ensureLeafletLoaded() {
+  if (window.L) return Promise.resolve();
+  if (window._leafletPromise) return window._leafletPromise;
+  window._leafletPromise = new Promise((resolve, reject) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    document.head.appendChild(css);
+    const sc = document.createElement('script');
+    sc.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    sc.onload = () => resolve();
+    sc.onerror = reject;
+    document.head.appendChild(sc);
+  });
+  return window._leafletPromise;
+}
+
 /* ==================== 뷰 전환 ==================== */
 function switchView(name, opts = {}) {
   if (STATE.view !== 'player') STATE.prevView = STATE.view;
@@ -302,8 +319,10 @@ function switchView(name, opts = {}) {
   }
   if (name === 'rankings' && !opts.silent) loadPlayerRankings();
   if (name === 'map') {
-    onMapTypeChange();
-    setTimeout(() => { if (STATE.leafletMap) STATE.leafletMap.invalidateSize(); }, 180);
+    ensureLeafletLoaded().then(() => {
+      onMapTypeChange();
+      setTimeout(() => { if (STATE.leafletMap) STATE.leafletMap.invalidateSize(); }, 180);
+    });
   }
   if (name === 'upload') populateUploadGameSelect();
   if (name === 'admin') { loadAdminMerges('대기'); loadAdminCorrections(); }
@@ -321,6 +340,8 @@ async function initApp() {
     }
   });
 
+  // 홈탭 초고속 로딩: /api/overview 와 /api/games 를 순차 대기가 아닌 병렬(Promise.all)로 동시 호출!
+  const gamesPromise = loadGames();
   const ov = await apiGet('/api/overview');
   document.getElementById('ticker-count').textContent = `${ov.kpi.games}경기`;
   document.getElementById('hero-kpi-line').textContent =
@@ -375,7 +396,7 @@ async function initApp() {
   const urlParams = new URLSearchParams(window.location.search);
   const qpPid = urlParams.get('player_id');
   const hash = (window.location.hash || '').replace(/^#/, '');
-  await loadGames();
+  await gamesPromise;
   if (qpPid && /^\d+$/.test(qpPid)) {
     openPlayerDetail(parseInt(qpPid, 10));
   } else if (hash.startsWith('game/')) {
@@ -497,37 +518,59 @@ async function loadGames(append = false) {
     STATE.dateToursMap = data.date_tournaments || {};
     (data.dates || []).forEach(d => { STATE.datesMap[d.date] = d.count; });
 
-    // 코덱스 시안 스타일 달력 하단 1줄 요약 (선택 날짜 대회 또는 다가오는 공식 일정)
+    // 다가오는 예정 일정 날짜(범위 포함: 예 2026-12-19 ~ 12-20)를 달력 마킹용 맵으로 확장
+    STATE.upcomingDatesMap = {};
+    (data.upcoming || []).forEach(u => {
+      if (u.date) (STATE.upcomingDatesMap[u.date.slice(0, 10)] ||= []).push({ tournament: `${u.tournament} (${u.team_a} vs ${u.team_b})`, category: u.category, status: '예정', id: u.id });
+    });
+    (data.upcoming_schedule || []).forEach(u => {
+      const m = String(u.date || '').match(/(\d{4}-\d{2}-\d{2})(?:\s*~\s*(?:(\d{4})-)?(\d{2}-\d{2}))?/);
+      if (!m) return;
+      const startD = new Date(m[1] + 'T00:00:00');
+      const endStr = m[3] ? `${m[2] || m[1].slice(0, 4)}-${m[3]}` : m[1];
+      const endD = new Date(endStr + 'T00:00:00');
+      for (let dt = new Date(startD), guard = 0; dt <= endD && guard < 15; dt.setDate(dt.getDate() + 1), guard++) {
+        const key = `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`;
+        (STATE.upcomingDatesMap[key] ||= []).push(u);
+      }
+    });
+
+    // 코덱스 시안 스타일 달력 하단 1줄 요약 (선택 날짜 지난 경기 / 다가오는 일정 명확히 구분)
     const upBox = document.getElementById('upcoming-strip');
     if (upBox) {
       const selDate = STATE.selectedDate;
       const selTours = selDate && STATE.dateToursMap ? (STATE.dateToursMap[selDate] || []) : [];
-      if (selDate && selTours.length) {
-        const t0 = selTours[0];
+      const selUp = selDate && STATE.upcomingDatesMap ? (STATE.upcomingDatesMap[selDate] || []) : [];
+      if (selDate && selUp.length) {
+        const u = selUp[0];
         const mmdd = `${parseInt(selDate.slice(5, 7), 10)}월 ${parseInt(selDate.slice(8, 10), 10)}일`;
         upBox.innerHTML = `<div class="ccf-left">
+          <span class="ccf-badge upcoming">다가오는 일정</span>
+          <strong class="ccf-date upcoming">${mmdd}</strong>
+          <span class="${catTagClass(u.category)}">${esc(u.category || '예정')}</span>
+          <span class="ccf-title">${esc(u.tournament)}</span>
+        </div>
+        <button class="ccf-link" onclick="selectDate(null)">전체 보기 ›</button>`;
+      } else if (selDate && selTours.length) {
+        const t0 = selTours[0];
+        const mmdd = `${parseInt(selDate.slice(5, 7), 10)}월 ${parseInt(selDate.slice(8, 10), 10)}일`;
+        const dCnt = STATE.datesMap[selDate] || 0;
+        upBox.innerHTML = `<div class="ccf-left">
+          <span class="ccf-badge past">지난 경기 ${dCnt}건</span>
           <strong class="ccf-date">${mmdd}</strong>
           <span class="${catTagClass(t0.category)}">${esc(t0.category || '대회')}</span>
           <span class="ccf-title">${esc(t0.tournament)}${selTours.length > 1 ? ` 외 ${selTours.length - 1}개 대회` : ''}</span>
         </div>
         <button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">경기 보기 ›</button>`;
-      } else if (data.upcoming && data.upcoming.length) {
-        const u = data.upcoming[0];
-        const mmdd = `${parseInt(u.date.slice(5, 7), 10)}월 ${parseInt(u.date.slice(8, 10), 10)}일`;
-        upBox.innerHTML = `<div class="ccf-left">
-          <strong class="ccf-date">${mmdd}</strong>
-          <span class="${catTagClass(u.category)}">${esc(u.category || '예정')}</span>
-          <span class="ccf-title">${esc(u.tournament)} · ${esc(u.team_a)} vs ${esc(u.team_b)}</span>
-        </div>
-        <button class="ccf-link" onclick="openGameDetail(${u.id})">경기 보기 ›</button>`;
       } else if (data.upcoming_schedule && data.upcoming_schedule.length) {
         const u = data.upcoming_schedule[0];
         upBox.innerHTML = `<div class="ccf-left">
-          <strong class="ccf-date">${esc(u.date)}</strong>
+          <span class="ccf-badge upcoming">다가오는 일정</span>
+          <strong class="ccf-date upcoming">${esc(u.date)}</strong>
           <span class="${catTagClass(u.category)}">${esc(u.category || '예정')}</span>
-          <span class="ccf-title">${esc(u.tournament)} <em style="color:var(--accent);font-style:normal;font-size:12px;">(${esc(u.status)})</em></span>
+          <span class="ccf-title">${esc(u.tournament)}</span>
         </div>
-        <button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">경기 보기 ›</button>`;
+        <button class="ccf-link" onclick="document.getElementById('games-grid').scrollIntoView({behavior:'smooth'})">최근 경기 ›</button>`;
       }
     }
 
@@ -710,19 +753,28 @@ function renderCalendar() {
   }
   const firstDow = new Date(STATE.calYear, STATE.calMonth - 1, 1).getDay();
   const daysInMonth = new Date(STATE.calYear, STATE.calMonth, 0).getDate();
+  const todayIso = new Date().toISOString().slice(0, 10);
   let html = ['일','월','화','수','목','금','토'].map((d, idx) => `<div class="cal-dow ${idx===0?'sun':(idx===6?'sat':'')}">${d}</div>`).join('');
   for (let i = 0; i < firstDow; i++) html += `<span class="cal-day empty"></span>`;
   for (let d = 1; d <= daysInMonth; d++) {
     const ds = `${STATE.calYear}-${String(STATE.calMonth).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const cnt = STATE.datesMap[ds] || 0;
+    const upList = (STATE.upcomingDatesMap && STATE.upcomingDatesMap[ds]) || [];
     const tours = (STATE.dateToursMap && STATE.dateToursMap[ds]) || [];
     const dow = (firstDow + d - 1) % 7;
     const dowCls = dow === 0 ? 'sun' : (dow === 6 ? 'sat' : '');
-    const cls = STATE.selectedDate === ds ? 'selected' : (cnt > 0 ? 'has-game' : '');
-    const tip = cnt > 0 ? `${ds} · ${cnt}경기${tours.length ? ' (' + tours.map(t => t.short).join(', ') + ')' : ''}` : ds;
-    html += `<button class="cal-day ${dowCls} ${cls}" title="${esc(tip)}" onclick="selectDate('${ds}')">
+    const isSel = STATE.selectedDate === ds;
+    const isToday = ds === todayIso;
+    const stateCls = isSel ? 'selected' : (upList.length > 0 ? 'has-upcoming' : (cnt > 0 ? 'has-game' : ''));
+    const tip = upList.length > 0
+      ? `${ds} · 다가오는 일정: ${upList.map(u => u.tournament).join(', ')}`
+      : (cnt > 0 ? `${ds} · 지난 경기 ${cnt}건${tours.length ? ' (' + tours.map(t => t.short).join(', ') + ')' : ''}` : ds);
+    const subTag = upList.length > 0
+      ? `<span class="cal-sub-tag up">예정</span>`
+      : (cnt > 0 ? `<span class="cal-sub-tag past">${cnt}경기</span>` : '');
+    html += `<button class="cal-day ${dowCls} ${stateCls} ${isToday ? 'today' : ''}" title="${esc(tip)}" onclick="selectDate('${ds}')">
       <span class="cal-num">${d}</span>
-      ${cnt > 0 ? '<i class="cal-dot"></i>' : ''}
+      ${subTag}
     </button>`;
   }
   document.getElementById('cal-grid').innerHTML = html;

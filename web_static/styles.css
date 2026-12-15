@@ -626,23 +626,46 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 .codex-cal .cal-dow.sun { color: #EF4444; }
 .codex-cal .cal-dow.sat { color: #1B4DFF; }
 
+.cal-legend {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  font-size: 11.5px; font-weight: 700; color: var(--ink-2);
+  margin: -4px 0 10px; padding: 0 2px;
+}
+.cal-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.lg-dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+.lg-dot.past { background: #DBEAFE; border: 1.5px solid #1B4DFF; }
+.lg-dot.upcoming { background: #FFF2ED; border: 1.5px solid #F3651D; }
+.lg-dot.sel { background: #1B4DFF; }
+
 .codex-cal .cal-day {
-  min-height: 36px; height: 36px; padding: 0; border-radius: 10px;
-  border: 0; background: transparent; color: var(--ink);
+  min-height: 44px; height: 44px; padding: 3px 2px; border-radius: 10px;
+  border: 1.5px solid transparent; background: transparent; color: var(--ink);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 2px; cursor: pointer; font: inherit; font-size: 13.5px; font-weight: 600;
-  transition: background .12s, color .12s;
+  gap: 2px; cursor: pointer; font: inherit; font-size: 13px; font-weight: 700;
+  transition: background .12s, color .12s, border-color .12s;
 }
 .codex-cal .cal-day:hover:not(.empty) { background: #F1F5F9; }
 .codex-cal .cal-day.empty { cursor: default; pointer-events: none; }
 .codex-cal .cal-day.sun { color: #EF4444; }
 .codex-cal .cal-day.sat { color: #1B4DFF; }
-.codex-cal .cal-day.has-game { background: #EEF3FF; color: #1B4DFF; font-weight: 800; }
-.codex-cal .cal-day.selected { background: #1B4DFF; color: #fff !important; font-weight: 800; }
-.codex-cal .cal-dot {
-  width: 4px; height: 4px; border-radius: 50%; background: #1B4DFF; display: block;
+.codex-cal .cal-day.today { border-color: #94A3B8; }
+.codex-cal .cal-day.has-game { background: #DBEAFE; border-color: #93C5FD; color: #1E40AF; font-weight: 800; }
+.codex-cal .cal-day.has-upcoming { background: #FFF2ED; border-color: #FB923C; color: #C2410C; font-weight: 800; }
+.codex-cal .cal-day.selected { background: #1B4DFF !important; border-color: #1B4DFF !important; color: #fff !important; font-weight: 800; }
+.cal-sub-tag {
+  font-size: 9.5px; font-weight: 800; line-height: 1; padding: 2px 5px;
+  border-radius: 99px; white-space: nowrap;
 }
-.codex-cal .cal-day.selected .cal-dot { background: #fff; }
+.cal-sub-tag.past { background: #1B4DFF; color: #fff; }
+.cal-sub-tag.up { background: #F3651D; color: #fff; }
+.codex-cal .cal-day.selected .cal-sub-tag { background: rgba(255,255,255,0.24); color: #fff; }
+
+.ccf-badge {
+  font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 99px; white-space: nowrap; flex-shrink: 0;
+}
+.ccf-badge.past { background: #DBEAFE; color: #1E40AF; }
+.ccf-badge.upcoming { background: #FFF2ED; color: #EA580C; border: 1px solid #FDBA74; }
+.ccf-date.upcoming { color: #EA580C; }
 
 .codex-cal-foot {
   margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--line);

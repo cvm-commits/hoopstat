@@ -121,11 +121,13 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
 
     response = await call_next(request)
     if request.method == "GET" and response.status_code == 200:
-        if path.startswith("/api/") and not path.startswith("/api/admin"):
-            response.headers["Cache-Control"] = "public, max-age=30, s-maxage=120"
+        if path == "/":
+            response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300, stale-while-revalidate=1800"
+        elif path.startswith("/api/") and not path.startswith("/api/admin"):
+            response.headers["Cache-Control"] = "public, max-age=60, s-maxage=600, stale-while-revalidate=3600"
             response.headers["X-HoopStat-License"] = "Protected-DB-Art93-No-Bulk-Scraping"
         elif path.startswith("/static/"):
-            response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
+            response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400"
     return response
 
 
@@ -165,7 +167,7 @@ ADMIN_PIN = os.environ.get("HOOPSTAT_ADMIN_PIN", "2026").strip()
 
 # 고속 인메모리 TTL 캐시 (53만 건 집계 응답을 4,000ms -> <5ms로 단축, 쓰기 시 자동 무효화)
 _API_CACHE: dict = {}
-_CACHE_TTL_SEC = 900.0
+_CACHE_TTL_SEC = 1800.0
 _CACHE_LOCK = threading.Lock()
 
 
@@ -228,19 +230,32 @@ def _get_player_stats_map_base() -> dict[int, dict]:
 
 @app.on_event("startup")
 def _warm_cache_on_startup():
-    """서버 기동 직후 백그라운드에서 핵심 조회 캐시를 예열한다."""
+    """서버 기동 직후 및 12분마다 백그라운드에서 핵심 캐시를 미리 갱신해 사용자 요청 시 0ms 캐시 히트를 유지한다."""
+    def _refresh_once():
+        _get_all_games_base()
+        _get_all_tournaments_base()
+        _get_player_stats_map_base()
+        api_overview()
+        api_games()
+        api_player_rankings()
+        api_team_rankings()
+        api_pro_players()
+
     def _bg():
-        try:
-            _get_all_games_base()
-            _get_all_tournaments_base()
-            _get_player_stats_map_base()
-            api_overview()
-            api_games()
-            api_player_rankings()
-            api_team_rankings()
-            api_pro_players()
-        except Exception:
-            pass
+        while True:
+            try:
+                _refresh_once()
+            except Exception:
+                pass
+            time.sleep(720)
+            # 12분마다 백그라운드 갱신 전에 만료 임박 키만 조용히 재계산
+            try:
+                with _CACHE_LOCK:
+                    for k in ("__base_games__", "__base_tournaments__", "overview"):
+                        _API_CACHE.pop(k, None)
+            except Exception:
+                pass
+
     threading.Thread(target=_bg, daemon=True).start()
 
 
