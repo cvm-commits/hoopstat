@@ -6,7 +6,7 @@
 <title>HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="/static/styles.css?v=20261215b">
+<link rel="stylesheet" href="/static/styles.css?v=20261215c">
 </head>
 <body>
 
@@ -688,12 +688,12 @@
     <button class="btn-ghost btn-sm" id="footer-admin-btn" onclick="openAdminModal()">관리자 로그인</button>
   </footer>
 
-  <!-- 모바일 하단 고정 네이티브 탭바 -->
+  <!-- 모바일 하단 고정 네이티브 탭바 (SEO alt 이미지 에셋) -->
   <nav class="mobile-nav" aria-label="모바일 메뉴">
-    <button class="active" data-view="games" onclick="switchView('games')">🏀 경기</button>
-    <button data-view="rankings" onclick="switchView('rankings')">🏆 순위</button>
-    <button data-view="compare" onclick="openProCompare()">⚡ PRO비교</button>
-    <button data-view="map" onclick="switchView('map')">📍 팀지도</button>
+    <button class="active" data-view="games" onclick="switchView('games')"><img src="/static/icons/games.svg" alt="경기 일정" width="16" height="16" class="mnav-ico"><span>경기</span></button>
+    <button data-view="rankings" onclick="switchView('rankings')"><img src="/static/icons/rankings.svg" alt="선수 순위 및 기록" width="16" height="16" class="mnav-ico"><span>순위</span></button>
+    <button data-view="compare" onclick="openProCompare()"><img src="/static/icons/compare.svg" alt="KBL 프로 스탯 비교" width="16" height="16" class="mnav-ico"><span>PRO비교</span></button>
+    <button data-view="map" onclick="switchView('map')"><img src="/static/icons/map.svg" alt="전국 농구팀 지도" width="16" height="16" class="mnav-ico"><span>팀지도</span></button>
   </nav>
 
   <!-- 관리자 PIN 모달 -->
@@ -802,6 +802,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261215b"></script>
+<script src="/static/app.js?v=20261215c"></script>
 </body>
 </html>

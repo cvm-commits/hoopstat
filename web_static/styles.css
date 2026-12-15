@@ -960,3 +960,90 @@ table.box tbody tr:hover { background: rgba(255, 255, 255, 0.05); }
   body, .card, .codex-game-card, table.box td { background: #fff !important; color: #111 !important; box-shadow: none !important; }
   .ticker-bar, .topbar, .mobile-nav, .hero-cta { display: none !important; }
 }
+
+
+/* ==================== GPT v3 Polish: Clean Dot Calendar + Monochrome Emblems + SEO Icon Assets (2026-12-15) ==================== */
+/* Remove muddy brown hero clipart — pure clean editorial obsidian hero */
+.home-hero .art { display: none !important; }
+.home-hero { padding: 28px 34px; }
+
+/* Clean monochrome circular team emblems (replaces garish rainbow shields) */
+.shield-emblem {
+  background: #1B1F27 !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  color: #D4D8E0 !important;
+  clip-path: none !important;
+  border-radius: 50% !important;
+  width: 30px; height: 30px;
+}
+.cgc-team.win .shield-emblem {
+  border-color: rgba(232, 108, 44, 0.55) !important;
+  color: #FFFFFF !important;
+}
+
+/* GPT v3 Clean Dot Calendar (zero cramped mini-pills inside day cells) */
+.codex-cal .cal-day {
+  height: 44px; min-height: 44px; border-radius: 10px;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  color: var(--ink) !important;
+  position: relative; gap: 4px;
+}
+.codex-cal .cal-day:hover:not(.empty) {
+  background: #1B1F27 !important;
+  border-color: var(--line-strong) !important;
+}
+.codex-cal .cal-day.sun { color: #F87171 !important; }
+.codex-cal .cal-day.sat { color: #93C5FD !important; }
+.codex-cal .cal-day.today {
+  background: #F4F5F7 !important;
+  color: #08090C !important;
+  border-radius: 999px !important;
+  width: 38px; height: 38px; min-height: 38px; margin: 3px auto;
+  font-weight: 900 !important;
+}
+.codex-cal .cal-day.selected {
+  background: var(--accent) !important;
+  color: #08090C !important;
+  border-radius: 999px !important;
+  width: 38px; height: 38px; min-height: 38px; margin: 3px auto;
+  font-weight: 900 !important;
+}
+.cal-dot {
+  width: 6px; height: 6px; border-radius: 50%; display: block; flex-shrink: 0;
+}
+.cal-dot.past { background: #3B82F6; }
+.cal-dot.up { background: #E86C2C; }
+.codex-cal .cal-day.today .cal-dot,
+.codex-cal .cal-day.selected .cal-dot { background: #08090C; }
+
+.lg-dot { width: 7px; height: 7px; border-radius: 50%; border: none !important; }
+.lg-dot.past { background: #3B82F6 !important; }
+.lg-dot.upcoming { background: #E86C2C !important; }
+.lg-dot.sel { background: #F4F5F7 !important; }
+
+/* Fix mobile calendar toggle button wrapping & SEO img icons on bottom nav */
+.mobile-cal-toggle {
+  white-space: nowrap !important;
+  height: 30px !important;
+  padding: 0 11px !important;
+  line-height: 1 !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+.mobile-nav button {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px !important;
+}
+.mobile-nav .mnav-ico {
+  width: 15px; height: 15px; display: block; flex-shrink: 0;
+  opacity: 0.78;
+}
+.mobile-nav button.active .mnav-ico {
+  filter: brightness(0);
+  opacity: 1;
+}

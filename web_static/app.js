@@ -770,8 +770,8 @@ function renderCalendar() {
       ? `${ds} · 다가오는 일정: ${upList.map(u => u.tournament).join(', ')}`
       : (cnt > 0 ? `${ds} · 지난 경기 ${cnt}건${tours.length ? ' (' + tours.map(t => t.short).join(', ') + ')' : ''}` : ds);
     const subTag = upList.length > 0
-      ? `<span class="cal-sub-tag up">예정</span>`
-      : (cnt > 0 ? `<span class="cal-sub-tag past">${cnt}경기</span>` : '');
+      ? `<span class="cal-dot up" aria-label="다가오는 예정 일정"></span>`
+      : (cnt > 0 ? `<span class="cal-dot past" aria-label="지난 경기 ${cnt}건"></span>` : '');
     html += `<button class="cal-day ${dowCls} ${stateCls} ${isToday ? 'today' : ''}" title="${esc(tip)}" onclick="selectDate('${ds}')">
       <span class="cal-num">${d}</span>
       ${subTag}
@@ -962,7 +962,7 @@ async function loadQaShowcase(forceShuffle = false) {
             </button>`;
           }).join('')}
         </div>
-        ${cat === '전체' ? `<button class="btn-ghost btn-sm" style="height:26px;font-size:11.5px;" onclick="loadQaShowcase(true)">🎲 다른 샘플</button>` : ''}
+        ${cat === '전체' ? `<button class="btn-ghost btn-sm" style="height:26px;font-size:11.5px;display:inline-flex;align-items:center;gap:5px;" onclick="loadQaShowcase(true)"><img src="/static/icons/shuffle.svg" alt="다른 샘플 선수 보기" width="12" height="12"><span>다른 샘플</span></button>` : ''}
       </div>`;
     };
 
