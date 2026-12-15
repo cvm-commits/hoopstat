@@ -569,9 +569,11 @@ async function loadGames(append = false) {
           : '';
         upBox.innerHTML = `<div class="ccf-main-row">
           <div class="ccf-left">
-            ${badgeHtml}
-            <strong class="ccf-date ${isUp ? 'upcoming' : ''}">${esc(dateLabel)}</strong>
-            <span class="${catTagClass(first.category)}">${esc(first.category || (isUp ? '예정' : '대회'))}</span>
+            <div class="ccf-meta-row">
+              ${badgeHtml}
+              <strong class="ccf-date ${isUp ? 'upcoming' : ''}">${esc(dateLabel)}</strong>
+              <span class="${catTagClass(first.category)}">${esc(first.category || (isUp ? '예정' : '대회'))}</span>
+            </div>
             <span class="ccf-title">${esc(first.tournament)}</span>
           </div>
           <div class="ccf-right">

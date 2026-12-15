@@ -1082,3 +1082,52 @@ table.box tbody tr:hover { background: rgba(255, 255, 255, 0.05); }
 }
 .ccf-extra-title { color: var(--ink); font-weight: 700; flex: 1; min-width: 120px; }
 .ccf-extra-date { color: var(--ink-3); font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+
+
+/* ==================== Mobile Zero-Overflow & 2-Line Upcoming Schedule (2026-12-15) ==================== */
+html, body {
+  overflow-x: clip !important;
+  max-width: 100% !important;
+}
+.ticker-bar { overflow-x: clip; max-width: 100%; }
+.ccf-meta-row {
+  display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; flex-wrap: wrap;
+}
+.ccf-left { min-width: 0; max-width: 100%; }
+.ccf-main-row { min-width: 0; max-width: 100%; }
+
+@media (max-width: 768px) {
+  .container, .card, .codex-cal-card, .codex-cal-foot, .ccf-main-row, .ccf-left, .ccf-extra-list, .ccf-extra-row {
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+  .ccf-main-row {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+  }
+  .ccf-left {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 6px !important;
+    width: 100% !important;
+  }
+  .ccf-title {
+    white-space: normal !important;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+    font-size: 13.5px;
+    width: 100%;
+  }
+  .ccf-right {
+    width: 100%;
+    justify-content: space-between;
+    padding-top: 2px;
+  }
+  .ccf-extra-title {
+    white-space: normal !important;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+}
