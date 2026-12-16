@@ -179,7 +179,7 @@ def parse_match(title: str, published_at: str) -> tuple[str, str, str, str] | No
     tb = _clean_side(m.group(2)[:35])
     if not ta or not tb or _norm_team(ta) == _norm_team(tb):
         return None
-    if len(ta) > 16 or len(tb) > 16 or len(ta.split()) >= 3 or len(tb.split()) >= 3:
+    if len(ta) > 20 or len(tb) > 20 or len(ta.split()) >= 5 or len(tb.split()) >= 5:
         return None
     if _BAD_TEAM_RE.search(ta) or _BAD_TEAM_RE.search(tb):
         return None
