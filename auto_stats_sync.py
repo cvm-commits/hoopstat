@@ -88,14 +88,17 @@ def _get_or_create_player(conn, team_name: str, category: str, jersey_no: str, n
     jno = str(jersey_no or "미상").strip()[:10]
     nm = str(name or "").strip()[:30]
     row = conn.execute(
-        "SELECT id FROM players WHERE team_name = ? AND jersey_no = ? AND COALESCE(name, '') = ? LIMIT 1",
-        (team_name, jno, nm),
+        "SELECT id, COALESCE(real_name, '') AS rn FROM players WHERE team_name = ? AND jersey_no = ? LIMIT 1",
+        (team_name, jno),
     ).fetchone()
     if row:
-        return int(row["id"])
+        pid = int(row["id"])
+        if nm and (not row["rn"] or row["rn"] == "미등록"):
+            conn.execute("UPDATE players SET real_name = ?, is_name_public = 1 WHERE id = ?", (nm, pid))
+        return pid
     cur = conn.execute(
-        "INSERT INTO players (team_name, jersey_no, name, category) VALUES (?, ?, ?, ?)",
-        (team_name, jno, nm, category),
+        "INSERT INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, 1)",
+        (team_name, jno, nm or "미등록"),
     )
     return int(cur.lastrowid)
 
@@ -105,30 +108,30 @@ def _insert_boxscore_events(conn, game_id: int, team_name: str, category: str, p
     added = 0
     for ps in players_stats:
         pid = _get_or_create_player(conn, team_name, category, ps.get("jersey", "미상"), ps.get("name", ""))
-        def _add_ev(ev_type: str, pts: int, made: int, cnt: int):
+        def _add_ev(ev_type: str, pts: int, cnt: int):
             nonlocal added
             for _ in range(max(0, min(cnt, 40))):
                 conn.execute(
                     """
-                    INSERT INTO events (game_id, player_id, team_name, quarter, timestamp_sec, event_type, points, is_made, note)
-                    VALUES (?, ?, ?, '공식기록', 0, ?, ?, ?, '자동공식기록수집')
+                    INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source)
+                    VALUES (?, ?, ?, ?, 0, '자동공식기록수집', '자동공식기록수집')
                     """,
-                    (game_id, pid, team_name, ev_type, pts, made),
+                    (game_id, pid, ev_type, pts),
                 )
                 added += 1
 
-        _add_ev("2점슛", 2, 1, ps.get("m2", 0))
-        _add_ev("2점슛", 0, 0, max(0, ps.get("a2", 0) - ps.get("m2", 0)))
-        _add_ev("3점슛", 3, 1, ps.get("m3", 0))
-        _add_ev("3점슛", 0, 0, max(0, ps.get("a3", 0) - ps.get("m3", 0)))
-        _add_ev("자유투", 1, 1, ps.get("mft", 0))
-        _add_ev("자유투", 0, 0, max(0, ps.get("aft", 0) - ps.get("mft", 0)))
-        _add_ev("리바운드", 0, 1, ps.get("reb", 0))
-        _add_ev("어시스트", 0, 1, ps.get("ast", 0))
-        _add_ev("스틸", 0, 1, ps.get("stl", 0))
-        _add_ev("블록", 0, 1, ps.get("blk", 0))
-        _add_ev("파울", 0, 1, ps.get("pf", 0))
-        _add_ev("턴오버", 0, 1, ps.get("tov", 0))
+        _add_ev("2점", 2, ps.get("m2", 0))
+        _add_ev("2점실패", 0, max(0, ps.get("a2", 0) - ps.get("m2", 0)))
+        _add_ev("3점", 3, ps.get("m3", 0))
+        _add_ev("3점실패", 0, max(0, ps.get("a3", 0) - ps.get("m3", 0)))
+        _add_ev("자유투", 1, ps.get("mft", 0))
+        _add_ev("자유투실패", 0, max(0, ps.get("aft", 0) - ps.get("mft", 0)))
+        _add_ev("리바운드", 0, ps.get("reb", 0))
+        _add_ev("어시스트", 0, ps.get("ast", 0))
+        _add_ev("스틸", 0, ps.get("stl", 0))
+        _add_ev("블록", 0, ps.get("blk", 0))
+        _add_ev("파울", 0, ps.get("pf", 0))
+        _add_ev("턴오버", 0, ps.get("tov", 0))
     return added
 
 
