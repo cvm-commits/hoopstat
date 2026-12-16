@@ -1734,3 +1734,16 @@ def api_admin_muse_sync(body: AdminPinBody, file_id: str = "1GkcJFOABz0l10AkNpHh
     if res.get("ok") and (res.get("schedules_added", 0) > 0 or res.get("games_added", 0) > 0):
         _cache_clear()
     return res
+
+
+@app.post("/api/admin/youtube/team-rotation")
+def api_admin_yt_team_rotation(body: AdminPinBody, max_batches: int = 60, start_date: str = "2026-01-01"):
+    _check_admin(body.pin)
+    import sync_youtube_team_rotation
+    res = sync_youtube_team_rotation.run_team_rotation(
+        max_batches=max(1, min(70, int(max_batches))),
+        published_after=f"{start_date}T00:00:00Z",
+    )
+    if res.get("ok") and res.get("games_added", 0) > 0:
+        _cache_clear()
+    return res
