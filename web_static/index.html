@@ -7,7 +7,7 @@
 <title>HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="/static/styles.css?v=20261215f">
+<link rel="stylesheet" href="/static/styles.css?v=20261216a">
 </head>
 <body>
 
@@ -49,19 +49,168 @@
     <!-- ==================== VIEW 1: 경기 · 일정 ==================== -->
     <section id="view-games" class="view-section active">
       <div id="games-list-stage">
-        <section class="home-hero">
-          <svg class="art" aria-hidden="true" viewBox="0 0 700 280"><defs>
-<radialGradient id=orange cx=".32" cy=".2" r=".83"><stop stop-color="#ffb85c"/><stop offset=".45" stop-color="#ff7825"/><stop offset=".76" stop-color="#e84309"/><stop offset="1" stop-color="#671910"/></radialGradient>
-<pattern id=texture width="5" height="4" patternUnits="userSpaceOnUse"><path d="M0 1h1M2.5 3h1" stroke="#521005" stroke-width="1.5" stroke-linecap="round" opacity=".42"/></pattern>
-<clipPath id=ball><circle r="157"/></clipPath></defs>
-<g transform="rotate(-22 420 140)" fill="none" stroke="white" opacity=".34" stroke-width="2"><rect x="95" y="-205" width="530" height="675"/><circle cx="363" cy="125" r="206"/><circle cx="363" cy="125" r="73"/><path d="M290 125V470H436V125ZM95 125H625"/></g>
-<path d="M10 280L700 15V70L150 280Z" fill="#fff" opacity=".08"/>
-<g transform="translate(447 175) rotate(-31)" clip-path="url(#ball)"><circle r="157" fill="url(#orange)"/><circle r="157" fill="url(#texture)"/><g stroke="#211e26" stroke-width="7" fill="none"><path d="M-160 -9Q-26 -86 160 14M-22 -160Q-120 -50 -28 164M-132 -97C-83 -75 35 -64 66 -157M-152 72C-82 -2 55 -64 139 88"/></g></g>
-<path d="M199 274Q583 180 719 35" stroke="#fff" stroke-width="2" fill="none" opacity=".85"/><circle cx="625" cy="112" r="5" fill="#fff"/></svg>
-          <div class="eyebrow">HOOPSTAT &nbsp; / &nbsp; KOREA BASKETBALL</div>
-          <h1>한국 농구의 모든 순간을 기록하다</h1>
-          <div class="sec-sub" id="hero-kpi-line">로딩 중...</div>
-          <button class="hero-cta" onclick="openProCompare()">프로 선배 vs 내 스탯 비교 <span aria-hidden="true">→</span></button>
+        <section class="home-hero home-hero-motion">
+          <div class="home-hero-grid">
+            <div class="hh-left">
+              <div>
+                <div class="eyebrow">HOOPSTAT &nbsp; / &nbsp; KOREA BASKETBALL</div>
+                <h1>한국 농구의 모든 순간을 기록하다</h1>
+                <div class="sec-sub" id="hero-kpi-line">로딩 중...</div>
+                <button class="hero-cta" onclick="openProCompare()">프로 선배 vs 내 스탯 비교 <span aria-hidden="true">→</span></button>
+              </div>
+              <div class="hm-stepper" role="tablist" aria-label="호프스탯 핵심 플로우">
+                <button type="button" class="hm-step active" data-step="0" onclick="setHeroMotionStep(0, true)"><em>01</em><span>실제 득점</span></button>
+                <button type="button" class="hm-step" data-step="1" onclick="setHeroMotionStep(1, true)"><em>02</em><span>샷 차트 반영</span></button>
+                <button type="button" class="hm-step" data-step="2" onclick="setHeroMotionStep(2, true)"><em>03</em><span>순위 상승</span></button>
+                <button type="button" class="hm-step" data-step="3" onclick="setHeroMotionStep(3, true)"><em>04</em><span>스탯카드 변화</span></button>
+              </div>
+            </div>
+
+            <div class="hh-right">
+              <div class="hm-stage" id="hm-stage">
+                <!-- STEP 1: 실제 유튜브 720p 득점 장면 -->
+                <div class="hm-scene active" data-scene="0">
+                  <div class="hm-card hm-s1">
+                    <video id="hm-video" class="hm-video" src="/static/media/hero_play.mp4" poster="/static/media/hero_play_poster.jpg" muted playsinline autoplay loop preload="metadata"></video>
+                    <div class="hm-s1-scrim"></div>
+                    <div class="hm-hud-top">
+                      <span class="hm-pill"><i class="hm-dot"></i>REAL YOUTUBE · 2Q 07:54</span>
+                      <span class="hm-pill">경복고 vs 용산고</span>
+                    </div>
+                    <div class="hm-pop-score" id="hm-pop-score">
+                      <strong>+2 PTS</strong>
+                      <span>#11 윤지원 돌파 레이업</span>
+                    </div>
+                    <div class="hm-s1-foot">
+                      <div><strong>#11 윤지원 · 경복고</strong><span>실제 경기 영상 AI 자동 판독</span></div>
+                      <span class="hm-tag-amber">STEP 01</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- STEP 2: 골 넣자마자 반코트 샷 차트 반짝 점 찍힘 -->
+                <div class="hm-scene" data-scene="1">
+                  <div class="hm-card hm-s2">
+                    <div class="hm-head">
+                      <div><strong>반코트 샷 차트 실시간 반영</strong><span>#11 윤지원 · 경복고 · 2점 돌파 성공</span></div>
+                      <span class="hm-tag-amber" id="hm-s2-fg">페인트존 66.7% ▲</span>
+                    </div>
+                    <div class="hm-court-iso">
+                      <svg viewBox="0 0 420 205" width="100%" height="100%" aria-label="반코트 샷 차트">
+                        <rect x="12" y="8" width="396" height="189" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+                        <rect x="142" y="8" width="136" height="106" fill="rgba(232,108,44,0.09)" stroke="rgba(255,255,255,0.22)" stroke-width="1.4"/>
+                        <path d="M 42 8 L 42 66 A 168 168 0 0 0 378 66 L 378 8" fill="none" stroke="rgba(255,255,255,0.26)" stroke-width="1.5"/>
+                        <circle cx="210" cy="32" r="7.5" fill="none" stroke="#E86C2C" stroke-width="2"/>
+                        <g fill="#E86C2C" opacity="0.82">
+                          <circle cx="192" cy="48" r="4"/><circle cx="222" cy="54" r="4"/><circle cx="198" cy="70" r="4"/>
+                          <circle cx="122" cy="128" r="4"/><circle cx="304" cy="134" r="4"/><circle cx="212" cy="166" r="4"/>
+                        </g>
+                        <g fill="none" stroke="#9EA5B0" stroke-width="1.5" opacity="0.72">
+                          <circle cx="176" cy="94" r="3.8"/><circle cx="252" cy="86" r="3.8"/><circle cx="96" cy="92" r="3.8"/>
+                        </g>
+                        <circle class="hm-pulse-ring" cx="228" cy="46" r="22" fill="rgba(232,108,44,0.22)" stroke="#E86C2C" stroke-width="1.8"/>
+                        <circle class="hm-pulse-dot" cx="228" cy="46" r="6" fill="#FFFFFF" stroke="#E86C2C" stroke-width="2.5"/>
+                        <rect x="246" y="34" width="102" height="22" rx="5" fill="#E86C2C"/>
+                        <text x="297" y="49" text-anchor="middle" fill="#08090C" font-size="10.5" font-weight="900">+2P 방금 찍힘</text>
+                      </svg>
+                    </div>
+                    <div class="hm-s2-foot">
+                      <div><span>오늘 득점</span><strong class="amber">33 PTS</strong></div>
+                      <div><span>야투율</span><strong>66.7%</strong></div>
+                      <div><span>장면 시점</span><strong>40:24</strong></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- STEP 3: 순위표 한 단계 상승 -->
+                <div class="hm-scene" data-scene="2">
+                  <div class="hm-card hm-s3">
+                    <div class="hm-head">
+                      <div><strong>고등부 전국 순위 실시간 상승</strong><span>공식 경기 기록 + AI 영상 검증 합산</span></div>
+                      <span class="hm-tag-amber">3위 → 2위 ▲1</span>
+                    </div>
+                    <div class="hm-rk-list">
+                      <div class="hm-rk-row"><em>01</em><div><b>#36 에디 다니엘</b><span>용산고</span></div><small>유지</small><strong>24.1</strong></div>
+                      <div class="hm-rk-row hero-up"><em>02</em><div><b>#11 윤지원</b><span>경복고</span></div><span class="hm-up-chip">▲ 1 UP</span><strong class="amber">22.5</strong></div>
+                      <div class="hm-rk-row"><em>03</em><div><b>#11 김민기</b><span>용산고</span></div><small>▼ 1</small><strong>21.9</strong></div>
+                      <div class="hm-rk-row"><em>04</em><div><b>#1 곽건우</b><span>용산고</span></div><small>유지</small><strong>19.4</strong></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- STEP 4: GPT 4번 COURT AMBER 스타일 풀 스탯카드 (반코트 샷 + 스탯별 순위 뱃지 + 수치 변화) -->
+                <div class="hm-scene" data-scene="3">
+                  <div class="hm-card hm-s4">
+                    <div class="hm-c4-beam"></div>
+                    <div class="hm-c4-wm">11</div>
+                    <div class="hm-c4-top">
+                      <div class="hm-c4-head">
+                        <span class="hm-c4-badge" id="hm-c4-rank">RANK #02 · ▲1 UP</span>
+                        <span class="hm-c4-brand">HOOPSTAT OFFICIAL CARD</span>
+                      </div>
+                      <!-- 선수 사진 대신 실제 반코트 샷 차트 비주얼 -->
+                      <div class="hm-c4-court">
+                        <svg viewBox="0 0 380 120" width="100%" height="100%" aria-label="스탯카드 반코트 샷">
+                          <rect x="10" y="6" width="360" height="108" fill="rgba(8,9,12,0.55)" stroke="rgba(255,255,255,0.18)" stroke-width="1.2"/>
+                          <rect x="136" y="6" width="108" height="64" fill="rgba(232,108,44,0.14)" stroke="rgba(255,255,255,0.2)" stroke-width="1.2"/>
+                          <path d="M 46 6 L 46 42 A 144 144 0 0 0 334 42 L 334 6" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.2"/>
+                          <circle cx="190" cy="22" r="5.5" fill="none" stroke="#E86C2C" stroke-width="1.8"/>
+                          <g fill="#E86C2C">
+                            <circle cx="176" cy="30" r="3.6"/><circle cx="204" cy="34" r="3.6"/><circle cx="190" cy="44" r="3.6"/>
+                            <circle cx="164" cy="52" r="3.2"/><circle cx="216" cy="50" r="3.2"/><circle cx="110" cy="76" r="3.2"/>
+                            <circle cx="272" cy="78" r="3.2"/><circle cx="192" cy="96" r="3.2"/>
+                          </g>
+                          <g fill="none" stroke="#9EA5B0" stroke-width="1.3">
+                            <circle cx="148" cy="64" r="3.2"/><circle cx="234" cy="60" r="3.2"/>
+                          </g>
+                          <circle cx="204" cy="34" r="11" fill="rgba(232,108,44,0.25)" stroke="#FF803C" stroke-width="1.4"/>
+                        </svg>
+                      </div>
+                      <div class="hm-c4-id">
+                        <span class="hm-c4-num">#11</span>
+                        <span class="hm-c4-name">윤지원</span>
+                        <span class="hm-c4-team">경복고 · 포워드</span>
+                      </div>
+                    </div>
+
+                    <!-- GPT 4번 주황 솔리드 리본 + 풀 스탯 & 스탯별 순위 뱃지 -->
+                    <div class="hm-c4-ribbon">
+                      <div class="hm-c4-stat">
+                        <span class="hm-rb-tag">득점 2위</span>
+                        <b id="hm-val-ppg">22.5</b>
+                        <em>PPG</em>
+                      </div>
+                      <div class="hm-c4-stat">
+                        <span class="hm-rb-tag">리바운드 1위</span>
+                        <b id="hm-val-rpg">13.3</b>
+                        <em>RPG</em>
+                      </div>
+                      <div class="hm-c4-stat">
+                        <span class="hm-rb-tag">어시 4위</span>
+                        <b id="hm-val-apg">4.0</b>
+                        <em>APG</em>
+                      </div>
+                      <div class="hm-c4-stat">
+                        <span class="hm-rb-tag">스틸 2위</span>
+                        <b id="hm-val-spg">3.2</b>
+                        <em>SPG</em>
+                      </div>
+                      <div class="hm-c4-stat">
+                        <span class="hm-rb-tag">블록 5위</span>
+                        <b id="hm-val-bpg">1.0</b>
+                        <em>BPG</em>
+                      </div>
+                      <div class="hm-c4-stat">
+                        <span class="hm-rb-tag">종합 1위</span>
+                        <b id="hm-val-eff">33.2</b>
+                        <em>EFF</em>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
         <div class="grid-main">
           <div>
@@ -803,6 +952,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261215e"></script>
+<script src="/static/app.js?v=20261216a"></script>
 </body>
 </html>

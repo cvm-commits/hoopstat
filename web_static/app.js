@@ -2341,3 +2341,64 @@ async function adminActMerge(reqId, action) {
 }
 
 window.addEventListener('DOMContentLoaded', initApp);
+
+
+/* ==================== Home Hero 4-Stage Real-Video Motion Controller (2026-12-16) ==================== */
+let _hmTimer = null;
+let _hmIdx = 0;
+const _HM_DURATIONS = [4600, 2600, 2600, 3600];
+
+function _animateStatTick(elId, fromVal, toVal, dec) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.textContent = fromVal.toFixed(dec);
+  const start = performance.now();
+  const dur = 850;
+  function tick(now) {
+    const t = Math.min(1, (now - start) / dur);
+    const eased = 1 - Math.pow(1 - t, 3);
+    el.textContent = (fromVal + (toVal - fromVal) * eased).toFixed(dec);
+    if (t < 1) requestAnimationFrame(tick);
+  }
+  setTimeout(() => requestAnimationFrame(tick), 260);
+}
+
+function setHeroMotionStep(idx, manual) {
+  _hmIdx = ((idx % 4) + 4) % 4;
+  document.querySelectorAll('.hm-scene').forEach(el => {
+    el.classList.toggle('active', Number(el.dataset.scene) === _hmIdx);
+  });
+  document.querySelectorAll('.hm-step').forEach(el => {
+    el.classList.toggle('active', Number(el.dataset.step) === _hmIdx);
+  });
+  const vid = document.getElementById('hm-video');
+  if (vid) {
+    if (_hmIdx === 0) {
+      try { vid.currentTime = 0; vid.play().catch(() => {}); } catch (e) {}
+    } else {
+      try { vid.pause(); } catch (e) {}
+    }
+  }
+  if (_hmIdx === 3) {
+    _animateStatTick('hm-val-ppg', 21.8, 22.5, 1);
+    _animateStatTick('hm-val-rpg', 12.8, 13.3, 1);
+    _animateStatTick('hm-val-apg', 3.8, 4.0, 1);
+    _animateStatTick('hm-val-spg', 3.0, 3.2, 1);
+    _animateStatTick('hm-val-eff', 31.4, 33.2, 1);
+  }
+  if (_hmTimer) clearTimeout(_hmTimer);
+  _hmTimer = setTimeout(() => {
+    const homeSec = document.getElementById('view-games');
+    if (homeSec && homeSec.classList.contains('active') && !document.hidden) {
+      setHeroMotionStep(_hmIdx + 1, false);
+    } else {
+      _hmTimer = setTimeout(() => setHeroMotionStep(_hmIdx, false), 2000);
+    }
+  }, manual ? _HM_DURATIONS[_hmIdx] + 1500 : _HM_DURATIONS[_hmIdx]);
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (document.getElementById('hm-stage')) {
+    setHeroMotionStep(0, false);
+  }
+});
