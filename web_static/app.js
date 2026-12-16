@@ -2649,3 +2649,8 @@ async function submitBoardPost(e) {
 }
 
 document.addEventListener('DOMContentLoaded', () => { initAuthSession(); });
+
+function closeModalEl(id) { closeModal(id); }
+window.addEventListener('popstate', () => {
+  document.querySelectorAll('.modal-backdrop.open').forEach(m => m.classList.remove('open'));
+});
