@@ -117,11 +117,34 @@ def main():
         print(f"[{args.worker}] 분석 시작: {meta['team_a']} vs {meta['team_b']} ({meta['category']}, 시트 {len(sheets)}장)", flush=True)
 
         all_events = []
-        # 4장씩 배치로 Codex 비전에 전달
-        for b in range(0, len(sheets), 4):
+        # 4장씩 배치로 Codex 비전에 전달 (5시간 사용량 한도 도달 시 리셋 시각까지 자동 대기 후 재개!)
+        b = 0
+        while b < len(sheets):
             batch = sheets[b : b + 4]
-            evs = _analyze_batch_codex(meta, batch, args.model)
-            all_events.extend(evs)
+            try:
+                evs = _analyze_batch_codex(meta, batch, args.model)
+                all_events.extend(evs)
+                b += 4
+            except RuntimeError as e:
+                if "CODEX_USAGE_LIMIT" in str(e):
+                    wait_sec = 3600
+                    m_t = re.search(r"try again at (\d{1,2}):(\d{2})\s*(AM|PM)", str(e), re.IGNORECASE)
+                    if m_t:
+                        from datetime import datetime, timedelta
+                        hh, mm, apm = int(m_t.group(1)), int(m_t.group(2)), m_t.group(3).upper()
+                        if apm == "PM" and hh != 12:
+                            hh += 12
+                        elif apm == "AM" and hh == 12:
+                            hh = 0
+                        now = datetime.now()
+                        target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                        if target <= now:
+                            target += timedelta(days=1)
+                        wait_sec = max(180, int((target - now).total_seconds()) + 180)
+                    print(f"  ⏳ [{args.worker}] Codex 5시간 한도 감지 -> {wait_sec//60}분 자동 대기 후 이어서 재개합니다 ({e})", flush=True)
+                    time.sleep(wait_sec)
+                    continue
+                raise
 
         ev_path = os.path.join(os.path.dirname(meta_path), "codex_events.json")
         with open(ev_path, "w", encoding="utf-8") as f:
