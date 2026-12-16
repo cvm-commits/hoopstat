@@ -353,11 +353,22 @@ def _get_all_games_base() -> list[dict]:
     return _cache_set("__base_games__", rows)
 
 
+_NOISE_TOUR_NAMES = {"유소년·지역 농구대회", "2026 지역·민간 유소년 농구대회", ""}
+_NOISE_TOUR_RE = re.compile(r"(D리그|D-리그|G리그|NBA|배구|축구|야구|풋살|K리그|V리그|\bvs\b|공식 시즌기록)", re.I)
+
+
 def _get_all_tournaments_base() -> list[dict]:
     cached = _cache_get("__base_tournaments__")
     if cached is not None:
         return cached
-    rows = db.get_tournaments_summary()
+    raw = db.get_tournaments_summary()
+    rows = [
+        t for t in raw
+        if (t.get("tournament") or "").strip() not in _NOISE_TOUR_NAMES
+        and not _NOISE_TOUR_RE.search(t.get("tournament") or "")
+        and int(t.get("game_count") or 0) >= 3
+        and int(t.get("team_count") or 0) >= 2
+    ]
     return _cache_set("__base_tournaments__", rows)
 
 

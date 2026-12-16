@@ -94,17 +94,21 @@ def _infer_cat(title: str) -> str:
     for u in ("U8", "U9", "U10", "U11", "U12", "U13", "U14", "U15"):
         if re.search(rf"\b{u}\b|{u.replace('U', 'U-')}|_{u}", t):
             return f"유소년 {u}"
-    if "초3" in t or "초4" in t:
+    if "초3" in t or "초4" in t or "3학년" in t or "4학년" in t:
         return "유소년 U10"
-    if "초5" in t or "초6" in t or "초등" in t:
+    if "초5" in t or "초6" in t or "5학년" in t or "6학년" in t or "초등" in t:
         return "유소년 U12"
     if "여중" in t or "중등" in t or "중학" in t:
         return "유소년 U15"
     if "고등" in t or "U18" in t:
         return "고등부"
-    if "생활체육" in t or "동호회" in t or "일반부" in t:
-        return "동호회"
-    return "유소년 U12"
+    if "대학" in t:
+        return "대학부"
+    if "3X3" in t or "3대3" in t:
+        return "3x3"
+    if any(k in t for k in ("유소년", "유스", "유소녀", "리틀", "어린이", "아이리그", "I1", "I2", "I3")):
+        return "유소년 U12"
+    return "동호회"
 
 
 def _clean_side(s: str) -> str:
@@ -128,8 +132,24 @@ def _clean_side(s: str) -> str:
     return out
 
 
+_PRO_OR_OTHER_SPORT_RE = re.compile(
+    r"(D리그|D-리그|D-LEAGUE|G리그|NBA|WNBA|EASL|B리그|KBL\s*정규|WKBL\s*정규|프로농구|올스타전|"
+    r"배구|축구|야구|풋살|배드민턴|탁구|테니스|핸드볼|태권도|골프|볼링|수영|육상|격투기|복싱|"
+    r"K리그|V리그|KBO|MLB|EPL|아시안게임|월드컵|올림픽|국가대표|열혈농구단|뭉쳐야|핸섬타이거즈|1set|2set|세트)",
+    re.I,
+)
+_BASKETBALL_OK_RE = re.compile(
+    r"(농구|유소년|유스|유소녀|리틀|U8|U9|U10|U11|U12|U13|U14|U15|U18|디비전|i1|i2|i3|3x3|3대3|훕시티|HOOPCITY|썬더스|어시스트)",
+    re.I,
+)
+
+
 def parse_match(title: str, published_at: str) -> tuple[str, str, str, str] | None:
     if any(k in title.lower() for k in ("#shorts", "쇼츠", "하이라이트", "예고", "홍보", "vlog", "브이로그", "인터뷰")):
+        return None
+    if _PRO_OR_OTHER_SPORT_RE.search(title):
+        return None
+    if not _BASKETBALL_OK_RE.search(title):
         return None
     dm = re.search(r"(202[4-7])[./\-](\d{1,2})[./\-](\d{1,2})", title)
     if dm:

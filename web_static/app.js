@@ -671,7 +671,7 @@ async function loadGames(append = false) {
 }
 
 function _renderTourCardHtml(t) {
-  return `<article class="game-card" onclick="filterByTournament('${esc(t.tournament)}')">
+  return `<article class="game-card" data-tour="${esc(t.tournament)}" onclick="filterByTournament(this.dataset.tour)">
     <div class="gc-top">
       <span>${esc(t.start_date === t.end_date ? t.start_date : t.start_date + ' ~ ' + t.end_date)}</span>
       <span>${(t.categories || []).slice(0, 3).map(c => `<span class="${catTagClass(c)}">${esc(c)}</span>`).join(' ')}</span>
