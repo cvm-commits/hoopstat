@@ -128,9 +128,9 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
         _record_visitor_async(request, path)
     if request.method == "GET" and response.status_code == 200:
         if path == "/":
-            response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300, stale-while-revalidate=1800"
+            response.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
         elif path.startswith("/api/") and not path.startswith("/api/admin"):
-            response.headers["Cache-Control"] = "public, max-age=60, s-maxage=600, stale-while-revalidate=3600"
+            response.headers["Cache-Control"] = "public, max-age=15, s-maxage=30, stale-while-revalidate=60"
             response.headers["X-HoopStat-License"] = "Protected-DB-Art93-No-Bulk-Scraping"
         elif path.startswith("/static/"):
             response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400"
