@@ -179,7 +179,11 @@ def parse_match(title: str, published_at: str) -> tuple[str, str, str, str] | No
     tb = _clean_side(m.group(2)[:35])
     if not ta or not tb or _norm_team(ta) == _norm_team(tb):
         return None
-    if len(ta) > 16 or len(tb) > 16 or _BAD_TEAM_RE.search(ta) or _BAD_TEAM_RE.search(tb):
+    if len(ta) > 16 or len(tb) > 16 or len(ta.split()) >= 3 or len(tb.split()) >= 3:
+        return None
+    if _BAD_TEAM_RE.search(ta) or _BAD_TEAM_RE.search(tb):
+        return None
+    if re.search(r"[가-힣]{2,}(의|을|를|에서|으로|에게|까지|부터)\s+[가-힣]", ta) or re.search(r"[가-힣]{2,}(의|을|를|에서|으로|에게|까지|부터)\s+[가-힣]", tb):
         return None
 
     tm = re.search(r"([가-힣A-Za-z0-9\s·]{3,42}(?:대회|리그전|리그|최강전|컵|배|챔피언십|선수권|챌린지))", title)
