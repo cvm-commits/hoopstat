@@ -146,13 +146,13 @@ def import_rows_to_pg(rows: list[dict]) -> dict:
                         """INSERT INTO tournament_notices (
                                title, organizer, region, category, event_date, deadline_date,
                                fee_info, apply_url, allow_direct_apply, description, source, status, created_at
-                           ) VALUES (%s, %s, %s, %s, %s, %s, '', %s, 1, %s, 'Meta Muse 수집', %s, %s)""",
+                           ) VALUES (%s, %s, %s, %s, %s, %s, '', %s, 1, %s, 'SNS·협회 공지', %s, %s)""",
                         (tourn, region[:40], region, cat, ev_range, deadline, link, raw_info[:400], n_status, now),
                     )
                     existing_notices.add((tourn, ev_range))
                     notices_added += 1
 
-            s_key = ("MetaMuse", tourn, sdate, ta, tb)
+            s_key = ("SNS·공지", tourn, sdate, ta, tb)
             if s_key not in seen_sched:
                 seen_sched.add(s_key)
                 cur.execute(
@@ -161,7 +161,7 @@ def import_rows_to_pg(rows: list[dict]) -> dict:
                            team_a, team_b, venue, youtube_url, status, confidence, updated_at
                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '', %s, 'SNS·공지', %s)
                        ON CONFLICT (source, tournament, game_date, team_a, team_b) DO NOTHING""",
-                    ("MetaMuse", tourn, cat, sdate, edate or sdate, sdate, ta, tb, region, status, now),
+                    ("SNS·공지", tourn, cat, sdate, edate or sdate, sdate, ta, tb, region, status, now),
                 )
                 if cur.rowcount > 0:
                     sched_added += 1
@@ -176,7 +176,7 @@ def import_rows_to_pg(rows: list[dict]) -> dict:
                             "INSERT INTO teams (team_name, category, region_sido, region_sigungu) VALUES (%s, %s, %s, '미지정') ON CONFLICT (team_name) DO NOTHING",
                             (tn, cat, region[:20]),
                         )
-                    memo = f"Meta Muse SNS·공지 수집 | {(r.get('점수(또는 우승/준우승)') or '')[:80]} | {link}"
+                    memo = f"HoopStat SNS·공지 수집 | {(r.get('점수(또는 우승/준우승)') or '')[:80]} | {link}"
                     cur.execute(
                         """INSERT INTO games (tournament, game_date, category, team_a, team_b, youtube_url, youtube_id,
                            created_at, host_region, score_a_official, score_b_official, scoresheet_memo, analysis_status)

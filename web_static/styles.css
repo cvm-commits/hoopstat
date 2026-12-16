@@ -607,7 +607,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 .card:has(.team-outline) p { word-break:keep-all;line-height:1.75!important; }
 
 /* ==================== 코덱스 시안 1:1 — 컴팩트 월간 달력 & 하단 1줄 요약 ==================== */
-.codex-cal-card { padding: 20px 22px 16px; }
+.hs-cal-card { padding: 20px 22px 16px; }
 .cal-nav-btn {
   width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--line);
   background: #fff; color: var(--ink-2); font-size: 16px; font-weight: 700;
@@ -615,16 +615,16 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 }
 .cal-nav-btn:hover { background: var(--surface-sub); color: var(--ink); }
 
-.cal-grid.codex-cal {
+.cal-grid.hs-cal {
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 6px 8px; align-items: center; text-align: center;
 }
-.codex-cal .cal-dow {
+.hs-cal .cal-dow {
   font-size: 12px; font-weight: 700; color: var(--ink-3);
   padding: 4px 0 6px; text-align: center;
 }
-.codex-cal .cal-dow.sun { color: #EF4444; }
-.codex-cal .cal-dow.sat { color: #1B4DFF; }
+.hs-cal .cal-dow.sun { color: #EF4444; }
+.hs-cal .cal-dow.sat { color: #1B4DFF; }
 
 .cal-legend {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
@@ -637,28 +637,28 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 .lg-dot.upcoming { background: #FFF2ED; border: 1.5px solid #F3651D; }
 .lg-dot.sel { background: #1B4DFF; }
 
-.codex-cal .cal-day {
+.hs-cal .cal-day {
   min-height: 44px; height: 44px; padding: 3px 2px; border-radius: 10px;
   border: 1.5px solid transparent; background: transparent; color: var(--ink);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 2px; cursor: pointer; font: inherit; font-size: 13px; font-weight: 700;
   transition: background .12s, color .12s, border-color .12s;
 }
-.codex-cal .cal-day:hover:not(.empty) { background: #F1F5F9; }
-.codex-cal .cal-day.empty { cursor: default; pointer-events: none; }
-.codex-cal .cal-day.sun { color: #EF4444; }
-.codex-cal .cal-day.sat { color: #1B4DFF; }
-.codex-cal .cal-day.today { border-color: #94A3B8; }
-.codex-cal .cal-day.has-game { background: #DBEAFE; border-color: #93C5FD; color: #1E40AF; font-weight: 800; }
-.codex-cal .cal-day.has-upcoming { background: #FFF2ED; border-color: #FB923C; color: #C2410C; font-weight: 800; }
-.codex-cal .cal-day.selected { background: #1B4DFF !important; border-color: #1B4DFF !important; color: #fff !important; font-weight: 800; }
+.hs-cal .cal-day:hover:not(.empty) { background: #F1F5F9; }
+.hs-cal .cal-day.empty { cursor: default; pointer-events: none; }
+.hs-cal .cal-day.sun { color: #EF4444; }
+.hs-cal .cal-day.sat { color: #1B4DFF; }
+.hs-cal .cal-day.today { border-color: #94A3B8; }
+.hs-cal .cal-day.has-game { background: #DBEAFE; border-color: #93C5FD; color: #1E40AF; font-weight: 800; }
+.hs-cal .cal-day.has-upcoming { background: #FFF2ED; border-color: #FB923C; color: #C2410C; font-weight: 800; }
+.hs-cal .cal-day.selected { background: #1B4DFF !important; border-color: #1B4DFF !important; color: #fff !important; font-weight: 800; }
 .cal-sub-tag {
   font-size: 9.5px; font-weight: 800; line-height: 1; padding: 2px 5px;
   border-radius: 99px; white-space: nowrap;
 }
 .cal-sub-tag.past { background: #1B4DFF; color: #fff; }
 .cal-sub-tag.up { background: #F3651D; color: #fff; }
-.codex-cal .cal-day.selected .cal-sub-tag { background: rgba(255,255,255,0.24); color: #fff; }
+.hs-cal .cal-day.selected .cal-sub-tag { background: rgba(255,255,255,0.24); color: #fff; }
 
 .ccf-badge {
   font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 99px; white-space: nowrap; flex-shrink: 0;
@@ -667,7 +667,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 .ccf-badge.upcoming { background: #FFF2ED; color: #EA580C; border: 1px solid #FDBA74; }
 .ccf-date.upcoming { color: #EA580C; }
 
-.codex-cal-foot {
+.hs-cal-foot {
   margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--line);
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
@@ -686,15 +686,15 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 .ccf-link:hover { color: #1B4DFF; }
 
 /* ==================== 코덱스 시안 1:1 — 1열 가로형 최근 경기 스코어보드 ==================== */
-.games-list-codex {
+.hs-games-list {
   display: flex; flex-direction: column; gap: 12px; margin-top: 12px;
 }
-.codex-game-card {
+.hs-game-card {
   background: #fff; border: 1px solid var(--line); border-radius: 14px;
   padding: 15px 20px 20px; cursor: pointer;
   transition: border-color .14s, box-shadow .14s, transform .14s;
 }
-.codex-game-card:hover {
+.hs-game-card:hover {
   border-color: #BFD2FF; box-shadow: 0 6px 20px rgba(27, 77, 255, 0.08);
   transform: translateY(-1px);
 }
@@ -709,14 +709,14 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   font-size: 12.5px; color: var(--ink-3); font-weight: 600;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.codex-yt-pill {
+.hs-yt-pill {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 5px 10px; border-radius: 8px;
   background: #FEF2F2; color: #DC2626; border: 1px solid #FECACA;
   font-size: 11.5px; font-weight: 800; text-decoration: none; white-space: nowrap; flex-shrink: 0;
 }
-.codex-yt-pill:hover { background: #FEE2E2; }
-.codex-ev-pill {
+.hs-yt-pill:hover { background: #FEE2E2; }
+.hs-ev-pill {
   font-size: 11.5px; font-weight: 700; color: var(--ink-3); white-space: nowrap; flex-shrink: 0;
 }
 
@@ -753,10 +753,10 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 }
 
 @media (max-width: 768px) {
-  .codex-cal-card { padding: 14px !important; }
-  .codex-cal .cal-day { height: 32px; min-height: 32px; font-size: 12.5px; }
-  .codex-cal-foot { flex-wrap: wrap; gap: 6px; }
-  .codex-game-card { padding: 13px 12px 15px; }
+  .hs-cal-card { padding: 14px !important; }
+  .hs-cal .cal-day { height: 32px; min-height: 32px; font-size: 12.5px; }
+  .hs-cal-foot { flex-wrap: wrap; gap: 6px; }
+  .hs-game-card { padding: 13px 12px 15px; }
   .cgc-board { gap: 8px; }
   .cgc-tname { font-size: 13px; }
   .shield-emblem { width: 24px; height: 26px; font-size: 9.5px; }
@@ -765,7 +765,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 }
 
 
-/* ==================== GPT v3 Obsidian Dark Editorial Theme (2026-12-15, 3-AI Consensus) ==================== */
+/* ==================== HoopStat Obsidian Dark Editorial Theme (2026-12-15, 3-AI Consensus) ==================== */
 :root {
   color-scheme: dark;
   --bg: #08090C;
@@ -859,25 +859,25 @@ select option { background: #101216; color: #F4F5F7; }
 #calendar-wrap { background: var(--surface) !important; border-color: var(--line) !important; }
 .cal-nav-btn { background: #161920; border-color: var(--line-strong); color: var(--ink); }
 .cal-nav-btn:hover { background: #222631; color: #FFFFFF; }
-.codex-cal .cal-dow { color: #8A919E; }
-.codex-cal .cal-dow.sun { color: #F87171; }
-.codex-cal .cal-dow.sat { color: #60A5FA; }
+.hs-cal .cal-dow { color: #8A919E; }
+.hs-cal .cal-dow.sun { color: #F87171; }
+.hs-cal .cal-dow.sat { color: #60A5FA; }
 .cal-legend { color: var(--ink-2); }
 .lg-dot.past { background: rgba(59,130,246,0.28); border-color: #3B82F6; }
 .lg-dot.upcoming { background: rgba(232,108,44,0.28); border-color: #E86C2C; }
 .lg-dot.sel { background: #F4F5F7; }
 
-.codex-cal .cal-day { color: var(--ink); }
-.codex-cal .cal-day:hover:not(.empty) { background: #1C2029; border-color: var(--line-strong); }
-.codex-cal .cal-day.sun { color: #F87171; }
-.codex-cal .cal-day.sat { color: #60A5FA; }
-.codex-cal .cal-day.today { border-color: #F4F5F7; background: rgba(255,255,255,0.06); }
-.codex-cal .cal-day.has-game { background: rgba(59,130,246,0.16); border-color: rgba(59,130,246,0.52); color: #BFDBFE; }
-.codex-cal .cal-day.has-upcoming { background: rgba(232,108,44,0.16); border-color: rgba(232,108,44,0.58); color: #FDBA74; }
-.codex-cal .cal-day.selected { background: #F4F5F7 !important; border-color: #F4F5F7 !important; color: #08090C !important; }
+.hs-cal .cal-day { color: var(--ink); }
+.hs-cal .cal-day:hover:not(.empty) { background: #1C2029; border-color: var(--line-strong); }
+.hs-cal .cal-day.sun { color: #F87171; }
+.hs-cal .cal-day.sat { color: #60A5FA; }
+.hs-cal .cal-day.today { border-color: #F4F5F7; background: rgba(255,255,255,0.06); }
+.hs-cal .cal-day.has-game { background: rgba(59,130,246,0.16); border-color: rgba(59,130,246,0.52); color: #BFDBFE; }
+.hs-cal .cal-day.has-upcoming { background: rgba(232,108,44,0.16); border-color: rgba(232,108,44,0.58); color: #FDBA74; }
+.hs-cal .cal-day.selected { background: #F4F5F7 !important; border-color: #F4F5F7 !important; color: #08090C !important; }
 .cal-sub-tag.past { background: #3B82F6; color: #FFFFFF; }
 .cal-sub-tag.up { background: #E86C2C; color: #08090C; }
-.codex-cal .cal-day.selected .cal-sub-tag { background: #08090C; color: #F4F5F7; }
+.hs-cal .cal-day.selected .cal-sub-tag { background: #08090C; color: #F4F5F7; }
 
 .ccf-badge.past { background: rgba(59,130,246,0.18); color: #93C5FD; border: 1px solid rgba(59,130,246,0.4); }
 .ccf-badge.upcoming { background: rgba(232,108,44,0.18); color: #FDBA74; border: 1px solid rgba(232,108,44,0.45); }
@@ -888,10 +888,10 @@ select option { background: #101216; color: #F4F5F7; }
 #upcoming-strip, #upcoming-strip .chip { border-color: var(--line-strong) !important; }
 
 /* 5. Scoreboard Cards (Obsidian Editorial) */
-.codex-game-card, .game-card {
+.hs-game-card, .game-card {
   background: #101216; border: 1px solid var(--line);
 }
-.codex-game-card:hover, .game-card:hover {
+.hs-game-card:hover, .game-card:hover {
   border-color: rgba(232, 108, 44, 0.55);
   background: #14171D;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -899,11 +899,11 @@ select option { background: #101216; color: #F4F5F7; }
 .cgc-num { color: var(--ink); }
 .cgc-num.win { color: #FFFFFF; }
 .cgc-team.lose .cgc-tname { color: #7A8291; }
-.codex-yt-pill {
+.hs-yt-pill {
   background: rgba(232, 108, 44, 0.14); color: #FDBA74;
   border-color: rgba(232, 108, 44, 0.42);
 }
-.codex-yt-pill:hover { background: rgba(232, 108, 44, 0.24); }
+.hs-yt-pill:hover { background: rgba(232, 108, 44, 0.24); }
 .tag { background: #1B1F27; color: #D4D8E0; border: 1px solid var(--line); }
 .tag.blue { background: rgba(59,130,246,0.16); color: #93C5FD; border-color: rgba(59,130,246,0.35); }
 .tag.orange { background: rgba(232,108,44,0.16); color: #FDBA74; border-color: rgba(232,108,44,0.35); }
@@ -954,15 +954,15 @@ table.box tbody tr:hover { background: rgba(255, 255, 255, 0.05); }
   table.box thead th:first-child { background: #14171D; }
 }
 
-/* 8. A4 Print Light Override (claude.md rule) */
+/* 8. A4 Print Light Override (HoopStat.md rule) */
 @media print {
   :root { color-scheme: light; --bg: #fff; --surface: #fff; --surface-sub: #f8fafc; --ink: #111; --ink-2: #333; --ink-3: #555; --line: #ddd; }
-  body, .card, .codex-game-card, table.box td { background: #fff !important; color: #111 !important; box-shadow: none !important; }
+  body, .card, .hs-game-card, table.box td { background: #fff !important; color: #111 !important; box-shadow: none !important; }
   .ticker-bar, .topbar, .mobile-nav, .hero-cta { display: none !important; }
 }
 
 
-/* ==================== GPT v3 Polish: Clean Dot Calendar + Monochrome Emblems + SEO Icon Assets (2026-12-15) ==================== */
+/* ==================== HoopStat Polish: Clean Dot Calendar + Monochrome Emblems + SEO Icon Assets (2026-12-15) ==================== */
 /* Remove muddy brown hero clipart — pure clean editorial obsidian hero */
 .home-hero .art { display: none !important; }
 .home-hero { padding: 28px 34px; }
@@ -981,28 +981,28 @@ table.box tbody tr:hover { background: rgba(255, 255, 255, 0.05); }
   color: #FFFFFF !important;
 }
 
-/* GPT v3 Clean Dot Calendar (zero cramped mini-pills inside day cells) */
-.codex-cal .cal-day {
+/* HoopStat Clean Dot Calendar (zero cramped mini-pills inside day cells) */
+.hs-cal .cal-day {
   height: 44px; min-height: 44px; border-radius: 10px;
   background: transparent !important;
   border: 1px solid transparent !important;
   color: var(--ink) !important;
   position: relative; gap: 4px;
 }
-.codex-cal .cal-day:hover:not(.empty) {
+.hs-cal .cal-day:hover:not(.empty) {
   background: #1B1F27 !important;
   border-color: var(--line-strong) !important;
 }
-.codex-cal .cal-day.sun { color: #F87171 !important; }
-.codex-cal .cal-day.sat { color: #93C5FD !important; }
-.codex-cal .cal-day.today {
+.hs-cal .cal-day.sun { color: #F87171 !important; }
+.hs-cal .cal-day.sat { color: #93C5FD !important; }
+.hs-cal .cal-day.today {
   background: #F4F5F7 !important;
   color: #08090C !important;
   border-radius: 999px !important;
   width: 38px; height: 38px; min-height: 38px; margin: 3px auto;
   font-weight: 900 !important;
 }
-.codex-cal .cal-day.selected {
+.hs-cal .cal-day.selected {
   background: var(--accent) !important;
   color: #08090C !important;
   border-radius: 999px !important;
@@ -1014,8 +1014,8 @@ table.box tbody tr:hover { background: rgba(255, 255, 255, 0.05); }
 }
 .cal-dot.past { background: #3B82F6; }
 .cal-dot.up { background: #E86C2C; }
-.codex-cal .cal-day.today .cal-dot,
-.codex-cal .cal-day.selected .cal-dot { background: #08090C; }
+.hs-cal .cal-day.today .cal-dot,
+.hs-cal .cal-day.selected .cal-dot { background: #08090C; }
 
 .lg-dot { width: 7px; height: 7px; border-radius: 50%; border: none !important; }
 .lg-dot.past { background: #3B82F6 !important; }
@@ -1050,7 +1050,7 @@ table.box tbody tr:hover { background: rgba(255, 255, 255, 0.05); }
 
 
 /* ==================== Calendar Multi-Event Expandable Footer (2026-12-15) ==================== */
-.codex-cal-foot {
+.hs-cal-foot {
   flex-direction: column !important;
   align-items: stretch !important;
   gap: 8px !important;
@@ -1097,7 +1097,7 @@ html, body {
 .ccf-main-row { min-width: 0; max-width: 100%; }
 
 @media (max-width: 768px) {
-  .container, .card, .codex-cal-card, .codex-cal-foot, .ccf-main-row, .ccf-left, .ccf-extra-list, .ccf-extra-row {
+  .container, .card, .hs-cal-card, .hs-cal-foot, .ccf-main-row, .ccf-left, .ccf-extra-list, .ccf-extra-row {
     max-width: 100% !important;
     min-width: 0 !important;
   }
@@ -1314,7 +1314,7 @@ table.box thead th {
   background: #E86C2C; color: #08090C; margin-left: 0 !important; width: fit-content;
 }
 
-/* Scene 4: GPT 4th COURT AMBER Full Stat Card (Half-Court Visual + Per-Stat Rank Badges) */
+/* Scene 4: COURT AMBER Full Stat Card (Half-Court Visual + Per-Stat Rank Badges) */
 .hm-s4 {
   background: #0A0B0E !important;
   border: 1.5px solid rgba(232,108,44,0.72) !important;
@@ -1350,7 +1350,7 @@ table.box thead th {
 .hm-c4-name { font-size: 22px; font-weight: 900; color: #FFFFFF; letter-spacing: -0.02em; }
 .hm-c4-team { font-size: 11.5px; color: #A0A6B2; font-weight: 700; margin-left: auto; }
 
-/* GPT 4th Solid Court Amber Stat Ribbon with Per-Stat Rank Badges */
+/* Solid Court Amber Stat Ribbon with Per-Stat Rank Badges */
 .hm-c4-ribbon {
   position: relative; z-index: 2;
   background: linear-gradient(100deg, #E86C2C 0%, #F37A37 100%);

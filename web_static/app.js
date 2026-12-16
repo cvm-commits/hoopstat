@@ -1,4 +1,4 @@
-/* HoopStat Production Web App JS — Antigravity Design + Full Backend Integration */
+/* HoopStat Production Web App JS */
 const STATE = {
   view: 'games',
   prevView: 'games',
@@ -465,10 +465,10 @@ function _renderGameCardHtml(g) {
     ? (g.youtube_url || `https://www.youtube.com/watch?v=${encodeURIComponent(g.youtube_id)}${stSec > 0 ? '&t=' + stSec + 's' : ''}`)
     : '';
   const ytPill = g.youtube_id
-    ? `<a class="codex-yt-pill" href="${esc(ytHref)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">▶ ${stSec > 0 ? '중계 ' + _fmtYtTime(stSec) : '중계 영상'}</a>`
-    : `<span class="codex-ev-pill">장면 ${g.event_count || 0}건</span>`;
+    ? `<a class="hs-yt-pill" href="${esc(ytHref)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">▶ ${stSec > 0 ? '중계 ' + _fmtYtTime(stSec) : '중계 영상'}</a>`
+    : `<span class="hs-ev-pill">장면 ${g.event_count || 0}건</span>`;
 
-  return `<article class="codex-game-card" onclick="openGameDetail(${g.id})">
+  return `<article class="hs-game-card" onclick="openGameDetail(${g.id})">
     <div class="cgc-top">
       <div class="cgc-meta">
         <span class="${catTagClass(g.category)}">${esc(g.category)}</span>
