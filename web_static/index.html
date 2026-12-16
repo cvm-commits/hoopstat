@@ -35,6 +35,7 @@
         <button class="nav-btn" data-view="compare" onclick="openProCompare()">스탯 비교</button>
         <button class="nav-btn" data-view="map" onclick="switchView('map')">전국 팀 지도</button>
         <button class="nav-btn" data-view="upload" onclick="switchView('upload')">영상 · 기록지 등록</button>
+        <button class="nav-btn" data-view="recruit" onclick="switchView('recruit')">대회 모집</button>
         <button class="nav-btn" data-view="board" onclick="switchView('board')">문의 · 건의</button>
         <button class="nav-btn" data-view="admin" id="nav-admin-btn" style="display:none;" onclick="switchView('admin')">관리자</button>
       </nav>
@@ -813,6 +814,57 @@
       </div>
     </section>
 
+    <!-- ==================== VIEW 5.2: 대회 참가 모집 · 일정 중개 ==================== -->
+    <section id="view-recruit" class="view-section">
+      <div class="card">
+        <div class="sec-head">
+          <div>
+            <h1 class="sec-title">대회 참가 모집 · 일정 중개</h1>
+            <div class="sec-sub">인스타그램·페이스북·협회 공지에서 수집된 전국 대회 모집과 주최 측 직접 등록 공고를 한눈에 보고 <strong>바로 참가 신청</strong>할 수 있습니다.</div>
+          </div>
+          <button class="btn-primary" onclick="toggleRecruitWriteForm()">+ 대회 모집 등록</button>
+        </div>
+
+        <form id="recruit-write-form" onsubmit="submitRecruitNotice(event)" style="display:none; margin-bottom:18px; padding:16px; border-radius:12px; background:var(--surface-sub); border:1px solid var(--line-strong);">
+          <div class="filter-bar-3" style="margin-bottom:10px;">
+            <div class="field"><label>대회명 *</label><input id="rc-title" required placeholder="예: 2027 제1회 OO시장배 전국 유소년 농구대회"></div>
+            <div class="field"><label>주최 · 주관</label><input id="rc-org" placeholder="예: OO시농구협회 / OO농구클럽"></div>
+            <div class="field"><label>지역 · 장소</label><input id="rc-region" placeholder="예: 경기도 포천시 종합체육관"></div>
+          </div>
+          <div class="filter-bar-3" style="margin-bottom:10px;">
+            <div class="field"><label>모집 종별</label><input id="rc-cat" placeholder="예: U10 / U12 / U15 / 동호회"></div>
+            <div class="field"><label>개최 일정</label><input id="rc-evdate" placeholder="예: 2027-01-16~2027-01-18"></div>
+            <div class="field"><label>접수 마감일</label><input id="rc-deadline" type="date"></div>
+          </div>
+          <div class="filter-bar-3" style="grid-template-columns:1fr 1.6fr; margin-bottom:10px;">
+            <div class="field"><label>참가비 (선택)</label><input id="rc-fee" placeholder="예: 팀당 15만원 / 무료"></div>
+            <div class="field"><label>공식 신청·안내 URL (선택)</label><input id="rc-url" placeholder="https://instagram.com/... 또는 협회 공지 링크"></div>
+          </div>
+          <div class="field" style="margin-bottom:10px;"><label>상세 안내 (참가 자격, 경기 방식, 문의처)</label><textarea id="rc-desc" rows="3" placeholder="예: 선착순 종별 8팀 모집, 4쿼터 7분 데드타임"></textarea></div>
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <label style="display:flex; gap:6px; font-size:12.5px; color:var(--ink-2); cursor:pointer;">
+              <input type="checkbox" id="rc-direct" checked> HoopStat 내 바로 참가 신청 중개 허용
+            </label>
+            <div style="display:flex; gap:8px;">
+              <button type="button" class="btn-ghost" onclick="toggleRecruitWriteForm(false)">취소</button>
+              <button type="submit" class="btn-primary">모집 공고 등록</button>
+            </div>
+          </div>
+        </form>
+
+        <div class="chip-row" id="recruit-status-chips" style="margin-bottom:12px;">
+          <button class="chip accent-active" onclick="selectRecruitStatus('전체', this)">전체</button>
+          <button class="chip" onclick="selectRecruitStatus('모집중', this)">모집중</button>
+          <button class="chip" onclick="selectRecruitStatus('예정', this)">예정 일정</button>
+          <button class="chip" onclick="selectRecruitStatus('마감', this)">마감</button>
+        </div>
+        <div class="field" style="margin-bottom:14px;">
+          <input id="recruit-search" type="search" placeholder="대회명 · 지역 · 종별 · 주최기관 검색" oninput="loadRecruitNotices()">
+        </div>
+        <div id="recruit-list" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px;"></div>
+      </div>
+    </section>
+
     <!-- ==================== VIEW 5.5: 문의 · 건의 · 기록수정 게시판 ==================== -->
     <section id="view-board" class="view-section">
       <div class="card">
@@ -1003,6 +1055,31 @@
     사전 서면 허가 없는 자동화 수집(크롤링·스크래핑), API 대량 복제 및 영리 목적 재배포를 엄격히 금지하며, 비정상 접근은 기술적 보호조치에 따라 자동 차단·기록됩니다.
   </footer>
 
+  <!-- 대회 바로 참가 신청 모달 -->
+  <div class="modal-backdrop" id="modal-recruit-apply" onclick="if(event.target===this) closeModalEl('modal-recruit-apply')">
+    <div class="modal-box" style="max-width:460px;">
+      <div class="sec-head" style="margin-bottom:10px;">
+        <strong style="font-size:16px;" id="ra-modal-title">대회 참가 신청</strong>
+        <button class="btn-ghost btn-sm" onclick="closeModalEl('modal-recruit-apply')">닫기</button>
+      </div>
+      <div class="sec-sub" id="ra-modal-sub" style="margin-bottom:12px;"></div>
+      <form onsubmit="submitRecruitApply(event)">
+        <input type="hidden" id="ra-notice-id" value="">
+        <div class="field" style="margin-bottom:10px;"><label>참가 팀명 *</label><input id="ra-team" required placeholder="예: 양주 삼성 U12"></div>
+        <div class="filter-bar-3" style="grid-template-columns:1fr 1fr; margin-bottom:10px;">
+          <div class="field"><label>참가 종별 *</label><input id="ra-cat" required placeholder="예: 유소년 U12"></div>
+          <div class="field"><label>참가 인원(명)</label><input id="ra-cnt" type="number" min="3" max="30" value="10"></div>
+        </div>
+        <div class="filter-bar-3" style="grid-template-columns:1fr 1fr; margin-bottom:10px;">
+          <div class="field"><label>담당자명 *</label><input id="ra-name" required placeholder="감독·코치·학부모명"></div>
+          <div class="field"><label>연락처 *</label><input id="ra-phone" required placeholder="010-0000-0000"></div>
+        </div>
+        <div class="field" style="margin-bottom:14px;"><label>전달 메모 (선택)</label><textarea id="ra-memo" rows="2" placeholder="유니폼 색상, 추가 문의사항 등"></textarea></div>
+        <button type="submit" class="btn-primary" style="width:100%;height:40px;">참가 신청 접수하기</button>
+      </form>
+    </div>
+  </div>
+
   <!-- 로그인 · 회원가입 모달 -->
   <div class="modal-backdrop" id="modal-auth" onclick="if(event.target===this) closeModalEl('modal-auth')">
     <div class="modal-box" style="max-width:460px;">
@@ -1052,6 +1129,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261216f"></script>
+<script src="/static/app.js?v=20261216g"></script>
 </body>
 </html>

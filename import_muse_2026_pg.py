@@ -92,7 +92,32 @@ def import_rows_to_pg(rows: list[dict]) -> dict:
 
         sched_added = 0
         games_added = 0
+        notices_added = 0
         seen_sched = set()
+
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tournament_notices (
+                id SERIAL PRIMARY KEY,
+                title TEXT NOT NULL,
+                organizer TEXT DEFAULT '',
+                region TEXT DEFAULT '전국',
+                category TEXT DEFAULT '유소년 전체',
+                event_date TEXT DEFAULT '',
+                deadline_date TEXT DEFAULT '',
+                fee_info TEXT DEFAULT '',
+                apply_url TEXT DEFAULT '',
+                allow_direct_apply INTEGER DEFAULT 1,
+                description TEXT DEFAULT '',
+                source TEXT DEFAULT '직접등록',
+                user_id INTEGER DEFAULT NULL,
+                status TEXT DEFAULT '모집중',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        cur.execute("SELECT title, event_date FROM tournament_notices")
+        existing_notices = {(r[0], r[1]) for r in cur.fetchall()}
 
         for r in rows:
             tourn = (r.get("대회명") or "").strip()[:115]
@@ -104,9 +129,28 @@ def import_rows_to_pg(rows: list[dict]) -> dict:
             region = (r.get("지역") or "전국").strip()[:75]
             cat = _infer_cat(r.get("종별") or "", tourn)
             ta, tb = _parse_matchup(r.get("팀A vs 팀B") or "")
-            score = _parse_score(r.get("점수(또는 우승/준우승)") or "")
+            raw_info = (r.get("점수(또는 우승/준우승)") or "").strip()
+            score = _parse_score(raw_info)
             link = (r.get("출처링크") or "").strip()[:200]
             status = "예정" if (edate or sdate) >= today else "종료"
+
+            # 0) 모집 공고 또는 다가오는 예정 대회 -> tournament_notices 자동 중개 등록
+            is_recruit = any(k in raw_info for k in ("모집", "접수", "신청", "예정")) or (edate or sdate) >= today
+            if is_recruit:
+                ev_range = f"{sdate}~{edate}" if edate and edate != sdate else sdate
+                if (tourn, ev_range) not in existing_notices:
+                    dl_m = re.search(r"(202[6-7]-\d{2}-\d{2})", raw_info)
+                    deadline = dl_m.group(1) if dl_m else ""
+                    n_status = "모집중" if any(k in raw_info for k in ("모집", "접수", "신청")) else "예정"
+                    cur.execute(
+                        """INSERT INTO tournament_notices (
+                               title, organizer, region, category, event_date, deadline_date,
+                               fee_info, apply_url, allow_direct_apply, description, source, status, created_at
+                           ) VALUES (%s, %s, %s, %s, %s, %s, '', %s, 1, %s, 'Meta Muse 수집', %s, %s)""",
+                        (tourn, region[:40], region, cat, ev_range, deadline, link, raw_info[:400], n_status, now),
+                    )
+                    existing_notices.add((tourn, ev_range))
+                    notices_added += 1
 
             s_key = ("MetaMuse", tourn, sdate, ta, tb)
             if s_key not in seen_sched:

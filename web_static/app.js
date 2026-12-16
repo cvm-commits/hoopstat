@@ -319,6 +319,7 @@ function switchView(name, opts = {}) {
   }
   if (name === 'rankings' && !opts.silent) loadPlayerRankings();
   if (name === 'board') loadBoardPosts();
+  if (name === 'recruit') loadRecruitNotices();
   if (name === 'map') {
     ensureLeafletLoaded().then(() => {
       onMapTypeChange();
@@ -2668,3 +2669,144 @@ function closeModalEl(id) { closeModal(id); }
 window.addEventListener('popstate', () => {
   document.querySelectorAll('.modal-backdrop.open').forEach(m => m.classList.remove('open'));
 });
+
+
+/* ==================== 대회 참가 모집 · 일정 중개 ==================== */
+STATE.recruitStatus = '전체';
+
+function toggleRecruitWriteForm(forceOpen) {
+  const f = document.getElementById('recruit-write-form');
+  if (!f) return;
+  const show = typeof forceOpen === 'boolean' ? forceOpen : (f.style.display === 'none');
+  if (show && (!STATE.user || !localStorage.getItem('hs_auth_token'))) {
+    toast('로그인한 회원만 대회 모집 공고를 등록할 수 있습니다.');
+    openAuthModal();
+    return;
+  }
+  f.style.display = show ? 'block' : 'none';
+}
+
+function selectRecruitStatus(st, btn) {
+  STATE.recruitStatus = st;
+  document.querySelectorAll('#recruit-status-chips .chip').forEach(c => c.classList.remove('accent-active'));
+  if (btn) btn.classList.add('accent-active');
+  loadRecruitNotices();
+}
+
+async function loadRecruitNotices() {
+  const q = (document.getElementById('recruit-search')?.value || '').trim();
+  const list = document.getElementById('recruit-list');
+  if (!list) return;
+  try {
+    const data = await apiGet(`/api/tournaments/recruit?status=${encodeURIComponent(STATE.recruitStatus)}&q=${encodeURIComponent(q)}&limit=50`);
+    const rows = data.notices || [];
+    if (!rows.length) {
+      list.innerHTML = '<div class="sec-sub" style="grid-column:1/-1;padding:24px;text-align:center;">등록된 대회 모집 공고가 없습니다. 상단 [+ 대회 모집 등록]으로 첫 대회를 등록해 보세요!</div>';
+      return;
+    }
+    list.innerHTML = rows.map(n => {
+      const stCls = n.status === '모집중' ? 'tag orange' : (n.status === '예정' ? 'tag blue' : 'tag');
+      const applyBtn = n.allow_direct_apply
+        ? `<button class="btn-primary btn-sm" onclick="openRecruitApplyModal(${n.id}, '${esc(n.title).replace(/'/g, "\\'")}', '${esc(n.category || '').replace(/'/g, "\\'")}')">HoopStat 바로 신청 (${n.apply_count || 0})</button>`
+        : '';
+      const extBtn = (n.apply_url && /^https?:\/\//i.test(n.apply_url))
+        ? `<a class="btn-ghost btn-sm" href="${esc(n.apply_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:inline-flex;align-items:center;">공식 안내·신청 ↗</a>`
+        : '';
+      return `<div style="background:var(--surface-sub);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+            <span class="${stCls}">${esc(n.status || '모집중')}</span>
+            <span style="font-size:11px;color:var(--ink-3);">${esc(n.source || '직접등록')}</span>
+          </div>
+          <div style="font-size:15px;font-weight:900;color:var(--ink);line-height:1.35;margin-bottom:6px;">${esc(n.title)}</div>
+          <div style="font-size:12px;color:var(--ink-2);line-height:1.6;">
+            ${n.event_date ? `<div><strong>개최일:</strong> ${esc(n.event_date)}</div>` : ''}
+            ${n.deadline_date ? `<div><strong>접수마감:</strong> <span style="color:#FDBA74;">${esc(n.deadline_date)}</span></div>` : ''}
+            <div><strong>지역:</strong> ${esc(n.region || '전국')} · <strong>종별:</strong> ${esc(n.category || '전체')}</div>
+            ${n.fee_info ? `<div><strong>참가비:</strong> ${esc(n.fee_info)}</div>` : ''}
+            ${n.organizer ? `<div><strong>주최:</strong> ${esc(n.organizer)}</div>` : ''}
+          </div>
+          ${n.description ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-3);line-height:1.5;white-space:pre-wrap;">${esc(n.description)}</div>` : ''}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;">
+          ${applyBtn}
+          ${extBtn}
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    list.innerHTML = '<div class="sec-sub" style="grid-column:1/-1;">대회 모집 목록을 불러오지 못했습니다.</div>';
+  }
+}
+
+async function submitRecruitNotice(e) {
+  e.preventDefault();
+  const tok = localStorage.getItem('hs_auth_token');
+  if (!STATE.user || !tok) {
+    toast('로그인이 필요합니다.');
+    openAuthModal();
+    return;
+  }
+  const r = await fetch('/api/tournaments/recruit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-HS-Client': 'web-v4', 'X-HS-Token': tok },
+    body: JSON.stringify({
+      title: document.getElementById('rc-title').value,
+      organizer: document.getElementById('rc-org').value,
+      region: document.getElementById('rc-region').value,
+      category: document.getElementById('rc-cat').value,
+      event_date: document.getElementById('rc-evdate').value,
+      deadline_date: document.getElementById('rc-deadline').value,
+      fee_info: document.getElementById('rc-fee').value,
+      apply_url: document.getElementById('rc-url').value,
+      allow_direct_apply: document.getElementById('rc-direct').checked,
+      description: document.getElementById('rc-desc').value,
+    }),
+  });
+  const d = await r.json();
+  if (!r.ok) { toast(d.detail || '등록 실패'); return; }
+  toast(d.message);
+  e.target.reset();
+  toggleRecruitWriteForm(false);
+  loadRecruitNotices();
+}
+
+function openRecruitApplyModal(noticeId, title, cat) {
+  if (!STATE.user || !localStorage.getItem('hs_auth_token')) {
+    toast('로그인한 회원만 대회 참가 신청을 할 수 있습니다.');
+    openAuthModal();
+    return;
+  }
+  document.getElementById('ra-notice-id').value = String(noticeId);
+  document.getElementById('ra-modal-title').textContent = '대회 참가 신청';
+  document.getElementById('ra-modal-sub').textContent = title;
+  if (cat) document.getElementById('ra-cat').value = cat;
+  if (STATE.user.name) document.getElementById('ra-name').value = STATE.user.name;
+  if (STATE.user.org_name) document.getElementById('ra-team').value = STATE.user.org_name;
+  openModalEl('modal-recruit-apply');
+}
+
+async function submitRecruitApply(e) {
+  e.preventDefault();
+  const tok = localStorage.getItem('hs_auth_token');
+  if (!STATE.user || !tok) { toast('로그인이 필요합니다.'); openAuthModal(); return; }
+  const nid = document.getElementById('ra-notice-id').value;
+  const r = await fetch(`/api/tournaments/recruit/${nid}/apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-HS-Client': 'web-v4', 'X-HS-Token': tok },
+    body: JSON.stringify({
+      team_name: document.getElementById('ra-team').value,
+      category: document.getElementById('ra-cat').value,
+      contact_name: document.getElementById('ra-name').value,
+      contact_phone: document.getElementById('ra-phone').value,
+      player_count: Number(document.getElementById('ra-cnt').value || 10),
+      memo: document.getElementById('ra-memo').value,
+    }),
+  });
+  const d = await r.json();
+  if (!r.ok) { toast(d.detail || '신청 실패'); return; }
+  toast(d.message);
+  e.target.reset();
+  closeModalEl('modal-recruit-apply');
+  loadRecruitNotices();
+}

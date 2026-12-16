@@ -1747,3 +1747,188 @@ def api_admin_yt_team_rotation(body: AdminPinBody, max_batches: int = 60, start_
     if res.get("ok") and res.get("games_added", 0) > 0:
         _cache_clear()
     return res
+
+
+# ==================== 대회 참가 모집 · 일정 중개 (수집 + 직접 등록 + 바로 신청) ====================
+_RECRUIT_TABLES_READY = False
+
+
+def _ensure_recruit_tables(conn):
+    global _RECRUIT_TABLES_READY
+    if _RECRUIT_TABLES_READY:
+        return
+    is_pg = bool(os.environ.get("DATABASE_URL", "").strip())
+    pk = "SERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS tournament_notices (
+            id {pk},
+            title TEXT NOT NULL,
+            organizer TEXT DEFAULT '',
+            region TEXT DEFAULT '전국',
+            category TEXT DEFAULT '유소년 전체',
+            event_date TEXT DEFAULT '',
+            deadline_date TEXT DEFAULT '',
+            fee_info TEXT DEFAULT '',
+            apply_url TEXT DEFAULT '',
+            allow_direct_apply INTEGER DEFAULT 1,
+            description TEXT DEFAULT '',
+            source TEXT DEFAULT '직접등록',
+            user_id INTEGER DEFAULT NULL,
+            status TEXT DEFAULT '모집중',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS tournament_applications (
+            id {pk},
+            notice_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            team_name TEXT NOT NULL,
+            category TEXT DEFAULT '',
+            contact_name TEXT NOT NULL,
+            contact_phone TEXT NOT NULL,
+            player_count INTEGER DEFAULT 10,
+            memo TEXT DEFAULT '',
+            status TEXT DEFAULT '접수',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    _RECRUIT_TABLES_READY = True
+
+
+class RecruitNoticeBody(BaseModel):
+    title: str
+    organizer: str = ""
+    region: str = "전국"
+    category: str = "유소년 전체"
+    event_date: str = ""
+    deadline_date: str = ""
+    fee_info: str = ""
+    apply_url: str = ""
+    allow_direct_apply: bool = True
+    description: str = ""
+
+
+class RecruitApplyBody(BaseModel):
+    team_name: str
+    category: str = ""
+    contact_name: str
+    contact_phone: str
+    player_count: int = 10
+    memo: str = ""
+
+
+@app.get("/api/tournaments/recruit")
+def api_recruit_list(status: str = "전체", q: str = "", limit: int = 50):
+    limit = max(1, min(80, int(limit or 50)))
+    conn = db.get_connection()
+    _ensure_recruit_tables(conn)
+    where = []
+    params = []
+    if status in ("모집중", "마감", "예정"):
+        where.append("n.status = ?")
+        params.append(status)
+    if (q or "").strip():
+        like = f"%{(q or '').strip()}%"
+        where.append("(n.title LIKE ? OR n.region LIKE ? OR n.category LIKE ? OR n.organizer LIKE ?)")
+        params.extend([like, like, like, like])
+    wsql = ("WHERE " + " AND ".join(where)) if where else ""
+    rows = conn.execute(
+        f"""
+        SELECT n.id, n.title, n.organizer, n.region, n.category, n.event_date, n.deadline_date,
+               n.fee_info, n.apply_url, n.allow_direct_apply, n.description, n.source, n.status, n.created_at,
+               (SELECT COUNT(*) FROM tournament_applications a WHERE a.notice_id = n.id) AS apply_count
+        FROM tournament_notices n
+        {wsql}
+        ORDER BY CASE WHEN n.status = '모집중' THEN 0 WHEN n.status = '예정' THEN 1 ELSE 2 END, n.id DESC
+        LIMIT ?
+        """,
+        tuple(params) + (limit,),
+    ).fetchall()
+    conn.close()
+    return {"notices": [dict(r) for r in rows]}
+
+
+@app.post("/api/tournaments/recruit")
+def api_recruit_create(body: RecruitNoticeBody, request: Request):
+    user = _current_user_from_request(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인한 회원만 대회 모집 공고를 등록할 수 있습니다.")
+    title = (body.title or "").strip()[:120]
+    if len(title) < 3:
+        raise HTTPException(status_code=400, detail="대회명을 3자 이상 입력해 주세요.")
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    organizer = (body.organizer or user.get("org_name") or user.get("name") or "").strip()[:60]
+    conn = db.get_connection()
+    _ensure_recruit_tables(conn)
+    cur = conn.execute(
+        """
+        INSERT INTO tournament_notices (
+            title, organizer, region, category, event_date, deadline_date,
+            fee_info, apply_url, allow_direct_apply, description, source, user_id, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HoopStat 직접등록', ?, '모집중', ?)
+        """,
+        (
+            title,
+            organizer,
+            (body.region or "전국").strip()[:50],
+            (body.category or "유소년 전체").strip()[:60],
+            (body.event_date or "").strip()[:30],
+            (body.deadline_date or "").strip()[:20],
+            (body.fee_info or "").strip()[:60],
+            (body.apply_url or "").strip()[:240],
+            1 if body.allow_direct_apply else 0,
+            (body.description or "").strip()[:1500],
+            int(user["id"]),
+            now_s,
+        ),
+    )
+    nid = int(cur.lastrowid)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": nid, "message": "대회 참가 모집 공고가 등록되었습니다!"}
+
+
+@app.post("/api/tournaments/recruit/{notice_id}/apply")
+def api_recruit_apply(notice_id: int, body: RecruitApplyBody, request: Request):
+    user = _current_user_from_request(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인한 회원만 대회 참가 신청을 할 수 있습니다.")
+    tname = (body.team_name or "").strip()[:60]
+    cname = (body.contact_name or user.get("name") or "").strip()[:30]
+    cphone = (body.contact_phone or "").strip()[:30]
+    if len(tname) < 2 or len(cphone) < 7:
+        raise HTTPException(status_code=400, detail="팀명(2자 이상)과 연락처를 정확히 입력해 주세요.")
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = db.get_connection()
+    _ensure_recruit_tables(conn)
+    exists = conn.execute("SELECT id, title FROM tournament_notices WHERE id = ?", (notice_id,)).fetchone()
+    if not exists:
+        conn.close()
+        raise HTTPException(status_code=404, detail="대회 공고를 찾을 수 없습니다.")
+    conn.execute(
+        """
+        INSERT INTO tournament_applications (
+            notice_id, user_id, team_name, category, contact_name, contact_phone, player_count, memo, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '접수', ?)
+        """,
+        (
+            notice_id,
+            int(user["id"]),
+            tname,
+            (body.category or "").strip()[:40],
+            cname,
+            cphone,
+            max(1, min(50, int(body.player_count or 10))),
+            (body.memo or "").strip()[:500],
+            now_s,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "message": f"[{exists['title']}] {tname} 참가 신청이 접수되었습니다!"}
