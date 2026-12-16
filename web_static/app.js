@@ -1144,7 +1144,7 @@ async function loadTeamRankings(perCatLimit = 8) {
 }
 
 /* 6각 레이더 차트 비교 (검색 자동완성 + 최대 4명 칩 선택 방식) */
-const RADAR_COLORS = ['#E8501A', '#1D4ED8', '#117A4B', '#6D28D9'];
+const RADAR_COLORS = ['#E86C2C', '#60A5FA', '#34D399', '#A78BFA'];
 
 async function initRadarCompare(proPreset = false, targetPid = null) {
   await loadProRosterPanel();
@@ -1284,7 +1284,7 @@ function renderRadarChips() {
     return;
   }
   box.innerHTML = list.map((p, i) => `
-    <span style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;background:#fff;border:1.5px solid ${RADAR_COLORS[i]};font-size:12.5px;font-weight:800;">
+    <span style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;background:var(--surface-sub);color:var(--ink);border:1.5px solid ${RADAR_COLORS[i]};font-size:12.5px;font-weight:800;">
       <i style="width:9px;height:9px;border-radius:50%;background:${RADAR_COLORS[i]};display:inline-block;"></i>
       ${esc(p.team_name)} #${esc(p.jersey_no)} ${esc(p.name_display)}${proBadgeHtml(p)}
       <button onclick="removeRadarPlayer(${p.player_id})" style="border:0;background:transparent;cursor:pointer;font-weight:900;color:var(--ink-3);padding:0 2px;">×</button>
@@ -2239,7 +2239,7 @@ async function openPlayerMergeModal() {
         <button class="btn-ghost btn-sm" style="height:24px;font-size:11px;" onclick="adminChangeAffiliation(${p.player_id}, '${esc(a.team_name)}', 'former')">이적(전소속)</button>
         <button class="btn-ghost btn-sm" style="height:24px;font-size:11px;" onclick="adminChangeAffiliation(${p.player_id}, '${esc(a.team_name)}', 'hidden')">숨김</button>
       </div>` : '';
-    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:#fff;border:1px solid var(--line);border-radius:7px;font-size:13px;">
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:var(--surface-sub);border:1px solid var(--line);border-radius:7px;font-size:13px;">
       <span><strong>${esc(a.team_name)}</strong> ${badge}</span>${adminBtns}
     </div>`;
   }).join('');
@@ -2258,7 +2258,7 @@ async function openPlayerMergeModal() {
 }
 
 function renderMergeCandidateCard(primaryPid, c) {
-  return `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 11px;background:#fff;border:1px solid var(--line);border-radius:8px;font-size:12.5px;">
+  return `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 11px;background:var(--surface-sub);border:1px solid var(--line);border-radius:8px;font-size:12.5px;">
     <div>
       <strong>${esc(c.team_name)}</strong> #${esc(c.jersey_no)} ${esc(c.real_name || c.name_display || '미등록')}
       <span class="${catTagClass(c.category)}">${esc(c.category || '미지정')}</span>

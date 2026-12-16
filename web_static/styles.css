@@ -1384,3 +1384,35 @@ table.box thead th {
   .hm-c4-ribbon { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 4px; }
   .hm-c4-court { height: 84px; }
 }
+
+
+/* ==================== Full Mobile Audit Fixes: Contrast, Jersey Badge, Letter-Spacing & Upload Grid (2026-12-16) ==================== */
+/* Fix invisible white-on-white player jersey badge (#4) */
+.ph-jersey {
+  background: #161920 !important;
+  border: 1.5px solid #E86C2C !important;
+  color: #FFFFFF !important;
+}
+/* WCAG AA 6.3:1 dark ink on amber active pills/buttons */
+.chip.accent-active,
+.sf-btn.active {
+  background: #E86C2C !important;
+  border-color: #E86C2C !important;
+  color: #08090C !important;
+  font-weight: 900 !important;
+}
+.hm-rk-row .hm-up-chip {
+  color: #08090C !important;
+}
+/* Relax cramped negative letter-spacing on Korean headlines */
+.home-hero h1 {
+  letter-spacing: -0.025em !important;
+}
+.brand-name {
+  letter-spacing: -0.03em !important;
+}
+@media (max-width: 768px) {
+  .filter-bar, .filter-bar-3, .filter-bar-5 {
+    grid-template-columns: 1fr !important;
+  }
+}
