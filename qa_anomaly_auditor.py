@@ -332,7 +332,7 @@ def main():
                 all_events.extend(res.get("events") or [])
 
         shutil.rmtree(work_dir, ignore_errors=True)
-        sa, sb, ev_n = _apply_qa_update(g, clean_a, clean_b, all_events, qa_ai)
+        sa, sb, ev_n = _apply_qa_update(g, clean_a, clean_b, all_events, "HoopStat AI 영상분석")
         audited.add(gid)
         qlog["audited_game_ids"] = sorted(audited)
         if ev_n > 0 or clean_a != g["team_a"] or clean_b != g["team_b"]:

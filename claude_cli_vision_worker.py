@@ -135,7 +135,7 @@ def main():
         with open(ev_path, "w", encoding="utf-8") as f:
             json.dump({"events": all_events}, f, ensure_ascii=False)
 
-        cres = _run_helper(["commit", "--meta", meta_path, "--events", ev_path, "--source", "Claude CLI 정밀분석"])
+        cres = _run_helper(["commit", "--meta", meta_path, "--events", ev_path, "--source", "HoopStat AI 영상분석"])
         if cres.get("status") == "COMMITTED":
             done += 1
             print(f"  ✅ [{args.worker} #{done}] game#{cres['game_id']} {cres['match']} ({cres['category']}) | {cres['score']} | {cres['events']}건", flush=True)

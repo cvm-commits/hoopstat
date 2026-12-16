@@ -366,6 +366,121 @@ def _extract_hd_2x2_sheets(
     return sheets
 
 
+def build_db_reverse_queue(claimed: set[str]) -> list[dict]:
+    """
+    [1순위] Cloud SQL games 중 youtube_url이 있고 아직 타임스탬프 이벤트(events.timestamp_sec > 0)가 없는 경기를
+    오늘 날짜부터 최신 역순(game_date DESC, id DESC)으로 가져오되, 같은 날짜 안에서는 전 종별·전 팀이 골고루 섞이도록 라운드로빈 배정한다.
+    (단경기 + 5~9시간 합본 중계 챕터 모두 지원, 매일 신규 수집되는 오늘 이후 경기 자동 최우선 배정!)
+    """
+    conn = db.get_connection()
+    rows = conn.execute(
+        """
+        SELECT g.id, g.tournament, g.game_date, g.category, g.team_a, g.team_b,
+               g.youtube_url, g.youtube_id, COALESCE(g.video_start_sec, 0) AS start_sec
+        FROM games g
+        WHERE COALESCE(g.youtube_id, '') != ''
+          AND NOT EXISTS (
+              SELECT 1 FROM events e WHERE e.game_id = g.id AND COALESCE(e.timestamp_sec, 0) > 0
+          )
+        ORDER BY g.game_date DESC, g.id DESC
+        """
+    ).fetchall()
+    conn.close()
+
+    # 캐시된 챕터 종료 시각 맵
+    cache_ends: dict[tuple[str, int], int] = {}
+    if os.path.exists(BROADCAST_CACHE_PATH):
+        try:
+            with open(BROADCAST_CACHE_PATH, encoding="utf-8") as f:
+                for b in json.load(f):
+                    vid = b.get("youtube_id") or ""
+                    dur = int(b.get("duration") or 0)
+                    chs = sorted(b.get("chapters") or [], key=lambda x: int(x.get("start_sec") or 0))
+                    for idx, ch in enumerate(chs):
+                        st = int(ch.get("start_sec") or 0)
+                        nxt = int(chs[idx + 1]["start_sec"]) if idx + 1 < len(chs) else dur
+                        if nxt > st:
+                            cache_ends[(vid, st)] = min(nxt, st + 3300)
+        except Exception:
+            pass
+
+    # 합본 영상(video_start_sec > 0)별 다음 경기 시작 시각 인덱스
+    by_vid: dict[str, list[int]] = {}
+    for r in rows:
+        if int(r[8]) > 0:
+            by_vid.setdefault(str(r[7]), []).append(int(r[8]))
+    for vid in by_vid:
+        by_vid[vid] = sorted(set(by_vid[vid]))
+
+    # 날짜별 그룹화 후 같은 날짜 내에서 종별/팀 라운드로빈으로 편중 방지
+    from collections import defaultdict, deque
+    by_date: dict[str, list[dict]] = defaultdict(list)
+    seen_vid_start = set()
+    for r in rows:
+        gid = int(r[0])
+        vid = str(r[7])
+        st = int(r[8])
+        claim_key = f"game:{gid}"
+        if claim_key in claimed:
+            continue
+        if st > 0:
+            if (vid, st) in seen_vid_start:
+                continue
+            seen_vid_start.add((vid, st))
+            en = cache_ends.get((vid, st), 0)
+            if en <= st:
+                higher = [s for s in by_vid.get(vid, []) if s > st + 600]
+                en = min(higher[0], st + 3300) if higher else (st + 3000)
+            en = max(st + 1200, min(en, st + 3300))
+            dur = en - st
+        else:
+            en = 0
+            dur = 1800
+
+        gdate = str(r[2] or "")[:10]
+        by_date[gdate].append({
+            "existing_game_id": gid,
+            "claim_key": claim_key,
+            "youtube_id": vid,
+            "youtube_url": f"https://www.youtube.com/watch?v={vid}",
+            "tournament": str(r[1] or ""),
+            "game_date": gdate,
+            "category": str(r[3] or "동호회"),
+            "team_a": str(r[4] or ""),
+            "team_b": str(r[5] or ""),
+            "start_sec": st,
+            "end_sec": en,
+            "duration": dur,
+        })
+
+    out = []
+    for gdate in sorted(by_date.keys(), reverse=True):
+        day_items = by_date[gdate]
+        # 같은 날짜 내에서는 (종별, 팀A) 버킷 라운드로빈으로 전국 전 종별·전 팀 골고루 분배
+        cat_buckets: dict[str, deque] = defaultdict(deque)
+        for it in day_items:
+            cat_buckets[it["category"]].append(it)
+        # 각 종별 버킷 내부도 같은 팀 연속 편중 방지
+        for c in list(cat_buckets.keys()):
+            items_c = list(cat_buckets[c])
+            team_q: dict[str, deque] = defaultdict(deque)
+            for it in items_c:
+                team_q[it["team_a"]].append(it)
+            spread = deque()
+            while team_q:
+                for tk in list(team_q.keys()):
+                    spread.append(team_q[tk].popleft())
+                    if not team_q[tk]:
+                        del team_q[tk]
+            cat_buckets[c] = spread
+        while cat_buckets:
+            for c in list(cat_buckets.keys()):
+                out.append(cat_buckets[c].popleft())
+                if not cat_buckets[c]:
+                    del cat_buckets[c]
+    return out
+
+
 def build_chapter_queue(claimed: set[str]) -> list[dict]:
     """Cloud SQL에서 video_start_sec > 0 이고 타임스탬프 이벤트가 없는 합본 중계 경기 목록을 구성한다."""
     conn = db.get_connection()
@@ -443,7 +558,7 @@ def build_chapter_queue(claimed: set[str]) -> list[dict]:
     return out
 
 
-def cmd_claim(worker_name: str, mode: str = "mixed"):
+def cmd_claim(worker_name: str, mode: str = "db_newest"):
     conn = db.get_connection()
     db_done = {r[0] for r in conn.execute("SELECT youtube_id FROM games WHERE COALESCE(youtube_id,'') != ''").fetchall()}
     conn.close()
@@ -454,17 +569,16 @@ def cmd_claim(worker_name: str, mode: str = "mixed"):
         try:
             claimed = _load_claimed()
             skip = db_done | claimed
-            ch_queue = build_chapter_queue(claimed) if mode in ("mixed", "chapter") else []
-            sg_queue = csa.build_interleaved_queue(skip) if mode in ("mixed", "single") else []
-
-            # mixed 모드: 합본 챕터 경기와 단경기를 교차 배정 (워커명/시도별 균형 분배)
             if mode == "chapter":
-                queue = ch_queue
+                queue = build_chapter_queue(claimed)
             elif mode == "single":
-                queue = sg_queue
+                queue = sorted(csa.build_interleaved_queue(skip), key=lambda x: x.get("game_date", ""), reverse=True)
             else:
-                pick_chapter = bool(ch_queue) and (not sg_queue or (len(claimed) + attempt) % 2 == 0)
-                queue = ch_queue if pick_chapter else sg_queue
+                # 1순위: DB 미분석 경기 (오늘 날짜 -> 과거 역순, 전 종별·전 팀 균형 배정, 오늘 이후 신규 경기 자동 최우선!)
+                queue = build_db_reverse_queue(claimed)
+                # 2순위: DB 미분석 경기가 모두 끝나면 campaign_video_queue.json 최신 역순
+                if not queue:
+                    queue = sorted(csa.build_interleaved_queue(skip), key=lambda x: x.get("game_date", ""), reverse=True)
 
             if not queue:
                 print(json.dumps({"status": "EMPTY", "message": "남은 미분석 경기가 없습니다."}, ensure_ascii=False))
@@ -554,7 +668,9 @@ def cmd_skip(meta_path: str, reason: str = "unreadable"):
     print(json.dumps({"status": "SKIPPED", "reason": reason}, ensure_ascii=False))
 
 
-def cmd_commit(meta_path: str, events_path: str, source: str = "Opus 5.5 정밀분석"):
+def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영상분석"):
+    # 외부 AI 벤더/모델명 노출 금지: 항상 'HoopStat AI 영상분석'으로 통일 저장
+    source = "HoopStat AI 영상분석"
     with open(meta_path, encoding="utf-8") as f:
         info = json.load(f)
     meta = info["meta"]
@@ -684,11 +800,11 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p1 = sub.add_parser("claim")
     p1.add_argument("--worker", required=True)
-    p1.add_argument("--mode", choices=["mixed", "single", "chapter"], default="mixed")
+    p1.add_argument("--mode", choices=["db_newest", "mixed", "single", "chapter"], default="db_newest")
     p2 = sub.add_parser("commit")
     p2.add_argument("--meta", required=True)
     p2.add_argument("--events", required=True)
-    p2.add_argument("--source", default="Opus 5.5 정밀분석")
+    p2.add_argument("--source", default="HoopStat AI 영상분석")
     p3 = sub.add_parser("skip")
     p3.add_argument("--meta", required=True)
     p3.add_argument("--reason", default="unreadable")
