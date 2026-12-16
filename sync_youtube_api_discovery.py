@@ -133,9 +133,17 @@ def _clean_side(s: str) -> str:
 
 
 _PRO_OR_OTHER_SPORT_RE = re.compile(
-    r"(D리그|D-리그|D-LEAGUE|G리그|NBA|WNBA|EASL|B리그|KBL\s*정규|WKBL\s*정규|프로농구|올스타전|"
+    r"(D리그|D-리그|D-LEAGUE|G리그|NBA|WNBA|EASL|B리그|KBL\s*정규|WKBL|프로농구|올스타전|박신자컵|퓨처스|"
+    r"BNK썸|KB스타즈|신한은행\s*에스버드|하나은행\s*여자농구|엘덕직캠|직관|"
     r"배구|축구|야구|풋살|배드민턴|탁구|테니스|핸드볼|태권도|골프|볼링|수영|육상|격투기|복싱|"
     r"K리그|V리그|KBO|MLB|EPL|아시안게임|월드컵|올림픽|국가대표|열혈농구단|뭉쳐야|핸섬타이거즈|1set|2set|세트)",
+    re.I,
+)
+_YOUTH_EXEMPT_RE = re.compile(r"(유소년|유스|유소녀|리틀|초등|중등|고등|대학|U8|U9|U10|U11|U12|U13|U14|U15|U18)", re.I)
+_BAD_TEAM_RE = re.compile(
+    r"(\[|\]|=|!|\?|~|,|;|\"|'|…|♡|🔥|🏀|\b\d{1,2}[.\-/]\d{1,2}\b|\b202\d{4}\b|"
+    r"드디어|향해|연승|연패|연습|충격|미쳤|역전|대폭발|하이라이트|다시보기|같이보기|라이브|중계|"
+    r"캠퍼스|체육관|스포티움|코트|경기장|쿼터|풀영상|직캠|vlog|쇼츠|리뷰|분석|인터뷰|직관|H\s*L)",
     re.I,
 )
 _BASKETBALL_OK_RE = re.compile(
@@ -145,10 +153,12 @@ _BASKETBALL_OK_RE = re.compile(
 
 
 def parse_match(title: str, published_at: str) -> tuple[str, str, str, str] | None:
-    if any(k in title.lower() for k in ("#shorts", "쇼츠", "하이라이트", "예고", "홍보", "vlog", "브이로그", "인터뷰")):
+    if any(k in title.lower() for k in ("#shorts", "쇼츠", "하이라이트", "예고", "홍보", "vlog", "브이로그", "인터뷰", "직캠", "직관")):
         return None
     if _PRO_OR_OTHER_SPORT_RE.search(title):
-        return None
+        # WKBL 유소녀 등 명확히 유소년/유소녀 농구인 경우만 예외 허용
+        if not (_YOUTH_EXEMPT_RE.search(title) and not re.search(r"(배구|축구|야구|풋살|배드민턴|탁구|테니스|골프|K리그|V리그)", title)):
+            return None
     if not _BASKETBALL_OK_RE.search(title):
         return None
     dm = re.search(r"(202[4-7])[./\-](\d{1,2})[./\-](\d{1,2})", title)
@@ -168,6 +178,8 @@ def parse_match(title: str, published_at: str) -> tuple[str, str, str, str] | No
     ta = _clean_side(m.group(1)[-35:])
     tb = _clean_side(m.group(2)[:35])
     if not ta or not tb or _norm_team(ta) == _norm_team(tb):
+        return None
+    if len(ta) > 16 or len(tb) > 16 or _BAD_TEAM_RE.search(ta) or _BAD_TEAM_RE.search(tb):
         return None
 
     tm = re.search(r"([가-힣A-Za-z0-9\s·]{3,42}(?:대회|리그전|리그|최강전|컵|배|챔피언십|선수권|챌린지))", title)
