@@ -158,7 +158,6 @@ def _download_section_mp4(youtube_url: str, out_dir: str, start_sec: int, end_se
         "-f", "bestvideo[height<=480][ext=mp4]/bestvideo[height<=720][ext=mp4]/best[height<=720]/worstvideo[ext=mp4]",
         "--no-playlist",
         "--download-sections", section_spec,
-        "--force-keyframes-at-cuts",
         "--sleep-requests", "2.0",
         "--socket-timeout", "25",
         "--retries", "2",
