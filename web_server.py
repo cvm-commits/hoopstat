@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import auto_schedule_sync
+import auto_stats_sync
 import db
 import video_pipeline
 
@@ -280,6 +281,18 @@ def api_admin_schedules_sync(body: dict, mode: str = "full"):
         raise HTTPException(status_code=403, detail="인증 실패")
     safe_mode = "upcoming" if mode == "upcoming" else "full"
     res = auto_schedule_sync.sync_all(mode=safe_mode)
+    _cache_clear()
+    return {"ok": True, **res}
+
+
+@app.post("/api/admin/stats/sync")
+def api_admin_stats_sync(body: dict, max_pages: int = 2):
+    """GitHub Actions 매일 새벽 04:30 무인 크론이 호출하는 종료 경기 공식 스탯 자동 증분 수집 API."""
+    pin = str((body or {}).get("pin") or "").strip()
+    if pin != ADMIN_PIN:
+        raise HTTPException(status_code=403, detail="인증 실패")
+    safe_pages = max(1, min(int(max_pages or 2), 5))
+    res = auto_stats_sync.sync_recent_stats(max_pages=safe_pages)
     _cache_clear()
     return {"ok": True, **res}
 

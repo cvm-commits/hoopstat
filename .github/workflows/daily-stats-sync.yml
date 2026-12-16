@@ -1,0 +1,23 @@
+name: HoopStat Auto Finished Stats Sync
+
+on:
+  schedule:
+    # 매일 한국시간 새벽 04:30 (UTC 19:30) 종료 경기 공식 스탯(i-리그 · KBL 유스) 자동 증분 수집
+    - cron: '30 19 * * *'
+  workflow_dispatch:
+    inputs:
+      max_pages:
+        description: 'Max i-League pages to scan'
+        required: false
+        default: '2'
+
+jobs:
+  trigger-stats-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Cloud Run incremental stats sync endpoint
+        run: |
+          curl -fsSL -X POST "https://hoopstat.web.app/api/admin/stats/sync?max_pages=${{ github.event.inputs.max_pages || '2' }}" \
+            -H "Content-Type: application/json" \
+            -H "X-HS-Client: web-v4" \
+            -d "{\"pin\": \"${{ secrets.HOOPSTAT_ADMIN_PIN || '2026' }}\"}"
