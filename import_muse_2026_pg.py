@@ -5,8 +5,11 @@ Meta Muse AI 수집본 (muse_2026_tournaments.csv, 430행) Cloud SQL 반영기
 2) '팀A vs 팀B' + 실제 스코어(예: 41-20, 34:31)가 모두 확인된 경기 행은 games 테이블에도 중복 체크 후 적재
 """
 import csv
+import io
 import os
 import re
+import ssl
+import urllib.request
 from datetime import datetime
 import psycopg2
 
@@ -15,6 +18,7 @@ PG_DSN = os.environ.get(
     "postgresql://postgres:HoopStat2026!PgSql@8.230.7.212:5432/postgres?sslmode=require",
 )
 CSV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "muse_2026_tournaments.csv")
+DEFAULT_MUSE_GDRIVE_ID = "1GkcJFOABz0l10AkNpHhjHI4W36lLSt38"
 
 
 def _norm_team(name: str) -> str:
@@ -71,11 +75,7 @@ def _parse_score(raw_score: str) -> tuple[int, int] | None:
     return sa, sb
 
 
-def main():
-    with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
-    print(f"[Muse CSV] 총 {len(rows)}행 로드", flush=True)
-
+def import_rows_to_pg(rows: list[dict]) -> dict:
     conn = psycopg2.connect(PG_DSN)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     today = datetime.now().strftime("%Y-%m-%d")
@@ -108,7 +108,6 @@ def main():
             link = (r.get("출처링크") or "").strip()[:200]
             status = "예정" if (edate or sdate) >= today else "종료"
 
-            # 1) schedules (대회 단위로 중복 제거)
             s_key = ("MetaMuse", tourn, sdate, ta, tb)
             if s_key not in seen_sched:
                 seen_sched.add(s_key)
@@ -123,7 +122,6 @@ def main():
                 if cur.rowcount > 0:
                     sched_added += 1
 
-            # 2) 실제 대진 + 점수가 확인된 경기는 games에도 반영
             if ta and tb and score:
                 sa, sb = score
                 gdate = edate or sdate
@@ -152,7 +150,37 @@ def main():
         cur.execute("SELECT COUNT(*) FROM games")
         tot_g = cur.fetchone()[0]
     conn.close()
-    print(f"=== Meta Muse 2026 반영 완료: schedules +{sched_added}건 (총 {tot_s:,}) | games +{games_added}경기 (총 {tot_g:,}) ===", flush=True)
+    return {
+        "ok": True,
+        "rows_read": len(rows),
+        "schedules_added": sched_added,
+        "games_added": games_added,
+        "total_schedules": tot_s,
+        "total_games": tot_g,
+    }
+
+
+def sync_from_gdrive(file_id: str = DEFAULT_MUSE_GDRIVE_ID) -> dict:
+    """Google Drive 누적 마스터 CSV(HoopStat_Muse_Weekly.csv)를 받아 Cloud SQL에 증분 반영."""
+    url = f"https://drive.google.com/uc?export=download&id={file_id}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    raw = urllib.request.urlopen(req, context=ssl._create_unverified_context(), timeout=20).read()
+    text = raw.decode("utf-8-sig", errors="ignore")
+    if "<html" in text[:400].lower() or "대회명" not in text[:300]:
+        return {
+            "ok": False,
+            "error": "Google Drive 파일이 비공개 상태입니다. HoopStat_Muse_Weekly.csv 공유 설정을 '링크가 있는 모든 사용자(뷰어)'로 변경해 주세요.",
+        }
+    rows = list(csv.DictReader(io.StringIO(text)))
+    return import_rows_to_pg(rows)
+
+
+def main():
+    with open(CSV_PATH, "r", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    print(f"[Muse CSV] 총 {len(rows)}행 로드", flush=True)
+    res = import_rows_to_pg(rows)
+    print(f"=== Meta Muse 2026 반영 완료: schedules +{res['schedules_added']}건 (총 {res['total_schedules']:,}) | games +{res['games_added']}경기 (총 {res['total_games']:,}) ===", flush=True)
 
 
 if __name__ == "__main__":

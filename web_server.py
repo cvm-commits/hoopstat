@@ -1724,3 +1724,13 @@ def api_board_reply(post_id: int, body: BoardReplyBody):
     conn.commit()
     conn.close()
     return {"ok": True, "message": "관리자 답변이 등록되었습니다."}
+
+
+@app.post("/api/admin/muse/sync")
+def api_admin_muse_sync(body: AdminPinBody, file_id: str = "1GkcJFOABz0l10AkNpHhjHI4W36lLSt38"):
+    _check_admin(body.pin)
+    import import_muse_2026_pg
+    res = import_muse_2026_pg.sync_from_gdrive(file_id=file_id)
+    if res.get("ok") and (res.get("schedules_added", 0) > 0 or res.get("games_added", 0) > 0):
+        _cache_clear()
+    return res

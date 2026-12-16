@@ -1,0 +1,18 @@
+name: HoopStat Weekly Meta Muse Sync
+
+on:
+  schedule:
+    # 매주 월요일 한국시간 오전 09:30 (UTC 00:30) — Meta Muse 09:00 정기조사 직후 Cloud SQL 자동 반영
+    - cron: '30 0 * * 1'
+  workflow_dispatch:
+
+jobs:
+  trigger-muse-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Cloud Run Meta Muse weekly sync endpoint
+        run: |
+          curl -fsSL -X POST "https://hoopstat.web.app/api/admin/muse/sync" \
+            -H "Content-Type: application/json" \
+            -H "X-HS-Client: web-v4" \
+            -d "{\"pin\": \"${{ secrets.HOOPSTAT_ADMIN_PIN || '2026' }}\"}"
