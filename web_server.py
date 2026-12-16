@@ -1064,10 +1064,11 @@ def api_player_rankings(
 
 
 @app.get("/api/rankings/teams")
-def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_limit: int = 8, min_games: int = 5):
+def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_limit: int = 8, min_games: int = 5, min_tournaments: int = 2):
     per_cat_limit = max(1, min(50, int(per_cat_limit or 8)))
     min_games = max(1, min(20, int(min_games or 1)))
-    ckey = ("r_teams", category, sido, per_cat_limit, min_games)
+    min_tournaments = max(1, min(10, int(min_tournaments or 1)))
+    ckey = ("r_teams", category, sido, per_cat_limit, min_games, min_tournaments)
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
@@ -1084,14 +1085,25 @@ def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_li
         base_teams = [_json.loads(r["payload_json"]) for r in t_rows] if t_rows else db.get_team_rankings()
         _cache_set("__tsc__", base_teams)
 
-    rows = [r for r in base_teams if int(r.get("games") or 0) >= min_games]
+    rows = [
+        r for r in base_teams
+        if int(r.get("games") or 0) >= min_games and int(r.get("tournaments") or 1) >= min_tournaments
+    ]
     if category and category != "전체":
         rows = [r for r in rows if r.get("category") == category]
     if sido and sido != "전체":
         rows = [r for r in rows if r.get("region_sido") == sido]
 
-    # 동률일 때는 경기 수가 많은 팀 우선, 그다음 득실차·평균득점 순
-    rows.sort(key=lambda x: (-float(x.get("win_rate") or 0), -int(x.get("games") or 0), -float(x.get("pt_diff") or 0), -float(x.get("avg_pts") or 0)))
+    # 보정승률((승+2)/(경기+4)) 우선, 동률 시 참가 대회 수 -> 경기 수 -> 득실차 -> 평균득점 순
+    rows.sort(
+        key=lambda x: (
+            -float(x.get("power_win_rate") if x.get("power_win_rate") is not None else ((int(x.get("wins") or 0) + 2) / (max(1, int(x.get("games") or 1)) + 4) * 100)),
+            -int(x.get("tournaments") or 1),
+            -int(x.get("games") or 0),
+            -float(x.get("pt_diff") or 0),
+            -float(x.get("avg_pts") or 0),
+        )
+    )
 
     grouped = {}
     for r in rows:
@@ -1099,6 +1111,7 @@ def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_li
     ordered_cats = db.sort_categories(grouped.keys())
     return _cache_set(ckey, {
         "min_games": min_games,
+        "min_tournaments": min_tournaments,
         "groups": [
             {
                 "category": c,

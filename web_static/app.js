@@ -1115,9 +1115,12 @@ async function loadPlayerRankings(append = false) {
 async function loadTeamRankings(perCatLimit = 8) {
   const cat = document.getElementById('rt-cat').value;
   const sido = document.getElementById('rt-sido').value;
-  const minGames = parseInt(document.getElementById('rt-min-games')?.value || '5', 10);
+  const rawRule = String(document.getElementById('rt-min-games')?.value || '5:2');
+  const [mgStr, mtStr] = rawRule.split(':');
+  const minGames = parseInt(mgStr || '5', 10);
+  const minTours = parseInt(mtStr || '2', 10);
   const lim = (cat && cat !== '전체') ? 50 : perCatLimit;
-  const data = await apiGet(`/api/rankings/teams?category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&per_cat_limit=${lim}&min_games=${minGames}`);
+  const data = await apiGet(`/api/rankings/teams?category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&per_cat_limit=${lim}&min_games=${minGames}&min_tournaments=${minTours}`);
   document.getElementById('rt-groups').innerHTML = data.groups.map((grp) => `
     <div style="margin-bottom:18px;">
       <div class="sec-head" style="margin-bottom:8px;">
@@ -1126,21 +1129,31 @@ async function loadTeamRankings(perCatLimit = 8) {
       </div>
       <div class="tbl-wrap">
         <table class="box">
-          <thead><tr><th>순위</th><th class="l">팀명</th><th class="l">지역</th><th>경기</th><th>승-패</th><th>승률</th><th>평균득점</th><th>평균실점</th><th>득실차</th></tr></thead>
+          <thead><tr><th>순위</th><th class="l">팀명</th><th class="l">지역</th><th>대회</th><th>경기</th><th>승-패</th><th>승률</th><th>파워승률</th><th>득실차</th></tr></thead>
           <tbody>
-            ${grp.teams.map((t, i) => `<tr>
+            ${grp.teams.map((t, i) => {
+              const tCnt = t.tournaments || 1;
+              const isProv = (t.games < 5 || tCnt < 2);
+              const badge = tCnt < 2
+                ? ' <span class="tag orange" style="font-size:10px;padding:1px 5px;">단일대회</span>'
+                : (t.games < 5 ? ' <span class="tag orange" style="font-size:10px;padding:1px 5px;">잠정</span>' : '');
+              const pwr = t.power_win_rate != null ? t.power_win_rate : ((t.wins + 2) / (Math.max(1, t.games) + 4) * 100).toFixed(1);
+              return `<tr>
               <td><strong>${i + 1}위</strong></td>
-              <td class="l"><button class="p-link-btn" onclick="filterByTeamGames('${esc(t.team_name)}')"><strong>${esc(t.team_name)}</strong></button></td>
+              <td class="l"><button class="p-link-btn" onclick="filterByTeamGames('${esc(t.team_name)}')"><strong>${esc(t.display_team_name || t.team_name)}</strong></button></td>
               <td class="l">${esc(t.region_full)}</td>
-              <td>${t.games}${t.games < 5 ? ' <span class="tag" style="font-size:10px;padding:1px 4px;background:#FEF3C7;color:#B45309;">잠정</span>' : ''}</td><td>${t.wins}승 ${t.losses}패</td>
-              <td class="pts-b">${t.win_rate}%</td>
-              <td>${t.avg_pts}</td><td>${t.avg_allowed}</td><td>${t.pt_diff > 0 ? '+' : ''}${t.pt_diff}</td>
-            </tr>`).join('')}
+              <td>${tCnt}대회${isProv ? badge : ''}</td>
+              <td>${t.games}</td><td>${t.wins}승 ${t.losses}패</td>
+              <td>${t.win_rate}%</td>
+              <td class="pts-b" title="보정승률 = (승+2)/(경기+4)">${pwr}%</td>
+              <td>${t.pt_diff > 0 ? '+' : ''}${t.pt_diff}</td>
+            </tr>`;
+            }).join('')}
           </tbody>
         </table>
       </div>
     </div>
-  `).join('') || '<div class="sec-sub">조건에 맞는 팀 순위가 없습니다.</div>';
+  `).join('') || '<div class="sec-sub">조건에 맞는 팀 순위가 없습니다. (단일대회 팀을 보려면 상단 기준을 변경해 보세요)</div>';
 }
 
 /* 6각 레이더 차트 비교 (검색 자동완성 + 최대 4명 칩 선택 방식) */

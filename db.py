@@ -556,12 +556,25 @@ def is_malformed_tournament_team(team_name: str) -> bool:
     return bool(_MALFORMED_TEAM_RE.search((team_name or "").strip()))
 
 
+_TEAM_AGE_LEAGUE_SUFFIX_RE = re.compile(
+    r"(?:\s*\(\s*(?:i[1-4]\s*)?u[-]?\d{1,2}\s*\)|\s*\(\s*(?:남초|여초|남중|여중|남고|여고|초등|중등|고등)\s*\)|\s+(?:i[1-4]\s+)?u[-]?\d{1,2}(?:부)?|\s*u[-]?\d{1,2}(?:부)?(?=\s*$)|\s+i[1-4](?=\s*$))",
+    re.IGNORECASE,
+)
+
+
 def clean_team_display_name(team_name: str) -> str:
-    """팀명 뒤에 붙은 리그·부서·지역 접미사 노이즈만 안전하게 걷어낸 표시명을 반환한다."""
+    """팀명 뒤에 붙은 리그·연령(U10/U12/U15/i1)·부서 노이즈만 안전하게 걷어낸 순수 모클럽명을 반환한다.
+    (A/B팀 구분은 보존하고, 정식 팀명이 2글자 미만으로 깨지지 않게 보호한다.)"""
     raw = (team_name or "").strip()
     if not raw:
         return raw
     cleaned = _TEAM_NOISE_SUFFIX_RE.sub("", raw).strip(" _-")
+    for _ in range(2):
+        nxt = _TEAM_AGE_LEAGUE_SUFFIX_RE.sub("", cleaned).strip(" _-()")
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned if len(cleaned) >= 2 else raw
 
 
@@ -1379,12 +1392,13 @@ def get_team_rankings(
             if sigungu_filter != "전체" and r_sigungu != sigungu_filter:
                 continue
 
-            agg_key = (tname, t_cat)
+            canon_name = clean_team_display_name(tname)
+            agg_key = (canon_name, t_cat)
             entry = team_agg.setdefault(
                 agg_key,
                 {
-                    "team_name": tname,
-                    "display_team_name": clean_team_display_name(tname),
+                    "team_name": canon_name,
+                    "display_team_name": canon_name,
                     "category": t_cat,
                     "region_sido": r_sido,
                     "region_sigungu": r_sigungu,
@@ -1399,8 +1413,20 @@ def get_team_rankings(
                     "ast": 0,
                     "stl": 0,
                     "fg3": 0,
+                    "_game_ids": set(),
+                    "_tournaments": set(),
                 },
             )
+            if g["id"] in entry["_game_ids"]:
+                continue
+            entry["_game_ids"].add(g["id"])
+            tour_norm = re.sub(r"\s*(?:\d+차|예선|결선|결승|준결승|본선|\d+R|\d+경기).*$", "", str(g.get("tournament") or "").strip())
+            if tour_norm:
+                entry["_tournaments"].add(tour_norm)
+            if entry["region_sido"] in ("미지정", "전국", "") and r_sido not in ("미지정", "전국", ""):
+                entry["region_sido"] = r_sido
+                entry["region_sigungu"] = r_sigungu
+                entry["region_full"] = region_full
             my_s = game_team_stats.get((g["id"], tname), {"pts": 0, "reb": 0, "ast": 0, "stl": 0, "fg3": 0})
             op_s = game_team_stats.get((g["id"], opp), {"pts": 0})
             my_pts = my_s["pts"]
@@ -1426,13 +1452,18 @@ def get_team_rankings(
     result = []
     for entry in team_agg.values():
         gcnt = max(1, entry["games"])
+        tcnt = max(1, len(entry.pop("_tournaments", set())))
+        entry.pop("_game_ids", None)
+        entry["tournaments"] = tcnt
         entry["win_rate"] = round((entry["wins"] / gcnt) * 100, 1)
+        # 베이지안 보정승률((승+2)/(경기+4)): 소표본·단일대회 전승팀의 100% 왜곡 방지
+        entry["power_win_rate"] = round(((entry["wins"] + 2) / (gcnt + 4)) * 100, 1)
         entry["avg_pts"] = round(entry["pts_for"] / gcnt, 1)
         entry["avg_allowed"] = round(entry["pts_against"] / gcnt, 1)
         entry["pt_diff"] = round((entry["pts_for"] - entry["pts_against"]) / gcnt, 1)
         result.append(entry)
 
-    result.sort(key=lambda x: (-x["win_rate"], -x["pt_diff"], -x["avg_pts"]))
+    result.sort(key=lambda x: (-x["power_win_rate"], -x["tournaments"], -x["games"], -x["pt_diff"], -x["avg_pts"]))
     return result
 
 

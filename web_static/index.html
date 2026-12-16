@@ -438,7 +438,7 @@
           <div class="filter-bar-3" style="grid-template-columns:1fr 1fr 1fr;">
             <div class="field"><label>종별</label><select id="rt-cat" onchange="loadTeamRankings()"><option value="전체">전체</option></select></div>
             <div class="field"><label>지역</label><select id="rt-sido" onchange="loadTeamRankings()"><option value="전체">전체</option></select></div>
-            <div class="field"><label>규정경기수</label><select id="rt-min-games" onchange="loadTeamRankings()"><option value="5" selected>공식 순위 (5경기 이상)</option><option value="1">전체 보기 (잠정 포함)</option></select></div>
+            <div class="field"><label>순위 기준</label><select id="rt-min-games" onchange="loadTeamRankings()"><option value="5:2" selected>공식 팀 순위 (5경기 · 2대회+)</option><option value="5:1">5경기 이상 (단일대회 포함)</option><option value="1:1">전체 보기 (잠정 포함)</option></select></div>
           </div>
           <div id="rt-groups"></div>
         </div>
@@ -952,6 +952,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261216b"></script>
+<script src="/static/app.js?v=20261216c"></script>
 </body>
 </html>
