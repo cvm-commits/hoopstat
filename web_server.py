@@ -1683,15 +1683,17 @@ def api_board_list(prefix: str = "전체", q: str = "", limit: int = 30):
 
 @app.post("/api/board")
 def api_board_create(body: BoardPostBody, request: Request):
+    user = _current_user_from_request(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인한 회원만 글을 작성할 수 있습니다.")
     prefix = body.prefix if body.prefix in _ALLOWED_PREFIXES else "문의"
     title = (body.title or "").strip()[:120]
     content = (body.content or "").strip()[:2000]
     if len(title) < 2 or len(content) < 4:
         raise HTTPException(status_code=400, detail="제목(2자 이상)과 내용(4자 이상)을 입력해 주세요.")
-    user = _current_user_from_request(request)
-    author_name = (user["name"] if user else (body.author_name or "").strip()[:24]) or "익명"
-    author_role = (user["role"] if user else (body.author_role or "일반").strip()[:16]) or "일반"
-    uid = int(user["id"]) if user else None
+    author_name = (user["name"] or "회원")[:24]
+    author_role = (user["role"] or "일반")[:16]
+    uid = int(user["id"])
     now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     conn = db.get_connection()

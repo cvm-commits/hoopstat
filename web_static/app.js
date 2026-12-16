@@ -2489,16 +2489,17 @@ async function initAuthSession() {
 function _renderAuthButton() {
   const btn = document.getElementById('btn-auth-top');
   if (!btn) return;
+  const bpDisp = document.getElementById('bp-author-display');
   if (STATE.user) {
     btn.textContent = `${STATE.user.name} (${STATE.user.role})`;
-    const bpAuthor = document.getElementById('bp-author');
-    const bpRole = document.getElementById('bp-role');
     const upSub = document.getElementById('up-submitted-by');
-    if (bpAuthor && !bpAuthor.value) bpAuthor.value = STATE.user.name;
-    if (bpRole) bpRole.value = STATE.user.role;
+    if (bpDisp) bpDisp.value = `${STATE.user.name} (${STATE.user.role})`;
     if (upSub) upSub.value = STATE.user.role;
   } else {
     btn.textContent = '로그인';
+    if (bpDisp) bpDisp.value = '';
+    const f = document.getElementById('board-write-form');
+    if (f) f.style.display = 'none';
   }
 }
 
@@ -2573,6 +2574,11 @@ function toggleBoardWriteForm(forceOpen) {
   const f = document.getElementById('board-write-form');
   if (!f) return;
   const show = typeof forceOpen === 'boolean' ? forceOpen : (f.style.display === 'none');
+  if (show && (!STATE.user || !localStorage.getItem('hs_auth_token'))) {
+    toast('스팸 방지를 위해 로그인한 회원만 글을 작성할 수 있습니다.');
+    openAuthModal();
+    return;
+  }
   f.style.display = show ? 'block' : 'none';
   if (show) _renderAuthButton();
 }
@@ -2626,9 +2632,13 @@ async function loadBoardPosts() {
 
 async function submitBoardPost(e) {
   e.preventDefault();
-  const headers = { 'Content-Type': 'application/json', 'X-HS-Client': 'web-v4' };
   const tok = localStorage.getItem('hs_auth_token');
-  if (tok) headers['X-HS-Token'] = tok;
+  if (!STATE.user || !tok) {
+    toast('로그인한 회원만 글을 작성할 수 있습니다.');
+    openAuthModal();
+    return;
+  }
+  const headers = { 'Content-Type': 'application/json', 'X-HS-Client': 'web-v4', 'X-HS-Token': tok };
   const r = await fetch('/api/board', {
     method: 'POST',
     headers,
@@ -2636,14 +2646,18 @@ async function submitBoardPost(e) {
       prefix: document.getElementById('bp-prefix').value,
       title: document.getElementById('bp-title').value,
       content: document.getElementById('bp-content').value,
-      author_name: document.getElementById('bp-author').value,
-      author_role: document.getElementById('bp-role').value,
     }),
   });
   const d = await r.json();
+  if (r.status === 401) {
+    toast(d.detail || '로그인이 필요합니다.');
+    openAuthModal();
+    return;
+  }
   if (!r.ok) { toast(d.detail || '등록 실패'); return; }
   toast(d.message);
   e.target.reset();
+  _renderAuthButton();
   toggleBoardWriteForm(false);
   loadBoardPosts();
 }
