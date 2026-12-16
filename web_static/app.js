@@ -729,7 +729,7 @@ async function filterByTournament(name) {
   document.getElementById('g-query').value = name;
   STATE.selectedDate = null;
   await loadGames();
-  await openTournamentBracket(name);
+  await openTournamentBracket(name); toast(`"${name}" 경기 일정을 불러왔습니다.`); const _bw = document.getElementById('tournament-bracket-wrap'); const _gg = document.getElementById('games-grid'); if (_bw && _bw.style.display !== 'none') _bw.scrollIntoView({ behavior: 'smooth', block: 'start' }); else if (_gg) _gg.scrollIntoView({ behavior: 'smooth', block: 'start' });
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 async function openTournamentBracket(name) {
