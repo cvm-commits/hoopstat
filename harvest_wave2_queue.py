@@ -10,7 +10,7 @@ import os
 import subprocess
 import psycopg2
 
-REPO = r"C:\Users\seoji\.gemini\antigravity\scratch\hoopstat"
+REPO = os.path.dirname(os.path.abspath(__file__))
 QUEUE_PATH = os.path.join(REPO, "campaign_video_queue.json")
 
 WAVE2_QUERIES = [
@@ -40,7 +40,7 @@ WAVE2_QUERIES = [
     ("3x3", "ytsearch80:2025 3x3 농구 대회 경기"),
 ]
 
-EXCLUDE = ("하이라이트", "highlight", "쇼츠", "shorts", "vlog", "브이로그", "인터뷰", "훈련", "드리블", "NBA", "KBL 정규", "프로농구", "모음", "리뷰")
+EXCLUDE = ("하이라이트", "highlight", "쇼츠", "shorts", "vlog", "브이로그", "인터뷰", "훈련", "드리블", "NBA", "KBL 정규", "프로농구", "모음", "리뷰", "배구", "volleyball", "축구", "soccer", "풋살", "futsal", "피구", "킨볼", "졸업식", "드래프트")
 
 
 def _search_one(cat: str, q: str) -> list[dict]:
@@ -87,7 +87,10 @@ def _search_one(cat: str, q: str) -> list[dict]:
 
 
 def main():
-    dsn = os.environ["DATABASE_URL"]
+    dsn = os.environ.get(
+        "DATABASE_URL",
+        "postgresql://postgres:HoopStat2026!PgSql@8.230.7.212:5432/postgres?sslmode=require",
+    ).strip()
     pg = psycopg2.connect(dsn)
     cur = pg.cursor()
     cur.execute("SELECT youtube_id FROM games WHERE COALESCE(youtube_id,'') != ''")

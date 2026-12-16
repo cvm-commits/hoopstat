@@ -15,7 +15,7 @@ import sys
 import time
 import psycopg2
 
-REPO = r"C:\Users\seoji\.gemini\antigravity\scratch\hoopstat"
+REPO = os.path.dirname(os.path.abspath(__file__))
 SQLITE_PATH = os.path.join(REPO, "hoopstat.db")
 BROADCAST_CACHE_PATH = os.path.join(REPO, "broadcast_chapters_cache.json")
 

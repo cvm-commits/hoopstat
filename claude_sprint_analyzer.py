@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 import cv2
 from PIL import Image, ImageDraw
 
-REPO = r"C:\Users\seoji\.gemini\antigravity\scratch\hoopstat"
+REPO = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO)
 import db
 
@@ -73,7 +73,7 @@ def _infer_category(title: str, ta: str, tb: str, default_cat: str) -> str:
 def parse_match_meta_clean(item: dict) -> dict | None:
     """유튜브 제목에서 양팀명·대회명·날짜·종별을 오분류 없이 정밀 추출한다."""
     title = item["title"]
-    if any(k in title for k in ("하이라이트", "Highlight", "HIGHLIGHT", "쇼츠", "Shorts", "예고")):
+    if any(k in title for k in ("하이라이트", "Highlight", "HIGHLIGHT", "쇼츠", "Shorts", "예고", "배구", "Volleyball", "축구", "Soccer", "풋살", "피구", "킨볼", "졸업식", "드래프트")):
         return None
 
     up = item.get("upload_date") or ""
@@ -94,6 +94,12 @@ def parse_match_meta_clean(item: dict) -> dict | None:
         r"([가-힣A-Za-z0-9&._-]{2,18})\s*(?:vs\.?|VS\.?|Vs\.?|\s+대\s+)\s*([가-힣A-Za-z0-9&._-]{2,18})",
         cleaned,
     )
+    if not m_vs:
+        # 경기도농구협회/초등농구연맹 등 "팀A : 팀B" 형식도 지원 (시간 표기 오매칭 방지를 위해 공백+문자 필수)
+        m_vs = re.search(
+            r"([가-힣A-Za-z][가-힣A-Za-z0-9&._-]{1,17})\s*:\s+([가-힣A-Za-z][가-힣A-Za-z0-9&._-]{1,17})",
+            cleaned,
+        )
     if not m_vs:
         return None
     ta = m_vs.group(1).strip(" -_|·:/")
@@ -131,12 +137,14 @@ def _download_mp4(youtube_url: str, out_dir: str) -> str | None:
         "yt-dlp",
         "-f", "bestvideo[height<=480][ext=mp4]/bestvideo[height<=720][ext=mp4]/best[height<=720]/worstvideo[ext=mp4]",
         "--no-playlist",
-        "--sleep-requests", "1.5",
+        "--sleep-requests", "2.0",
         "--socket-timeout", "20",
         "--retries", "2",
-        "-o", out_tpl,
-        youtube_url,
     ]
+    cookies_txt = os.path.join(REPO, "youtube_cookies.txt")
+    if os.path.exists(cookies_txt):
+        cmd.extend(["--cookies", cookies_txt])
+    cmd.extend(["-o", out_tpl, youtube_url])
     for attempt in range(3):
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)

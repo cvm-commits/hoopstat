@@ -13,20 +13,23 @@ import subprocess
 import sys
 import time
 
-REPO = r"C:\Users\seoji\.gemini\antigravity\scratch\hoopstat"
+REPO = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(REPO, "swarm_video_helper.py")
 
 
 def _run_helper(args: list[str]) -> dict:
-    r = subprocess.run(
-        [sys.executable, HELPER] + args,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        cwd=REPO,
-        timeout=300,
-    )
+    try:
+        r = subprocess.run(
+            [sys.executable, HELPER] + args,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=REPO,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        return {"status": "TIMEOUT", "raw": "helper timed out after 300s"}
     out = (r.stdout or "").strip()
     for line in reversed(out.splitlines()):
         line = line.strip()
@@ -44,6 +47,7 @@ def _analyze_batch_codex(meta: dict, sheet_paths: list[str], model: str) -> list
         f"첨부된 농구 경기 프레임 시트(타일 좌상단에 MM:SS (초s) 표기)를 보고 주요 이벤트를 JSON으로 추출해줘.\n"
         f"- 대회: {meta['tournament']} | 종별: {meta['category']} | {rule_note}\n"
         f"- 팀 A: {meta['team_a']} / 팀 B: {meta['team_b']}\n"
+        f"- 중요: 전광판·방송 점수판 오버레이가 없는 일반 캠코더 촬영 경기라도 절대 스킵하지 말고, 코트 위 실제 슛·득점·리바운드·어시스트·스틸·블록·파울 장면을 직접 판독해 빠짐없이 기록할 것.\n"
         f"- team은 반드시 \"{meta['team_a']}\" 또는 \"{meta['team_b']}\"만 사용, jersey_no는 숫자 문자열(안 보이면 \"미상\").\n"
         f"- event_type: 2점, 2점실패, 3점, 3점실패, 자유투, 자유투실패, 리바운드, 어시스트, 스틸, 블록, 턴오버, 파울 (3x3는 1점, 2점, 자유투).\n"
         f"- 다른 설명 없이 아래 JSON 객체 하나만 출력:\n"
@@ -65,6 +69,9 @@ def _analyze_batch_codex(meta: dict, sheet_paths: list[str], model: str) -> list
         timeout=240,
     )
     raw = (r.stdout or "").strip()
+    err = (r.stderr or "").strip()
+    if "usage limit" in (raw + " " + err).lower():
+        raise RuntimeError("CODEX_USAGE_LIMIT: " + (err or raw)[-200:])
     m = re.search(r"\{[\s\S]*\"events\"[\s\S]*\}", raw)
     if not m:
         return []
@@ -120,7 +127,7 @@ def main():
         with open(ev_path, "w", encoding="utf-8") as f:
             json.dump({"events": all_events}, f, ensure_ascii=False)
 
-        cres = _run_helper(["commit", "--meta", meta_path, "--events", ev_path])
+        cres = _run_helper(["commit", "--meta", meta_path, "--events", ev_path, "--source", f"Codex {args.model} 정밀분석"])
         if cres.get("status") == "COMMITTED":
             done += 1
             print(f"  ✅ [{args.worker} #{done}] game#{cres['game_id']} {cres['match']} ({cres['category']}) | {cres['score']} | {cres['events']}건", flush=True)

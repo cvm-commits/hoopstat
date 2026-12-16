@@ -1,19 +1,24 @@
 # -*- coding: utf-8 -*-
 """
-HoopStat Antigravity Swarm (Opus 5.5 네이티브 비전) 전용 경기 분석 헬퍼
-- claude.cmd CLI 및 유료 API 일절 미사용!
-- 워커가 `claim` 실행 -> D:\hoopstat_tmp_sprint\<yt_id>\ 에 3x3 HD 시트 생성 후 MP4 즉시 삭제
-- 워커가 자체 read_file(Opus 5.5 비전)로 시트 판독 -> JSON 저장 -> `commit` 실행 시 Cloud SQL PostgreSQL에 즉시 적재 & 시트 삭제
+HoopStat Antigravity Swarm / 3-AI 병렬 비전 전용 경기 분석 헬퍼
+- 유료 API 일절 미사용!
+- 종별 자동 보정(`classify_category`) 내장: 3x3 / 동호회 / 유소년 U10·U12·U15 / 초·중·고·대학부 (클럽팀 엘리트 오분류 방지)
+- 5~9시간 합본 중계(Cloud SQL `video_start_sec > 0` 및 `broadcast_chapters_cache.json`) 구간 분할 다운로드(`--download-sections`) 지원
+  * events.timestamp_sec에는 반드시 `start_sec + 로컬초`(원본 유튜브 실제 초)로 저장
+  * 기존 game_id가 있으면 중복 생성 없이 이벤트 추가 + analysis_status='완료' 업데이트
+- 챕터 없는 2시간 이상 장시간 영상은 4분 간격 저해상도 스캔으로 경기 전환 구간을 자동 분할
 """
 import argparse
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime
 
-REPO = r"C:\Users\seoji\.gemini\antigravity\scratch\hoopstat"
+REPO = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO)
 
 # Cloud SQL PostgreSQL 직결 기본값
@@ -27,7 +32,87 @@ import db
 import claude_sprint_analyzer as csa
 
 CLAIM_LOCK_PATH = os.path.join(REPO, "swarm_claimed_ids.json")
+BROADCAST_CACHE_PATH = os.path.join(REPO, "broadcast_chapters_cache.json")
 TMP_ROOT = r"D:\hoopstat_tmp_sprint" if os.path.exists("D:\\") else os.path.join(REPO, "tmp_sprint")
+
+_CLUB_TEAM_HINTS = (
+    "삼성", "썬더스", "SK", "LG", "세이커스", "KCC", "DB", "모비스", "소노",
+    "정관장", "KGC", "KT", "가스공사", "한국가스", "오리온", "전자랜드",
+    "농구교실", "스포츠클럽", "농구단", "아카데미", "바스켓볼", "주니어",
+    "B-LAB", "TOP", "클러치", "퀀텀", "더그릿", "아울스", "업템포", "클럽",
+    "동호회", "OB", "FC", "TEAM", "팀", "스킬", "유스",
+)
+_YOUTH_MARKERS = (
+    "U8", "U9", "U10", "U11", "U12", "U13", "U14", "U15",
+    "유소년", "초등", "중등", "고등", "I-리그", "I리그", "I1", "I2", "I3", "I4",
+    "KBL유스", "KBL 유스", "초3", "초4", "초5", "초6", "중등클럽",
+)
+
+
+def _is_club_team(team_a: str, team_b: str) -> bool:
+    both = f"{team_a} {team_b}".upper()
+    if any(k.upper() in both for k in _CLUB_TEAM_HINTS):
+        return True
+    # 학교 접미사(초/중/고/대)가 양팀 모두에 없으면 클럽/동호회 가능성 높음
+    school_re = r"(초|초등학교|중|중학교|고|고등학교|대|대학교)$"
+    if not (re.search(school_re, (team_a or "").strip()) and re.search(school_re, (team_b or "").strip())):
+        return True
+    return False
+
+
+def classify_category(
+    tournament: str,
+    team_a: str,
+    team_b: str,
+    title: str = "",
+    fallback_cat: str = "동호회",
+) -> str:
+    """대회명·팀명·유튜브 제목 기준으로 종별을 자동 보정한다 (클럽팀 엘리트 오분류 방지)."""
+    text = f"{tournament or ''} {title or ''} {team_a or ''} {team_b or ''}"
+    t_up = text.upper()
+
+    # 1. 3x3 최우선
+    if "3X3" in t_up or "3대3" in text or "KXO" in t_up:
+        return "3x3"
+
+    has_youth = bool(re.search(r"U[- ]?(8|9|10|11|12|13|14|15)", t_up)) or any(
+        m.upper() in t_up for m in _YOUTH_MARKERS
+    )
+
+    # 2. 성인 동호회 / 생활체육 / 디비전3~6
+    adult_club_re = r"(디비전\s*[3456]|생활체육|생활\s*스포츠|일반부|동호회|직장인|하늘배|성인|대학동아리|동아리)"
+    if re.search(adult_club_re, text, re.IGNORECASE):
+        return "동호회"
+    if ("클럽부" in text or "클럽리그" in text) and not has_youth:
+        return "동호회"
+
+    # 3. 유소년 세분화 (U10 / U12 / U15)
+    if re.search(r"\bU[- ]?(9|10)\b|초\s*[34](?:학년)?", t_up):
+        return "유소년 U10"
+    if re.search(r"\bU[- ]?(11|12)\b|초\s*[56](?:학년)?", t_up):
+        return "유소년 U12"
+    if re.search(r"\bU[- ]?(13|14|15)\b|중등클럽", t_up):
+        return "유소년 U15"
+
+    # 4. 대학부
+    if re.search(r"(대학부|KUSF|U-?리그|MBC배\s*전국대학)", text, re.IGNORECASE):
+        return "대학부"
+
+    # 5. 학교 엘리트 (팀 정체성 원칙: 클럽팀은 엘리트 초/중/고로 넣지 않음)
+    is_club = _is_club_team(team_a, team_b)
+    if not is_club:
+        if "초등부" in text or "초등연맹" in text:
+            return "초등부"
+        if "중등부" in text or "중학" in text:
+            return "중등부"
+        if "고등부" in text or "고교" in text:
+            return "고등부"
+
+    # 6. 폴백 보정: 클럽팀인데 fallback이 엘리트 초/중/고로 되어 있으면 유소년/동호회로 교정
+    fb = (fallback_cat or "동호회").strip()
+    if is_club and fb in ("초등부", "중등부", "고등부"):
+        return "유소년 U12" if has_youth else "동호회"
+    return fb
 
 
 def _load_claimed() -> set[str]:
@@ -54,7 +139,6 @@ def _acquire_claim_lock():
             return lock_path
         except FileExistsError:
             time.sleep(0.25)
-    # stale lock fallback
     try:
         os.remove(lock_path)
     except Exception:
@@ -64,8 +148,85 @@ def _acquire_claim_lock():
     return lock_path
 
 
-def _extract_hd_2x2_sheets(video_path: str, out_dir: str, interval_sec: int = 8) -> list[dict]:
-    """2x2 대형 타일(각 타일 960x540, 전체 1920x1080)로 점수판과 등번호가 선명하게 읽히는 시트를 생성한다."""
+def _download_section_mp4(youtube_url: str, out_dir: str, start_sec: int, end_sec: int) -> str | None:
+    """5~9시간 합본 중계에서 특정 경기 구간(*start-end)만 잘라 내려받는다."""
+    os.makedirs(out_dir, exist_ok=True)
+    out_tpl = os.path.join(out_dir, "section.%(ext)s")
+    section_spec = f"*{int(start_sec)}-{int(end_sec)}"
+    cmd = [
+        "yt-dlp",
+        "-f", "bestvideo[height<=480][ext=mp4]/bestvideo[height<=720][ext=mp4]/best[height<=720]/worstvideo[ext=mp4]",
+        "--no-playlist",
+        "--download-sections", section_spec,
+        "--force-keyframes-at-cuts",
+        "--sleep-requests", "2.0",
+        "--socket-timeout", "25",
+        "--retries", "2",
+    ]
+    cookies_txt = os.path.join(REPO, "youtube_cookies.txt")
+    if os.path.exists(cookies_txt):
+        cmd.extend(["--cookies", cookies_txt])
+    cmd.extend(["-o", out_tpl, youtube_url])
+
+    for attempt in range(2):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
+        except subprocess.TimeoutExpired:
+            return None
+        if r.returncode == 0:
+            for fn in os.listdir(out_dir):
+                if fn.startswith("section.") and fn.endswith((".mp4", ".mkv", ".webm")):
+                    return os.path.join(out_dir, fn)
+            return None
+        err = ((r.stderr or "") + " " + (r.stdout or "")).lower()
+        if "429" in err or "not a bot" in err or "too many requests" in err:
+            return None
+    return None
+
+
+def scan_long_video_segments(video_path: str, duration_sec: int, scan_interval_sec: int = 240) -> list[tuple[int, int]]:
+    """챕터 없는 2시간+ 장시간 다경기 영상에서 4분 간격 저해상도 히스토그램 변화로 경기 전환 구간을 분할한다."""
+    import cv2
+    import numpy as np
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return [(0, min(duration_sec, 3000))]
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    prev_hist = None
+    boundaries = [0]
+    for sec in range(0, duration_sec, scan_interval_sec):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(sec * fps))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            continue
+        small = cv2.resize(frame, (160, 90))
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [16, 16], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        if prev_hist is not None:
+            corr = float(cv2.compareHist(prev_hist, hist, cv2.HISTCMP_CORREL))
+            # 최소 20분(1200초) 이상 지난 시점에서 큰 화면 전환(전광판/코트/팀 교체) 감지
+            if corr < 0.55 and (sec - boundaries[-1]) >= 1200:
+                boundaries.append(sec)
+        prev_hist = hist
+    cap.release()
+
+    segments = []
+    for i, st in enumerate(boundaries):
+        en = boundaries[i + 1] if i + 1 < len(boundaries) else duration_sec
+        en = min(en, st + 3300)
+        if en - st >= 600:
+            segments.append((st, en))
+    return segments or [(0, min(duration_sec, 3000))]
+
+
+def _extract_hd_2x2_sheets(
+    video_path: str,
+    out_dir: str,
+    interval_sec: int = 8,
+    base_offset_sec: int = 0,
+) -> list[dict]:
+    """2x2 대형 타일(각 타일 720x405, 전체 1440x810)로 점수판과 등번호가 선명하게 읽히는 시트를 생성한다."""
     import cv2
     from PIL import Image, ImageDraw
     cap = cv2.VideoCapture(video_path)
@@ -87,15 +248,16 @@ def _extract_hd_2x2_sheets(video_path: str, out_dir: str, interval_sec: int = 8)
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         im = Image.fromarray(rgb).resize((720, 405), Image.Resampling.BILINEAR)
         d = ImageDraw.Draw(im)
+        actual_sec = base_offset_sec + sec
         mm, ss = divmod(sec, 60)
-        label = f"{mm:02d}:{ss:02d} ({sec}s)"
-        d.rectangle([5, 5, 155, 27], fill=(0, 0, 0))
+        label = f"{mm:02d}:{ss:02d} ({actual_sec}s)"
+        d.rectangle([5, 5, 185, 27], fill=(0, 0, 0))
         d.text((10, 9), label, fill=(255, 230, 0))
-        tiles.append((sec, im))
+        tiles.append((actual_sec, im))
     cap.release()
 
     sheets = []
-    per_sheet = 4  # 2x2 = 1440x810 (각 타일 720x405, 선명도 유지 + 용량 75% 절감!)
+    per_sheet = 4  # 2x2 = 1440x810
     for s_idx in range(0, len(tiles), per_sheet):
         batch = tiles[s_idx : s_idx + per_sheet]
         canvas = Image.new("RGB", (1440, 810), (15, 15, 15))
@@ -112,24 +274,113 @@ def _extract_hd_2x2_sheets(video_path: str, out_dir: str, interval_sec: int = 8)
     return sheets
 
 
-def cmd_claim(worker_name: str):
+def build_chapter_queue(claimed: set[str]) -> list[dict]:
+    """Cloud SQL에서 video_start_sec > 0 이고 타임스탬프 이벤트가 없는 합본 중계 경기 목록을 구성한다."""
+    conn = db.get_connection()
+    rows = conn.execute(
+        """
+        SELECT g.id, g.tournament, g.game_date, g.category, g.team_a, g.team_b,
+               g.youtube_url, g.youtube_id, COALESCE(g.video_start_sec, 0) AS start_sec
+        FROM games g
+        WHERE COALESCE(g.video_start_sec, 0) > 0
+          AND COALESCE(g.youtube_id, '') != ''
+          AND NOT EXISTS (
+              SELECT 1 FROM events e WHERE e.game_id = g.id AND COALESCE(e.timestamp_sec, 0) > 0
+          )
+        ORDER BY g.youtube_id, g.video_start_sec, g.id
+        """
+    ).fetchall()
+    conn.close()
+
+    # 캐시된 챕터 종료 시각 맵 구성
+    cache_ends: dict[tuple[str, int], int] = {}
+    if os.path.exists(BROADCAST_CACHE_PATH):
+        try:
+            with open(BROADCAST_CACHE_PATH, encoding="utf-8") as f:
+                for b in json.load(f):
+                    vid = b.get("youtube_id") or ""
+                    dur = int(b.get("duration") or 0)
+                    chs = sorted(b.get("chapters") or [], key=lambda x: int(x.get("start_sec") or 0))
+                    for idx, ch in enumerate(chs):
+                        st = int(ch.get("start_sec") or 0)
+                        nxt = int(chs[idx + 1]["start_sec"]) if idx + 1 < len(chs) else dur
+                        if nxt > st:
+                            cache_ends[(vid, st)] = min(nxt, st + 3300)
+        except Exception:
+            pass
+
+    # 같은 youtube_id의 다음 경기 시작 시각으로도 end_sec 보완
+    by_vid: dict[str, list[int]] = {}
+    for r in rows:
+        by_vid.setdefault(r[7], []).append(int(r[8]))
+    for vid in by_vid:
+        by_vid[vid] = sorted(set(by_vid[vid]))
+
+    out = []
+    seen_vid_start = set()
+    for r in rows:
+        gid = int(r[0])
+        vid = str(r[7])
+        st = int(r[8])
+        claim_key = f"game:{gid}"
+        if claim_key in claimed or (vid, st) in seen_vid_start:
+            continue
+        seen_vid_start.add((vid, st))
+
+        en = cache_ends.get((vid, st), 0)
+        if en <= st:
+            starts = by_vid.get(vid, [])
+            higher = [s for s in starts if s > st + 600]
+            en = min(higher[0], st + 3300) if higher else (st + 3000)
+        en = max(st + 1200, min(en, st + 3300))
+
+        out.append({
+            "existing_game_id": gid,
+            "claim_key": claim_key,
+            "youtube_id": vid,
+            "youtube_url": f"https://www.youtube.com/watch?v={vid}",
+            "tournament": str(r[1] or ""),
+            "game_date": str(r[2] or ""),
+            "category": str(r[3] or "유소년 U12"),
+            "team_a": str(r[4] or ""),
+            "team_b": str(r[5] or ""),
+            "start_sec": st,
+            "end_sec": en,
+            "duration": en - st,
+        })
+    return out
+
+
+def cmd_claim(worker_name: str, mode: str = "mixed"):
     conn = db.get_connection()
     db_done = {r[0] for r in conn.execute("SELECT youtube_id FROM games WHERE COALESCE(youtube_id,'') != ''").fetchall()}
     conn.close()
 
     os.makedirs(TMP_ROOT, exist_ok=True)
-    for _ in range(15):
+    for attempt in range(15):
         lock_path = _acquire_claim_lock()
         try:
             claimed = _load_claimed()
             skip = db_done | claimed
-            queue = csa.build_interleaved_queue(skip)
+            ch_queue = build_chapter_queue(claimed) if mode in ("mixed", "chapter") else []
+            sg_queue = csa.build_interleaved_queue(skip) if mode in ("mixed", "single") else []
+
+            # mixed 모드: 합본 챕터 경기와 단경기를 교차 배정 (워커명/시도별 균형 분배)
+            if mode == "chapter":
+                queue = ch_queue
+            elif mode == "single":
+                queue = sg_queue
+            else:
+                pick_chapter = bool(ch_queue) and (not sg_queue or (len(claimed) + attempt) % 2 == 0)
+                queue = ch_queue if pick_chapter else sg_queue
+
             if not queue:
                 print(json.dumps({"status": "EMPTY", "message": "남은 미분석 경기가 없습니다."}, ensure_ascii=False))
                 return
             meta = queue[0]
             yt_id = meta["youtube_id"]
-            claimed.add(yt_id)
+            claim_key = meta.get("claim_key") or yt_id
+            claimed.add(claim_key)
             _save_claimed(claimed)
         finally:
             try:
@@ -137,18 +388,35 @@ def cmd_claim(worker_name: str):
             except Exception:
                 pass
 
-        work_dir = os.path.join(TMP_ROOT, f"{worker_name}_{yt_id}")
-        mp4 = csa._download_mp4(meta["youtube_url"], work_dir)
+        start_sec = int(meta.get("start_sec") or 0)
+        end_sec = int(meta.get("end_sec") or 0)
+        work_suffix = f"g{meta['existing_game_id']}" if meta.get("existing_game_id") else yt_id
+        work_dir = os.path.join(TMP_ROOT, f"{worker_name}_{work_suffix}")
+
+        if start_sec > 0 and end_sec > start_sec:
+            mp4 = _download_section_mp4(meta["youtube_url"], work_dir, start_sec, end_sec)
+        else:
+            mp4 = csa._download_mp4(meta["youtube_url"], work_dir)
+
         if not mp4:
             shutil.rmtree(work_dir, ignore_errors=True)
             continue
 
-        # 2x2 초선명 타일(960x540) 최대 ~14장(56프레임) 기준 간격 자동 조절
-        dur = max(300, int(meta["duration"]))
+        # 챕터 없는 2시간+ 장시간 다경기 영상이면 자동 구간 분할 후 첫 구간 분석
+        dur = max(300, int(meta.get("duration") or 1800))
+        if start_sec == 0 and dur >= 7200:
+            segs = scan_long_video_segments(mp4, dur)
+            if len(segs) > 1:
+                meta["detected_segments"] = segs
+                start_sec, end_sec = segs[0]
+                meta["start_sec"] = start_sec
+                meta["end_sec"] = end_sec
+                dur = end_sec - start_sec
+
         interval = max(10, dur // 56)
         if meta["category"] == "3x3" or dur < 900:
             interval = max(6, dur // 48)
-        sheets = _extract_hd_2x2_sheets(mp4, work_dir, interval_sec=interval)
+        sheets = _extract_hd_2x2_sheets(mp4, work_dir, interval_sec=interval, base_offset_sec=start_sec)
         try:
             os.remove(mp4)
         except Exception:
@@ -183,11 +451,23 @@ def cmd_skip(meta_path: str, reason: str = "unreadable"):
     print(json.dumps({"status": "SKIPPED", "reason": reason}, ensure_ascii=False))
 
 
-def cmd_commit(meta_path: str, events_path: str):
+def cmd_commit(meta_path: str, events_path: str, source: str = "Opus 5.5 정밀분석"):
     with open(meta_path, encoding="utf-8") as f:
         info = json.load(f)
     meta = info["meta"]
     work_dir = info["work_dir"]
+    start_sec = int(meta.get("start_sec") or 0)
+    existing_gid = meta.get("existing_game_id")
+
+    # DB 적재 직전 종별 자동 보정!
+    corrected_cat = classify_category(
+        meta.get("tournament", ""),
+        meta.get("team_a", ""),
+        meta.get("team_b", ""),
+        title=meta.get("title", ""),
+        fallback_cat=meta.get("category", "동호회"),
+    )
+    meta["category"] = corrected_cat
 
     with open(events_path, encoding="utf-8") as f:
         ev_data = json.load(f)
@@ -199,6 +479,9 @@ def cmd_commit(meta_path: str, events_path: str):
         if not isinstance(ev, dict):
             continue
         ts = int(ev.get("timestamp_sec") or 0)
+        # 합본 중계: 로컬초가 들어온 경우 반드시 start_sec + 로컬초(원본 영상 실제 초)로 보정!
+        if start_sec > 0 and ts < start_sec:
+            ts = start_sec + ts
         tm = ev.get("team") or meta["team_a"]
         if tm not in (meta["team_a"], meta["team_b"]):
             tm = meta["team_a"]
@@ -220,45 +503,72 @@ def cmd_commit(meta_path: str, events_path: str):
     pts_map = {"1점": 1, "2점": 2, "3점": 3, "자유투": 1}
     conn = db.get_connection()
     cur = conn.cursor()
-    if cur.execute("SELECT id FROM games WHERE youtube_id=?", (meta["youtube_id"],)).fetchone():
-        conn.close()
-        shutil.rmtree(work_dir, ignore_errors=True)
-        print(json.dumps({"status": "DUPLICATE"}, ensure_ascii=False))
-        return
 
-    for tname in (meta["team_a"], meta["team_b"]):
-        cur.execute(
-            "INSERT OR IGNORE INTO teams (team_name, category, region_sido, region_sigungu) VALUES (?, ?, '전국', '미지정')",
-            (tname, meta["category"]),
-        )
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     score_a = sum(pts_map.get(et, 0) for tm, _, et, _, _ in merged if tm == meta["team_a"])
     score_b = sum(pts_map.get(et, 0) for tm, _, et, _, _ in merged if tm == meta["team_b"])
-    cur.execute(
-        """INSERT INTO games (tournament, game_date, category, team_a, team_b, youtube_url, youtube_id,
-           created_at, host_region, score_a_official, score_b_official)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, '전국', ?, ?)""",
-        (meta["tournament"], meta["game_date"], meta["category"], meta["team_a"], meta["team_b"],
-         meta["youtube_url"], meta["youtube_id"], now, score_a, score_b),
-    )
-    gid = cur.lastrowid
 
-    for tm, jno, et, ts, memo in merged:
+    if existing_gid:
+        gid = int(existing_gid)
+        # 기존 합본 중계 games 행이 있으면 중복 생성 없이 이벤트 추가 + analysis_status='완료' 업데이트
+        for tm, jno, et, ts, memo in merged:
+            cur.execute(
+                "INSERT OR IGNORE INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, '', 1)",
+                (tm, jno),
+            )
+            pid = cur.execute("SELECT id FROM players WHERE team_name=? AND jersey_no=?", (tm, jno)).fetchone()[0]
+            cur.execute(
+                "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (gid, pid, et, pts_map.get(et, 0), ts, memo, source),
+            )
         cur.execute(
-            "INSERT OR IGNORE INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, '', 1)",
-            (tm, jno),
+            """UPDATE games
+               SET analysis_status='완료',
+                   score_a_official = CASE WHEN COALESCE(score_a_official, 0) = 0 THEN ? ELSE score_a_official END,
+                   score_b_official = CASE WHEN COALESCE(score_b_official, 0) = 0 THEN ? ELSE score_b_official END
+               WHERE id=?""",
+            (score_a, score_b, gid),
         )
-        pid = cur.execute("SELECT id FROM players WHERE team_name=? AND jersey_no=?", (tm, jno)).fetchone()[0]
+    else:
+        if cur.execute("SELECT id FROM games WHERE youtube_id=?", (meta["youtube_id"],)).fetchone():
+            conn.close()
+            shutil.rmtree(work_dir, ignore_errors=True)
+            print(json.dumps({"status": "DUPLICATE"}, ensure_ascii=False))
+            return
+
+        for tname in (meta["team_a"], meta["team_b"]):
+            cur.execute(
+                "INSERT OR IGNORE INTO teams (team_name, category, region_sido, region_sigungu) VALUES (?, ?, '전국', '미지정')",
+                (tname, meta["category"]),
+            )
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cur.execute(
-            "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, 'Opus 5.5 정밀분석')",
-            (gid, pid, et, pts_map.get(et, 0), ts, memo),
+            """INSERT INTO games (tournament, game_date, category, team_a, team_b, youtube_url, youtube_id,
+               created_at, host_region, score_a_official, score_b_official, analysis_status, video_start_sec)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, '전국', ?, ?, '완료', ?)""",
+            (meta["tournament"], meta["game_date"], meta["category"], meta["team_a"], meta["team_b"],
+             meta["youtube_url"], meta["youtube_id"], now, score_a, score_b, start_sec),
         )
+        gid = cur.lastrowid
+
+        for tm, jno, et, ts, memo in merged:
+            cur.execute(
+                "INSERT OR IGNORE INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, '', 1)",
+                (tm, jno),
+            )
+            pid = cur.execute("SELECT id FROM players WHERE team_name=? AND jersey_no=?", (tm, jno)).fetchone()[0]
+            cur.execute(
+                "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (gid, pid, et, pts_map.get(et, 0), ts, memo, source),
+            )
+
     conn.commit()
     conn.close()
     shutil.rmtree(work_dir, ignore_errors=True)
     print(json.dumps({
         "status": "COMMITTED",
         "game_id": gid,
+        "chapter_mode": bool(existing_gid),
+        "start_sec": start_sec,
         "match": f"{meta['team_a']} vs {meta['team_b']}",
         "category": meta["category"],
         "score": f"{score_a}:{score_b}",
@@ -271,17 +581,19 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p1 = sub.add_parser("claim")
     p1.add_argument("--worker", required=True)
+    p1.add_argument("--mode", choices=["mixed", "single", "chapter"], default="mixed")
     p2 = sub.add_parser("commit")
     p2.add_argument("--meta", required=True)
     p2.add_argument("--events", required=True)
+    p2.add_argument("--source", default="Opus 5.5 정밀분석")
     p3 = sub.add_parser("skip")
     p3.add_argument("--meta", required=True)
     p3.add_argument("--reason", default="unreadable")
     args = ap.parse_args()
     if args.cmd == "claim":
-        cmd_claim(args.worker)
+        cmd_claim(args.worker, args.mode)
     elif args.cmd == "commit":
-        cmd_commit(args.meta, args.events)
+        cmd_commit(args.meta, args.events, args.source)
     elif args.cmd == "skip":
         cmd_skip(args.meta, args.reason)
 

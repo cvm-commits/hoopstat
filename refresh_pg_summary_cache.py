@@ -12,15 +12,17 @@ import sys
 import time
 import psycopg2
 
-REPO = r"C:\Users\seoji\.gemini\antigravity\scratch\hoopstat"
+REPO = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO)
 import db
 
 
 def main():
-    dsn = os.environ.get("DATABASE_URL", "").strip()
-    if not dsn:
-        raise RuntimeError("DATABASE_URL이 필요합니다.")
+    dsn = os.environ.get(
+        "DATABASE_URL",
+        "postgresql://postgres:HoopStat2026!PgSql@8.230.7.212:5432/postgres?sslmode=require",
+    ).strip()
+    os.environ["DATABASE_URL"] = dsn
     t0 = time.time()
 
     pg = psycopg2.connect(dsn)
