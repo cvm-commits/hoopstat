@@ -53,9 +53,17 @@ def _clean_query_team(name: str) -> str:
 
 
 def run_team_rotation(max_batches: int = 60, teams_per_batch: int = 4, published_after: str = "2026-01-01T00:00:00Z", min_duration_sec: int = 600) -> dict:
-    # sync_youtube_api_discovery 모듈이 로드 시점의 env를 읽으므로 최신 env 반영
+    # sync_youtube_api_discovery 모듈이 로드 시점의 env를 읽으므로 최신 env / .env 반영
     import sync_youtube_api_discovery as yt_mod
     api_key = os.environ.get("YOUTUBE_API_KEY", "").strip() or yt_mod.YT_API_KEY
+    if not api_key:
+        env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+        if os.path.exists(env_path):
+            with open(env_path, "r", encoding="utf-8", errors="ignore") as ef:
+                for line in ef:
+                    if line.strip().startswith("YOUTUBE_API_KEY="):
+                        api_key = line.strip().split("=", 1)[1].strip().strip('"').strip("'")
+                        break
     if not api_key:
         return {"ok": False, "error": "YOUTUBE_API_KEY 환경변수가 설정되지 않았습니다."}
     yt_mod.YT_API_KEY = api_key
