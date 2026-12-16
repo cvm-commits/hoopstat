@@ -542,7 +542,12 @@ def api_overview():
         players_2026 = [p for p in players_2026 if not p.get("pro_badge")]
     teams = db.get_all_teams()
     seasons = db.get_available_seasons()
-    sidos = sorted({t["region_sido"] for t in teams if (t.get("region_sido") or "").strip()})
+    _STANDARD_SIDOS = [
+        "서울특별시", "경기도", "인천광역시",
+        "부산광역시", "대구광역시", "대전광역시", "광주광역시", "울산광역시", "세종특별자치시",
+        "강원도", "충청북도", "충청남도", "전라북도", "전라남도", "경상북도", "경상남도", "제주특별자치도",
+    ]
+    sidos = list(_STANDARD_SIDOS)
     cats = db.sort_categories({g["category"] for g in games} | {t["category"] for t in teams if t.get("category")})
     events_cnt = sum(t["event_count"] for t in tours)
 
