@@ -148,6 +148,99 @@ def _acquire_claim_lock():
     return lock_path
 
 
+def _extract_section_sheets_direct(
+    youtube_url: str,
+    out_dir: str,
+    start_sec: int,
+    end_sec: int,
+    interval_sec: int = 30,
+) -> list[dict]:
+    """6시간 합본 중계에서 MP4 전체 다운로드 없이 yt-dlp -g 직결 URL + ffmpeg HTTP Range seek로 키프레임만 15~25초 만에 추출해 2x2 HD 시트를 만든다."""
+    import concurrent.futures
+    from PIL import Image, ImageDraw
+
+    os.makedirs(out_dir, exist_ok=True)
+    cmd = [
+        "yt-dlp", "-g",
+        "-f", "bestvideo[height<=480][ext=mp4]/best[height<=480]/bestvideo[height<=720][ext=mp4]",
+        "--no-playlist",
+        "--socket-timeout", "20",
+    ]
+    cookies_txt = os.path.join(REPO, "youtube_cookies.txt")
+    if os.path.exists(cookies_txt):
+        cmd.extend(["--cookies", cookies_txt])
+    cmd.append(youtube_url)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=35)
+    except Exception:
+        return []
+    if r.returncode != 0:
+        return []
+    urls = [u.strip() for u in (r.stdout or "").splitlines() if u.strip().startswith("http")]
+    if not urls:
+        return []
+    stream_url = urls[0]
+
+    target_secs = list(range(int(start_sec), int(end_sec), max(10, int(interval_sec))))[:56]
+
+    def _grab_one(sec: int):
+        fpath = os.path.join(out_dir, f"f_{sec}.jpg")
+        fcmd = [
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-y",
+            "-ss", str(sec), "-i", stream_url,
+            "-frames:v", "1", "-vf", "scale=720:405", "-q:v", "4", fpath,
+        ]
+        try:
+            res = subprocess.run(fcmd, capture_output=True, timeout=20)
+            if res.returncode == 0 and os.path.exists(fpath) and os.path.getsize(fpath) > 1000:
+                return sec, fpath
+        except Exception:
+            pass
+        return sec, None
+
+    grabbed = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        for sec, fpath in ex.map(_grab_one, target_secs):
+            if fpath:
+                grabbed.append((sec, fpath))
+    grabbed.sort(key=lambda x: x[0])
+
+    tiles = []
+    for sec, fpath in grabbed:
+        try:
+            im = Image.open(fpath).convert("RGB").resize((720, 405), Image.Resampling.BILINEAR)
+            d = ImageDraw.Draw(im)
+            rel = sec - int(start_sec)
+            mm, ss = divmod(rel, 60)
+            label = f"{mm:02d}:{ss:02d} ({sec}s)"
+            d.rectangle([5, 5, 195, 27], fill=(0, 0, 0))
+            d.text((10, 9), label, fill=(255, 230, 0))
+            tiles.append((sec, im))
+        except Exception:
+            pass
+        try:
+            os.remove(fpath)
+        except Exception:
+            pass
+
+    sheets = []
+    per_sheet = 4
+    for s_idx in range(0, len(tiles), per_sheet):
+        batch = tiles[s_idx : s_idx + per_sheet]
+        canvas = Image.new("RGB", (1440, 810), (15, 15, 15))
+        for i, (_, im) in enumerate(batch):
+            r_i, c_i = divmod(i, 2)
+            canvas.paste(im, (c_i * 720, r_i * 405))
+        spath = os.path.join(out_dir, f"sheet_{s_idx // per_sheet + 1:02d}.jpg")
+        canvas.save(spath, quality=68, optimize=True)
+        sheets.append({
+            "path": spath,
+            "start_sec": batch[0][0],
+            "end_sec": batch[-1][0],
+        })
+    return sheets
+
+
 def _download_section_mp4(youtube_url: str, out_dir: str, start_sec: int, end_sec: int) -> str | None:
     """5~9시간 합본 중계에서 특정 경기 구간(*start-end)만 잘라 내려받는다."""
     os.makedirs(out_dir, exist_ok=True)
@@ -393,33 +486,44 @@ def cmd_claim(worker_name: str, mode: str = "mixed"):
         work_dir = os.path.join(TMP_ROOT, f"{worker_name}_{work_suffix}")
 
         if start_sec > 0 and end_sec > start_sec:
-            mp4 = _download_section_mp4(meta["youtube_url"], work_dir, start_sec, end_sec)
+            dur = max(300, end_sec - start_sec)
+            interval = max(12, dur // 52)
+            sheets = _extract_section_sheets_direct(meta["youtube_url"], work_dir, start_sec, end_sec, interval_sec=interval)
+            if len(sheets) < 2:
+                mp4 = _download_section_mp4(meta["youtube_url"], work_dir, start_sec, end_sec)
+                if not mp4:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                    continue
+                sheets = _extract_hd_2x2_sheets(mp4, work_dir, interval_sec=interval, base_offset_sec=start_sec)
+                try:
+                    os.remove(mp4)
+                except Exception:
+                    pass
         else:
             mp4 = csa._download_mp4(meta["youtube_url"], work_dir)
+            if not mp4:
+                shutil.rmtree(work_dir, ignore_errors=True)
+                continue
 
-        if not mp4:
-            shutil.rmtree(work_dir, ignore_errors=True)
-            continue
+            # 챕터 없는 2시간+ 장시간 다경기 영상이면 자동 구간 분할 후 첫 구간 분석
+            dur = max(300, int(meta.get("duration") or 1800))
+            if start_sec == 0 and dur >= 7200:
+                segs = scan_long_video_segments(mp4, dur)
+                if len(segs) > 1:
+                    meta["detected_segments"] = segs
+                    start_sec, end_sec = segs[0]
+                    meta["start_sec"] = start_sec
+                    meta["end_sec"] = end_sec
+                    dur = end_sec - start_sec
 
-        # 챕터 없는 2시간+ 장시간 다경기 영상이면 자동 구간 분할 후 첫 구간 분석
-        dur = max(300, int(meta.get("duration") or 1800))
-        if start_sec == 0 and dur >= 7200:
-            segs = scan_long_video_segments(mp4, dur)
-            if len(segs) > 1:
-                meta["detected_segments"] = segs
-                start_sec, end_sec = segs[0]
-                meta["start_sec"] = start_sec
-                meta["end_sec"] = end_sec
-                dur = end_sec - start_sec
-
-        interval = max(10, dur // 56)
-        if meta["category"] == "3x3" or dur < 900:
-            interval = max(6, dur // 48)
-        sheets = _extract_hd_2x2_sheets(mp4, work_dir, interval_sec=interval, base_offset_sec=start_sec)
-        try:
-            os.remove(mp4)
-        except Exception:
-            pass
+            interval = max(10, dur // 56)
+            if meta["category"] == "3x3" or dur < 900:
+                interval = max(6, dur // 48)
+            sheets = _extract_hd_2x2_sheets(mp4, work_dir, interval_sec=interval, base_offset_sec=start_sec)
+            try:
+                os.remove(mp4)
+            except Exception:
+                pass
 
         if len(sheets) < 2:
             shutil.rmtree(work_dir, ignore_errors=True)
