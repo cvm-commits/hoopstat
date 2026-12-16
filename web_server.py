@@ -1237,23 +1237,49 @@ async def api_create_game(
     category: str = Form(...),
     team_a: str = Form(...),
     team_b: str = Form(...),
-    youtube_url: str = Form(...),
+    youtube_url: str = Form(""),
     host_region: str = Form(""),
     scoresheet_memo: str = Form(""),
     submitted_by: str = Form("학부모"),
     scoresheet_file: Optional[UploadFile] = File(None),
+    video_file: Optional[UploadFile] = File(None),
 ):
     try:
+        yt = (youtube_url or "").strip()
+        vid_note = ""
+        saved_vid_path = ""
+        if video_file and video_file.filename:
+            ext = os.path.splitext(video_file.filename)[1].lower()
+            if ext not in (".mp4", ".mov", ".webm", ".m4v"):
+                raise HTTPException(status_code=400, detail="영상 파일은 MP4 / MOV / WEBM 형식만 업로드 가능합니다.")
+            data = video_file.file.read(31 * 1024 * 1024)
+            if len(data) > 30 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="직접 업로드는 30MB 이하만 지원합니다. 풀경기 대용량 영상은 유튜브(일부공개) 링크로 등록해 주세요.")
+            os.makedirs(UPLOAD_DIR, exist_ok=True)
+            safe_fn = f"direct_{int(time.time())}_{hashlib.sha256(data[:4096]).hexdigest()[:8]}{ext}"
+            saved_vid_path = os.path.join(UPLOAD_DIR, safe_fn)
+            with open(saved_vid_path, "wb") as wf:
+                wf.write(data)
+            vid_note = f"[직접촬영영상:{safe_fn}]"
+            if not yt:
+                yt = f"direct://{safe_fn}"
+        if not yt:
+            raise HTTPException(status_code=400, detail="유튜브 영상 URL 또는 직접 촬영 영상 파일 중 하나는 필수입니다.")
         ss_path = _save_file(scoresheet_file, "web")
+        memo_merged = f"{vid_note} {scoresheet_memo}".strip() if vid_note else scoresheet_memo
         gid = db.add_game(
-            tournament, game_date, category, team_a, team_b, youtube_url,
+            tournament, game_date, category, team_a, team_b, yt,
             host_region=host_region,
             scoresheet_path=ss_path,
-            scoresheet_memo=scoresheet_memo,
+            scoresheet_memo=memo_merged,
             submitted_by=submitted_by,
             analysis_status="분석중",
         )
-        return {"ok": True, "game_id": gid, "message": f"경기 #{gid} 등록 완료! 일정에 '분석중'으로 바로 반영되었습니다."}
+        _cache_clear()
+        msg = f"경기 #{gid} 등록 완료! " + ("직접 촬영 영상이 접수되었습니다." if saved_vid_path else "일정에 '분석중'으로 바로 반영되었습니다.")
+        return {"ok": True, "game_id": gid, "message": msg}
+    except HTTPException:
+        raise
     except Exception as ex:
         raise HTTPException(status_code=400, detail=str(ex))
 
@@ -1423,3 +1449,276 @@ def api_admin_update_player(pid: int, body: AdminPlayerUpdate):
     _check_admin(body.pin)
     db.update_player_consent(pid, body.real_name, body.is_name_public, birth_year=body.birth_year)
     return {"ok": True}
+
+
+# ==================== 회원가입·로그인 (PBKDF2-SHA256 + 무상태 HMAC 토큰) ====================
+import base64
+import hmac
+import secrets
+
+_AUTH_SECRET = os.environ.get("HOOPSTAT_AUTH_SECRET", "hs-auth-2026-korea-bball-key-v1").encode("utf-8")
+_ALLOWED_ROLES = {"선수", "학부모", "학원·클럽", "단체·협회", "감독·코치"}
+_ALLOWED_PREFIXES = {"문의", "건의", "기록수정", "기타"}
+_AUTH_BOARD_TABLES_READY = False
+
+
+def _ensure_auth_and_board_tables(conn):
+    global _AUTH_BOARD_TABLES_READY
+    if _AUTH_BOARD_TABLES_READY:
+        return
+    is_pg = bool(os.environ.get("DATABASE_URL", "").strip())
+    pk = "SERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS users (
+            id {pk},
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT '선수',
+            org_name TEXT DEFAULT '',
+            birth_year INTEGER DEFAULT NULL,
+            verified_status TEXT NOT NULL DEFAULT '미인증',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS board_posts (
+            id {pk},
+            prefix TEXT NOT NULL DEFAULT '문의',
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            author_name TEXT NOT NULL,
+            author_role TEXT DEFAULT '일반',
+            user_id INTEGER DEFAULT NULL,
+            status TEXT NOT NULL DEFAULT '접수',
+            admin_reply TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    _AUTH_BOARD_TABLES_READY = True
+
+
+def _hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 200_000)
+    return f"pbkdf2$200000${salt}${dk.hex()}"
+
+
+def _verify_password(password: str, stored: str) -> bool:
+    try:
+        _, iters, salt, hex_dk = stored.split("$")
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), int(iters))
+        return hmac.compare_digest(dk.hex(), hex_dk)
+    except Exception:
+        return False
+
+
+def _make_auth_token(user_id: int, email: str, role: str) -> str:
+    exp = int(time.time()) + 30 * 86400
+    payload = base64.urlsafe_b64encode(f"{user_id}|{email}|{role}|{exp}".encode("utf-8")).decode("ascii")
+    sig = hmac.new(_AUTH_SECRET, payload.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    return f"{payload}.{sig}"
+
+
+def _parse_auth_token(token: str) -> dict | None:
+    try:
+        payload, sig = (token or "").strip().split(".", 1)
+        expected = hmac.new(_AUTH_SECRET, payload.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(sig, expected):
+            return None
+        raw = base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8")
+        uid_s, email, role, exp_s = raw.split("|", 3)
+        if int(exp_s) < int(time.time()):
+            return None
+        return {"user_id": int(uid_s), "email": email, "role": role}
+    except Exception:
+        return None
+
+
+def _current_user_from_request(request: Request) -> dict | None:
+    tok = request.headers.get("x-hs-token") or ""
+    info = _parse_auth_token(tok)
+    if not info:
+        return None
+    conn = db.get_connection()
+    _ensure_auth_and_board_tables(conn)
+    row = conn.execute(
+        "SELECT id, email, name, role, org_name, birth_year, verified_status, created_at FROM users WHERE id = ?",
+        (info["user_id"],),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+class RegisterBody(BaseModel):
+    email: str
+    password: str
+    name: str
+    role: str = "선수"
+    org_name: str = ""
+    birth_year: Optional[int] = None
+
+
+class LoginBody(BaseModel):
+    email: str
+    password: str
+
+
+@app.post("/api/auth/register")
+def api_auth_register(body: RegisterBody):
+    email = (body.email or "").strip().lower()
+    if "@" not in email or len(email) < 5:
+        raise HTTPException(status_code=400, detail="올바른 이메일 주소를 입력해 주세요.")
+    if len(body.password or "") < 6:
+        raise HTTPException(status_code=400, detail="비밀번호는 6자 이상으로 입력해 주세요.")
+    name = (body.name or "").strip()[:30]
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="이름(또는 닉네임)을 2자 이상 입력해 주세요.")
+    role = body.role if body.role in _ALLOWED_ROLES else "선수"
+    org_name = (body.org_name or "").strip()[:60]
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    pw_hash = _hash_password(body.password)
+
+    conn = db.get_connection()
+    _ensure_auth_and_board_tables(conn)
+    exists = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+    if exists:
+        conn.close()
+        raise HTTPException(status_code=409, detail="이미 가입된 이메일입니다. 로그인해 주세요.")
+    cur = conn.execute(
+        """
+        INSERT INTO users (email, password_hash, name, role, org_name, birth_year, verified_status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, '미인증', ?)
+        """,
+        (email, pw_hash, name, role, org_name, body.birth_year, now_s),
+    )
+    uid = int(cur.lastrowid)
+    conn.commit()
+    conn.close()
+    token = _make_auth_token(uid, email, role)
+    return {
+        "ok": True,
+        "token": token,
+        "user": {"id": uid, "email": email, "name": name, "role": role, "org_name": org_name, "verified_status": "미인증"},
+        "message": f"{name}님({role}) 회원가입이 완료되었습니다!",
+    }
+
+
+@app.post("/api/auth/login")
+def api_auth_login(body: LoginBody):
+    email = (body.email or "").strip().lower()
+    conn = db.get_connection()
+    _ensure_auth_and_board_tables(conn)
+    row = conn.execute(
+        "SELECT id, email, password_hash, name, role, org_name, verified_status FROM users WHERE email = ?",
+        (email,),
+    ).fetchone()
+    conn.close()
+    if not row or not _verify_password(body.password or "", row["password_hash"]):
+        raise HTTPException(status_code=401, detail="이메일 또는 비밀번호가 올바르지 않습니다.")
+    token = _make_auth_token(int(row["id"]), row["email"], row["role"])
+    return {
+        "ok": True,
+        "token": token,
+        "user": {
+            "id": int(row["id"]),
+            "email": row["email"],
+            "name": row["name"],
+            "role": row["role"],
+            "org_name": row["org_name"] or "",
+            "verified_status": row["verified_status"] or "미인증",
+        },
+        "message": f"{row['name']}님 환영합니다!",
+    }
+
+
+@app.get("/api/auth/me")
+def api_auth_me(request: Request):
+    user = _current_user_from_request(request)
+    return {"logged_in": bool(user), "user": user}
+
+
+# ==================== 문의 · 건의 · 기록수정 통합 게시판 ====================
+class BoardPostBody(BaseModel):
+    prefix: str = "문의"
+    title: str
+    content: str
+    author_name: str = ""
+    author_role: str = "일반"
+
+
+class BoardReplyBody(BaseModel):
+    pin: str
+    admin_reply: str
+    status: str = "답변완료"
+
+
+@app.get("/api/board")
+def api_board_list(prefix: str = "전체", q: str = "", limit: int = 30):
+    limit = max(1, min(50, int(limit or 30)))
+    conn = db.get_connection()
+    _ensure_auth_and_board_tables(conn)
+    where = []
+    params = []
+    if prefix and prefix != "전체" and prefix in _ALLOWED_PREFIXES:
+        where.append("prefix = ?")
+        params.append(prefix)
+    if (q or "").strip():
+        like = f"%{(q or '').strip()}%"
+        where.append("(title LIKE ? OR content LIKE ? OR author_name LIKE ?)")
+        params.extend([like, like, like])
+    wsql = ("WHERE " + " AND ".join(where)) if where else ""
+    rows = conn.execute(
+        f"SELECT id, prefix, title, content, author_name, author_role, user_id, status, admin_reply, created_at FROM board_posts {wsql} ORDER BY id DESC LIMIT ?",
+        tuple(params) + (limit,),
+    ).fetchall()
+    conn.close()
+    return {"posts": [dict(r) for r in rows]}
+
+
+@app.post("/api/board")
+def api_board_create(body: BoardPostBody, request: Request):
+    prefix = body.prefix if body.prefix in _ALLOWED_PREFIXES else "문의"
+    title = (body.title or "").strip()[:120]
+    content = (body.content or "").strip()[:2000]
+    if len(title) < 2 or len(content) < 4:
+        raise HTTPException(status_code=400, detail="제목(2자 이상)과 내용(4자 이상)을 입력해 주세요.")
+    user = _current_user_from_request(request)
+    author_name = (user["name"] if user else (body.author_name or "").strip()[:24]) or "익명"
+    author_role = (user["role"] if user else (body.author_role or "일반").strip()[:16]) or "일반"
+    uid = int(user["id"]) if user else None
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    conn = db.get_connection()
+    _ensure_auth_and_board_tables(conn)
+    cur = conn.execute(
+        """
+        INSERT INTO board_posts (prefix, title, content, author_name, author_role, user_id, status, admin_reply, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, '접수', '', ?)
+        """,
+        (prefix, title, content, author_name, author_role, uid, now_s),
+    )
+    pid = int(cur.lastrowid)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": pid, "message": f"[{prefix}] 글이 등록되었습니다."}
+
+
+@app.post("/api/board/{post_id}/reply")
+def api_board_reply(post_id: int, body: BoardReplyBody):
+    _check_admin(body.pin)
+    st = body.status if body.status in ("접수", "처리중", "답변완료") else "답변완료"
+    conn = db.get_connection()
+    _ensure_auth_and_board_tables(conn)
+    conn.execute(
+        "UPDATE board_posts SET admin_reply = ?, status = ? WHERE id = ?",
+        ((body.admin_reply or "").strip()[:2000], st, post_id),
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "message": "관리자 답변이 등록되었습니다."}

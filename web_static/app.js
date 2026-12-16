@@ -318,6 +318,7 @@ function switchView(name, opts = {}) {
     document.getElementById('game-detail-stage').style.display = 'none';
   }
   if (name === 'rankings' && !opts.silent) loadPlayerRankings();
+  if (name === 'board') loadBoardPosts();
   if (name === 'map') {
     ensureLeafletLoaded().then(() => {
       onMapTypeChange();
@@ -2102,9 +2103,47 @@ function showMapTeamPanel(tm) {
 /* ==================== VIEW 5: 영상 · 기록지 등록 ==================== */
 async function populateUploadGameSelect() {
   const data = await apiGet('/api/games');
-  document.getElementById('mv-game-sel').innerHTML = data.games.map(g =>
-    `<option value="${g.id}">[${g.game_date}] ${esc(g.tournament)} (${esc(g.team_a)} vs ${esc(g.team_b)})</option>`
-  ).join('');
+  const listEl = document.getElementById('mv-game-results');
+  if (listEl) _renderMultiGameCandidates(data.games || []);
+}
+let _mvSearchTimer = null;
+function searchMultiTargetGames(q) {
+  if (_mvSearchTimer) clearTimeout(_mvSearchTimer);
+  _mvSearchTimer = setTimeout(async () => {
+    const query = (q || '').trim();
+    const url = query.length >= 1
+      ? `/api/games?q=${encodeURIComponent(query)}&limit=15`
+      : '/api/games?limit=12';
+    try {
+      const data = await apiGet(url);
+      _renderMultiGameCandidates(data.games || []);
+    } catch (e) {}
+  }, 280);
+}
+function _renderMultiGameCandidates(games) {
+  const box = document.getElementById('mv-game-results');
+  if (!box) return;
+  if (!games.length) {
+    box.innerHTML = '<div class="sec-sub" style="padding:8px;">검색된 경기가 없습니다.</div>';
+    return;
+  }
+  box.innerHTML = games.map(g => {
+    const label = `[${g.game_date}] ${g.team_a} vs ${g.team_b} · ${g.tournament}`;
+    return `<button type="button" class="btn-ghost btn-sm" style="width:100%;justify-content:flex-start;text-align:left;height:auto;padding:7px 10px;white-space:normal;line-height:1.35;" onclick="selectMultiTargetGame(${g.id}, '${esc(label).replace(/'/g, '')}')">
+      <span><strong>${esc(g.team_a)} vs ${esc(g.team_b)}</strong> <span style="color:var(--ink-3);font-size:11px;">(${esc(g.game_date)} · ${esc(g.tournament)})</span></span>
+    </button>`;
+  }).join('');
+}
+function selectMultiTargetGame(gid, label) {
+  const inp = document.getElementById('mv-game-sel');
+  const sel = document.getElementById('mv-game-selected');
+  if (inp) inp.value = String(gid);
+  if (sel) {
+    sel.style.display = 'block';
+    sel.innerHTML = `<strong style="color:var(--accent);">선택된 경기 #${gid}</strong> · ${esc(label)}`;
+  }
+  const box = document.getElementById('mv-game-results');
+  if (box) box.innerHTML = '';
 }
 function switchMvSub(mode, btn) {
   btn.parentElement.querySelectorAll('.subtab-btn').forEach(b => b.classList.remove('active'));
@@ -2114,8 +2153,18 @@ function switchMvSub(mode, btn) {
 }
 async function submitNewGame(e) {
   e.preventDefault();
+  const yt = (document.getElementById('up-yt-url')?.value || '').trim();
+  const vf = document.getElementById('up-vid-file')?.files?.[0];
+  if (!yt && !vf) { toast('유튜브 URL 또는 직접 촬영 영상 파일 중 하나를 입력해 주세요.'); return; }
+  if (vf && vf.size > 30 * 1024 * 1024) {
+    toast('직접 업로드는 30MB 이하만 지원합니다. 대용량 풀경기는 유튜브(일부공개) 링크로 올려주세요.');
+    return;
+  }
   const fd = new FormData(e.target);
-  const r = await fetch('/api/games', { method: 'POST', body: fd });
+  const headers = {};
+  const tok = localStorage.getItem('hs_auth_token');
+  if (tok) headers['X-HS-Token'] = tok;
+  const r = await fetch('/api/games', { method: 'POST', headers, body: fd });
   const data = await r.json();
   if (!r.ok) { toast(data.detail || '등록 실패'); return; }
   toast(data.message);
@@ -2125,6 +2174,7 @@ async function submitNewGame(e) {
 async function submitMultiVideoUrl(e) {
   e.preventDefault();
   const gid = document.getElementById('mv-game-sel').value;
+  if (!gid) { toast('먼저 위에서 대상 경기를 검색해 선택해 주세요.'); return; }
   try {
     const res = await apiPostJson(`/api/games/${gid}/videos`, {
       youtube_url: document.getElementById('mv-url').value,
@@ -2415,3 +2465,187 @@ document.addEventListener('DOMContentLoaded', () => {
     setHeroMotionStep(0, false);
   }
 });
+
+
+/* ==================== 회원가입 · 로그인 (5종 회원유형) ==================== */
+STATE.user = null;
+
+async function initAuthSession() {
+  const tok = localStorage.getItem('hs_auth_token');
+  if (!tok) { _renderAuthButton(); return; }
+  try {
+    const r = await fetch('/api/auth/me', { headers: { 'X-HS-Token': tok, 'X-HS-Client': 'web-v4' } });
+    const d = await r.json();
+    if (d.logged_in && d.user) {
+      STATE.user = d.user;
+    } else {
+      localStorage.removeItem('hs_auth_token');
+      STATE.user = null;
+    }
+  } catch (e) { STATE.user = null; }
+  _renderAuthButton();
+}
+
+function _renderAuthButton() {
+  const btn = document.getElementById('btn-auth-top');
+  if (!btn) return;
+  if (STATE.user) {
+    btn.textContent = `${STATE.user.name} (${STATE.user.role})`;
+    const bpAuthor = document.getElementById('bp-author');
+    const bpRole = document.getElementById('bp-role');
+    const upSub = document.getElementById('up-submitted-by');
+    if (bpAuthor && !bpAuthor.value) bpAuthor.value = STATE.user.name;
+    if (bpRole) bpRole.value = STATE.user.role;
+    if (upSub) upSub.value = STATE.user.role;
+  } else {
+    btn.textContent = '로그인';
+  }
+}
+
+function openAuthModal() {
+  const logged = document.getElementById('auth-logged-panel');
+  const guest = document.getElementById('auth-guest-panel');
+  if (STATE.user) {
+    if (logged) logged.style.display = 'block';
+    if (guest) guest.style.display = 'none';
+    document.getElementById('auth-user-name').textContent = `${STATE.user.name} · ${STATE.user.role}`;
+    document.getElementById('auth-user-meta').textContent = `${STATE.user.email}${STATE.user.org_name ? ' · ' + STATE.user.org_name : ''} · 상태: ${STATE.user.verified_status || '미인증'}`;
+  } else {
+    if (logged) logged.style.display = 'none';
+    if (guest) guest.style.display = 'block';
+    switchAuthTab('login');
+  }
+  openModalEl('modal-auth');
+}
+
+function switchAuthTab(mode) {
+  document.getElementById('auth-tab-login').classList.toggle('active', mode === 'login');
+  document.getElementById('auth-tab-reg').classList.toggle('active', mode === 'register');
+  document.getElementById('form-login').style.display = mode === 'login' ? 'block' : 'none';
+  document.getElementById('form-register').style.display = mode === 'register' ? 'block' : 'none';
+}
+
+async function submitLogin(e) {
+  e.preventDefault();
+  try {
+    const res = await apiPostJson('/api/auth/login', {
+      email: document.getElementById('login-email').value,
+      password: document.getElementById('login-pw').value,
+    });
+    localStorage.setItem('hs_auth_token', res.token);
+    STATE.user = res.user;
+    _renderAuthButton();
+    closeModalEl('modal-auth');
+    toast(res.message);
+  } catch (err) { toast(err.message || '로그인 실패'); }
+}
+
+async function submitRegister(e) {
+  e.preventDefault();
+  try {
+    const res = await apiPostJson('/api/auth/register', {
+      role: document.getElementById('reg-role').value,
+      name: document.getElementById('reg-name').value,
+      org_name: document.getElementById('reg-org').value,
+      email: document.getElementById('reg-email').value,
+      password: document.getElementById('reg-pw').value,
+    });
+    localStorage.setItem('hs_auth_token', res.token);
+    STATE.user = res.user;
+    _renderAuthButton();
+    closeModalEl('modal-auth');
+    toast(res.message);
+  } catch (err) { toast(err.message || '회원가입 실패'); }
+}
+
+function logoutUser() {
+  localStorage.removeItem('hs_auth_token');
+  STATE.user = null;
+  _renderAuthButton();
+  closeModalEl('modal-auth');
+  toast('로그아웃되었습니다.');
+}
+
+/* ==================== 문의 · 건의 · 기록수정 통합 게시판 ==================== */
+STATE.boardPrefix = '전체';
+
+function toggleBoardWriteForm(forceOpen) {
+  const f = document.getElementById('board-write-form');
+  if (!f) return;
+  const show = typeof forceOpen === 'boolean' ? forceOpen : (f.style.display === 'none');
+  f.style.display = show ? 'block' : 'none';
+  if (show) _renderAuthButton();
+}
+
+function selectBoardPrefix(prefix, btn) {
+  STATE.boardPrefix = prefix;
+  document.querySelectorAll('#board-prefix-chips .chip').forEach(c => c.classList.remove('accent-active'));
+  if (btn) btn.classList.add('accent-active');
+  loadBoardPosts();
+}
+
+async function loadBoardPosts() {
+  const q = (document.getElementById('board-search')?.value || '').trim();
+  const list = document.getElementById('board-list');
+  if (!list) return;
+  try {
+    const data = await apiGet(`/api/board?prefix=${encodeURIComponent(STATE.boardPrefix)}&q=${encodeURIComponent(q)}&limit=30`);
+    const posts = data.posts || [];
+    if (!posts.length) {
+      list.innerHTML = '<div class="sec-sub" style="padding:20px;text-align:center;">등록된 게시글이 없습니다. 첫 번째 문의나 건의를 남겨보세요!</div>';
+      return;
+    }
+    list.innerHTML = posts.map(p => {
+      const pCls = p.prefix === '기록수정' ? 'tag orange' : (p.prefix === '건의' ? 'tag blue' : 'tag');
+      const sCls = p.status === '답변완료' ? 'tag green' : 'tag';
+      const replyHtml = p.admin_reply
+        ? `<div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:rgba(232,108,44,0.10);border:1px solid rgba(232,108,44,0.35);font-size:12.5px;line-height:1.55;">
+            <strong style="color:#FDBA74;">HoopStat 운영팀 답변</strong><div style="margin-top:4px;color:var(--ink);white-space:pre-wrap;">${esc(p.admin_reply)}</div>
+          </div>`
+        : '';
+      return `<details style="background:var(--surface-sub);border:1px solid var(--line);border-radius:10px;padding:12px 14px;">
+        <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0;">
+            <span class="${pCls}">[${esc(p.prefix)}]</span>
+            <strong style="font-size:14px;color:var(--ink);">${esc(p.title)}</strong>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-3);">
+            <span>${esc(p.author_name)} (${esc(p.author_role || '일반')})</span>
+            <span>${esc((p.created_at || '').slice(0, 10))}</span>
+            <span class="${sCls}">${esc(p.status)}</span>
+          </div>
+        </summary>
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:13px;color:var(--ink-2);line-height:1.65;white-space:pre-wrap;">${esc(p.content)}</div>
+        ${replyHtml}
+      </details>`;
+    }).join('');
+  } catch (e) {
+    list.innerHTML = '<div class="sec-sub">게시판을 불러오지 못했습니다.</div>';
+  }
+}
+
+async function submitBoardPost(e) {
+  e.preventDefault();
+  const headers = { 'Content-Type': 'application/json', 'X-HS-Client': 'web-v4' };
+  const tok = localStorage.getItem('hs_auth_token');
+  if (tok) headers['X-HS-Token'] = tok;
+  const r = await fetch('/api/board', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      prefix: document.getElementById('bp-prefix').value,
+      title: document.getElementById('bp-title').value,
+      content: document.getElementById('bp-content').value,
+      author_name: document.getElementById('bp-author').value,
+      author_role: document.getElementById('bp-role').value,
+    }),
+  });
+  const d = await r.json();
+  if (!r.ok) { toast(d.detail || '등록 실패'); return; }
+  toast(d.message);
+  e.target.reset();
+  toggleBoardWriteForm(false);
+  loadBoardPosts();
+}
+
+document.addEventListener('DOMContentLoaded', () => { initAuthSession(); });
