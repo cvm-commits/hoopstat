@@ -1772,11 +1772,11 @@ class YtRotationBody(AdminPinBody):
 
 
 @app.post("/api/admin/youtube/team-rotation")
-def api_admin_yt_team_rotation(body: YtRotationBody, max_batches: int = 60, start_date: str = "2026-01-01"):
+def api_admin_yt_team_rotation(body: YtRotationBody, max_batches: int = 95, start_date: str = "2026-01-01"):
     _check_admin(body.pin)
     import sync_youtube_team_rotation
     res = sync_youtube_team_rotation.run_team_rotation(
-        max_batches=max(1, min(70, int(max_batches))),
+        max_batches=max(1, min(96, int(max_batches))),
         published_after=f"{start_date}T00:00:00Z",
         api_key=body.api_key,
     )

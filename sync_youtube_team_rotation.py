@@ -151,21 +151,7 @@ def run_team_rotation(max_batches: int = 60, teams_per_batch: int = 4, published
             if sn.get("channelId"):
                 found_channels[sn["channelId"]] = sn.get("channelTitle") or ""
 
-    # 3) 새로 발견된 채널 youtube_channels에 영구 누적
-    new_channels = 0
-    with conn.cursor() as cur:
-        for cid, ctitle in found_channels.items():
-            upl = ("UU" + cid[2:]) if cid.startswith("UC") else ""
-            cur.execute(
-                """INSERT INTO youtube_channels (channel_id, channel_title, uploads_playlist_id, discovered_at)
-                   VALUES (%s, %s, %s, %s) ON CONFLICT (channel_id) DO NOTHING""",
-                (cid, ctitle[:80], upl, now_s),
-            )
-            if cur.rowcount > 0:
-                new_channels += 1
-    conn.commit()
-
-    # 4) 영상 길이 일괄 확인 (videos.list = 1유닛/50개) -> 10분 미만 자동 제외
+    # 3) 영상 길이 일괄 확인 (videos.list = 1유닛/50개) -> 10분 미만 자동 제외
     vid_list = list(found_vids.keys())
     durations: dict[str, int] = {}
     for i in range(0, len(vid_list), 50):
@@ -178,7 +164,9 @@ def run_team_rotation(max_batches: int = 60, teams_per_batch: int = 4, published
         except Exception:
             continue
 
-    # 5) Cloud SQL games(대기) 중복 체크 후 적재
+    # 4) Cloud SQL games(대기) 중복 체크 후 적재 + 실제 농구 경기가 통과된 채널만 youtube_channels에 등록!
+    new_channels = 0
+    verified_channels: dict[str, str] = {}
     with conn.cursor() as cur:
         cur.execute("SELECT youtube_id, game_date, team_a, team_b FROM games")
         existing_vids = set()
@@ -228,7 +216,20 @@ def run_team_rotation(max_batches: int = 60, teams_per_batch: int = 4, published
             existing_vids.add(vid)
             existing_keys.add(key)
             existing_keys.add((gdate, _norm_team(tb), _norm_team(ta)))
+            if meta.get("channel_id"):
+                verified_channels[meta["channel_id"]] = meta.get("channel_title") or ""
             inserted += 1
+
+        # 5) 실제 10분+ 정상 농구 경기를 공급한 채널만 youtube_channels에 영구 누적
+        for cid, ctitle in verified_channels.items():
+            upl = ("UU" + cid[2:]) if cid.startswith("UC") else ""
+            cur.execute(
+                """INSERT INTO youtube_channels (channel_id, channel_title, uploads_playlist_id, discovered_at)
+                   VALUES (%s, %s, %s, %s) ON CONFLICT (channel_id) DO NOTHING""",
+                (cid, ctitle[:80], upl, now_s),
+            )
+            if cur.rowcount > 0:
+                new_channels += 1
 
         # 6) 스캔 완료 팀 로그 업데이트
         for t in scanned_teams:

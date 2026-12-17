@@ -2,14 +2,14 @@ name: HoopStat Daily YouTube Team Rotation Discovery
 
 on:
   schedule:
-    # 매일 한국시간 새벽 05:00 (UTC 20:00) — 전국 240팀씩(60회 OR-묶음, 6,000유닛 무료) 순환 발굴
+    # 매일 한국시간 새벽 05:00 (UTC 20:00) — 전국 380팀씩(95회 OR-묶음, ~9,600유닛 무료 100% 풀활용)
     - cron: '0 20 * * *'
   workflow_dispatch:
     inputs:
       max_batches:
-        description: 'Number of 4-team OR batches (60 = 240 teams, 6000 units)'
+        description: 'Number of 4-team OR batches (95 = 380 teams, ~9600 units)'
         required: false
-        default: '60'
+        default: '95'
       start_date:
         description: 'Published-after start date (YYYY-MM-DD)'
         required: false
@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Trigger Cloud Run YouTube team rotation (via Cloud SQL internal network)
         run: |
-          curl -fsSL --max-time 280 -X POST "https://hoopstat.web.app/api/admin/youtube/team-rotation?max_batches=${{ github.event.inputs.max_batches || '60' }}&start_date=${{ github.event.inputs.start_date || '2026-01-01' }}" \
+          curl -fsSL --max-time 280 -X POST "https://hoopstat.web.app/api/admin/youtube/team-rotation?max_batches=${{ github.event.inputs.max_batches || '95' }}&start_date=${{ github.event.inputs.start_date || '2026-01-01' }}" \
             -H "Content-Type: application/json" \
             -H "X-HS-Client: web-v4" \
             -d "{\"pin\": \"${{ secrets.HOOPSTAT_ADMIN_PIN || '2026' }}\", \"api_key\": \"${{ secrets.YOUTUBE_API_KEY }}\"}"
