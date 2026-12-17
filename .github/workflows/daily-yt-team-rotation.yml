@@ -16,18 +16,12 @@ on:
         default: '2026-01-01'
 
 jobs:
-  run-yt-team-rotation:
+  trigger-yt-rotation:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install psycopg2-binary
-        run: pip install psycopg2-binary
-      - name: Run YouTube team rotation discovery (240 teams/day, free quota)
-        env:
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      - name: Trigger Cloud Run YouTube team rotation (via Cloud SQL internal network)
         run: |
-          python -u sync_youtube_team_rotation.py "${{ github.event.inputs.max_batches || '60' }}" "${{ github.event.inputs.start_date || '2026-01-01' }}"
+          curl -fsSL --max-time 280 -X POST "https://hoopstat.web.app/api/admin/youtube/team-rotation?max_batches=${{ github.event.inputs.max_batches || '60' }}&start_date=${{ github.event.inputs.start_date || '2026-01-01' }}" \
+            -H "Content-Type: application/json" \
+            -H "X-HS-Client: web-v4" \
+            -d "{\"pin\": \"${{ secrets.HOOPSTAT_ADMIN_PIN || '2026' }}\", \"api_key\": \"${{ secrets.YOUTUBE_API_KEY }}\"}"
