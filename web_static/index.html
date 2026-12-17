@@ -560,23 +560,23 @@
 
       <div id="player-hero-mount"></div>
       <div id="player-official-mount"></div>
-      <!-- 선수 출전 경기 선택 바 (전체 경기 vs 개별 경기별 스탯/타임라인 필터) -->
-      <div id="player-game-picker" style="display:none; margin-bottom:10px; padding:10px 12px; background:var(--surface); border:1px solid var(--line); border-radius:10px;">
-        <div style="font-size:12px; font-weight:800; color:var(--ink-2); margin-bottom:6px;">경기별 스탯 · 타임라인 선택</div>
-        <div class="chip-scroll" id="player-game-chips" style="margin:0;"></div>
-      </div>
+      <!-- 상단: 선수 전체 누적 스탯 요약 (항상 전체 기준 유지) -->
       <div class="stat-filter-grid" id="player-stat-filters"></div>
 
       <div class="card">
         <div class="subtabs" id="player-pro-tabs">
-          <button class="subtab-btn active" onclick="switchPlayerProTab('timeline', this)">타임라인 &amp; 코치 피드백</button>
+          <button class="subtab-btn active" onclick="switchPlayerProTab('timeline', this)">경기별 타임라인 &amp; 코치 피드백</button>
           <button class="subtab-btn" onclick="switchPlayerProTab('shotchart', this)">반코트 샷 차트</button>
           <button class="subtab-btn" onclick="switchPlayerProTab('reel', this)">자동 하이라이트 릴</button>
           <button class="subtab-btn" onclick="switchPlayerProTab('board', this)">코치 전술 드로잉 보드</button>
         </div>
 
-        <!-- 3-1. 타임라인 + 멀티앵글 유튜브 플레이어 -->
+        <!-- 3-1. 경기별 타임라인 + 멀티앵글 유튜브 플레이어 (1경기 단위 선택) -->
         <div id="ppro-timeline" class="ppro-pane">
+          <div id="player-game-picker" style="display:none; margin-bottom:12px; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:10px;">
+            <div style="font-size:12px; font-weight:800; color:var(--ink-2); margin-bottom:6px;">경기 선택 (선택한 경기의 영상 · 타임라인 연동)</div>
+            <div class="chip-scroll" id="player-game-chips" style="margin:0;"></div>
+          </div>
           <div class="studio-grid">
             <div>
               <div class="cam-switch-bar" id="player-cam-bar"></div>
@@ -1129,6 +1129,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261217a"></script>
+<script src="/static/app.js?v=20261217b"></script>
 </body>
 </html>

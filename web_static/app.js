@@ -1424,14 +1424,31 @@ async function openPlayerDetail(playerId, gameId = null, opts = {}) {
     </div>`;
   } else offMount.innerHTML = '';
 
-  // 선수 출전 경기 선택 바 (2경기 이상일 때 상단에 노출해 경기별 스탯/타임라인 전환)
+  // 경기별 타임라인 선택 바 ('전체' 없이 1경기 단위 선택 — 영상 타임라인이 있는 최신 경기 기본 선택)
   const gpBox = document.getElementById('player-game-picker');
   const gl = data.game_log || [];
-  if (gl.length > 1) {
+  const allEvsAll = data.events || [];
+  const vidCountByGid = {};
+  allEvsAll.forEach(ev => {
+    if ((ev.timestamp_sec || 0) > 0) {
+      const k = String(ev.game_id);
+      vidCountByGid[k] = (vidCountByGid[k] || 0) + 1;
+    }
+  });
+  let defaultGid = gameId ? String(gameId) : null;
+  if (!defaultGid && gl.length) {
+    const firstWithVid = gl.find(g => (vidCountByGid[String(g.game_id)] || 0) > 0);
+    defaultGid = String((firstWithVid || gl[0]).game_id);
+  }
+  STATE.timelineGameId = defaultGid;
+
+  if (gl.length > 0) {
     gpBox.style.display = 'block';
-    document.getElementById('player-game-chips').innerHTML =
-      `<button class="chip ${!gameId ? 'accent-active' : ''}" onclick="openPlayerDetail(${playerId}, null)">전체 경기 (${gl.length}경기)</button>` +
-      gl.map(g => `<button class="chip ${String(gameId) === String(g.game_id) ? 'accent-active' : ''}" onclick="openPlayerDetail(${playerId}, ${g.game_id})">${esc(g.game_date.slice(5))} vs ${esc(g.opponent)} (${g.total_pts}점)</button>`).join('');
+    document.getElementById('player-game-chips').innerHTML = gl.map(g => {
+      const vc = vidCountByGid[String(g.game_id)] || 0;
+      const vidBadge = vc > 0 ? ` · ▶${vc}` : '';
+      return `<button class="chip ${String(STATE.timelineGameId) === String(g.game_id) ? 'accent-active' : ''}" data-gid="${g.game_id}" onclick="selectTimelineGame(${g.game_id}, this)">${esc(g.game_date.slice(5))} vs ${esc(g.opponent)} (${g.total_pts}점${vidBadge})</button>`;
+    }).join('');
   } else {
     gpBox.style.display = 'none';
   }
@@ -1439,11 +1456,21 @@ async function openPlayerDetail(playerId, gameId = null, opts = {}) {
   renderPlayerStatFilterButtons();
   renderPlayerTimeline();
   renderPlayerCamBar();
-  if (data.events.length) playEventClip(data.events[0], false);
+  const curGameEvs = allEvsAll.filter(ev => (ev.timestamp_sec || 0) > 0 && (!STATE.timelineGameId || String(ev.game_id) === String(STATE.timelineGameId)));
+  if (curGameEvs.length) playEventClip(curGameEvs[0], false);
+  else if (allEvsAll.length) playEventClip(allEvsAll[0], false);
   renderPlayerGameLog();
   initShotChartFilters();
   buildHighlightReel();
   initTacticalBoard();
+}
+
+function selectTimelineGame(gid, btn) {
+  STATE.timelineGameId = String(gid);
+  document.querySelectorAll('#player-game-chips .chip').forEach(c => c.classList.toggle('accent-active', String(c.dataset.gid) === String(gid)));
+  renderPlayerTimeline();
+  const evs = (STATE.currentPlayerData?.events || []).filter(e => (e.timestamp_sec || 0) > 0 && String(e.game_id) === String(gid));
+  if (evs.length) playEventClip(evs[0], false);
 }
 
 function goBackFromPlayer() {
@@ -1519,10 +1546,23 @@ function playEventClip(ev, autoplay = true) {
 }
 
 function renderPlayerTimeline() {
-  const allEvs = (STATE.currentPlayerData.events || []).filter(e => e.timestamp_sec > 0);
+  const rawEvs = (STATE.currentPlayerData.events || []).filter(e => (e.timestamp_sec || 0) > 0);
+  const gameEvs = STATE.timelineGameId
+    ? rawEvs.filter(e => String(e.game_id) === String(STATE.timelineGameId))
+    : rawEvs;
   const allowed = STAT_FILTER_MAP[STATE.playerStatFilter];
-  const shown = allowed ? allEvs.filter(e => allowed.includes(e.event_type)) : allEvs;
-  document.getElementById('tl-count-lbl').textContent = `타임라인별 기록 — ${STATE.playerStatFilter} (${shown.length}건)`;
+  const shown = allowed ? gameEvs.filter(e => allowed.includes(e.event_type)) : gameEvs;
+  const selGame = (STATE.currentPlayerData.game_log || []).find(g => String(g.game_id) === String(STATE.timelineGameId));
+  const gameLbl = selGame ? `${selGame.game_date.slice(5)} vs ${selGame.opponent}` : '선택 경기';
+  document.getElementById('tl-count-lbl').textContent = `${gameLbl} 타임라인 — ${STATE.playerStatFilter} (${shown.length}건)`;
+  if (!shown.length) {
+    document.getElementById('player-tl-list').innerHTML = `<div class="sec-sub" style="padding:18px;text-align:center;">${
+      gameEvs.length === 0
+        ? '이 경기는 공식 기록지 기반 경기입니다 (영상 타임라인 없음). 위 경기 선택 바에서 <strong>▶ 표시</strong>가 있는 경기를 눌러 영상 타임라인을 확인하세요.'
+        : `선택한 스탯 필터(${esc(STATE.playerStatFilter)})에 해당하는 장면이 없습니다.`
+    }</div>`;
+    return;
+  }
   document.getElementById('player-tl-list').innerHTML = shown.map(ev => `
     <div class="tl-row" data-evid="${ev.id}">
       <span class="tl-time">${fmtMmss(ev.timestamp_sec)}</span>
