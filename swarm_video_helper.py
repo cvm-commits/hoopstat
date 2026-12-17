@@ -804,6 +804,114 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
     }, ensure_ascii=False))
 
 
+def cmd_zoom_pass2(meta_path: str, events_path: str):
+    """1차 분석에서 '미상'으로 남은 이벤트의 시트 타일만 중앙 크롭·2배 확대·선명화해 4x4 격자 이미지 1장(zoom_pass2.jpg)으로 만든다."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        with open(events_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception as e:
+        print(json.dumps({"status": "ERROR", "reason": str(e)}, ensure_ascii=False))
+        return
+
+    events = raw.get("events", raw) if isinstance(raw, dict) else raw
+    sheets = meta.get("sheets") or []
+    if not isinstance(events, list) or not sheets:
+        print(json.dumps({"status": "NONE", "count": 0}, ensure_ascii=False))
+        return
+
+    # '미상' 이벤트 추출 (득점/슛 이벤트 우선, 최대 16건)
+    unknown_idxs = []
+    for idx, ev in enumerate(events):
+        if not isinstance(ev, dict):
+            continue
+        jno = str(ev.get("jersey_no") or "").strip()
+        if not jno or jno in ("미상", "?", "unknown", "None", "null"):
+            ev_t = str(ev.get("event_type") or "")
+            prio = 0 if any(k in ev_t for k in ("2점", "3점", "1점", "자유투")) else 1
+            unknown_idxs.append((prio, idx, ev))
+    unknown_idxs.sort(key=lambda x: (x[0], x[1]))
+    targets = unknown_idxs[:16]
+    if len(targets) < 1:
+        print(json.dumps({"status": "NONE", "count": 0}, ensure_ascii=False))
+        return
+
+    # 각 이벤트 timestamp_sec에 가장 가까운 시트와 2x2 타일 인덱스 찾기
+    crops = []
+    items_meta = []
+    img_cache = {}
+    for slot_i, (_, ev_idx, ev) in enumerate(targets):
+        ts = int(ev.get("timestamp_sec") or 0)
+        best_s = None
+        best_dist = 10**9
+        for s in sheets:
+            sp = s.get("path") or ""
+            if not sp or not os.path.exists(sp):
+                continue
+            s0, s1 = int(s.get("start_sec") or 0), int(s.get("end_sec") or 0)
+            if s0 <= ts <= s1:
+                best_s = s
+                best_dist = 0
+                break
+            d = min(abs(ts - s0), abs(ts - s1))
+            if d < best_dist:
+                best_dist = d
+                best_s = s
+        if not best_s:
+            continue
+        sp = best_s["path"]
+        if sp not in img_cache:
+            try:
+                img_cache[sp] = Image.open(sp).convert("RGB")
+            except Exception:
+                continue
+        im = img_cache[sp]
+        w, h = im.size
+        # 2x2 시트 기준 4칸 중 timestamp 비율로 타일 선택
+        s0, s1 = int(best_s.get("start_sec") or 0), int(best_s.get("end_sec") or 0)
+        span = max(1, s1 - s0)
+        tile_i = min(3, max(0, round((ts - s0) / span * 3)))
+        r_i, c_i = divmod(tile_i, 2)
+        tw, th = w // 2, h // 2
+        tile = im.crop((c_i * tw, r_i * th, (c_i + 1) * tw, (r_i + 1) * th))
+        # 상단 라벨/관중석 제외하고 코트 중앙 선수 영역 크롭 + 확대 + 샤프닝
+        cw, ch = tile.size
+        zoomed = tile.crop((int(cw * 0.08), int(ch * 0.12), int(cw * 0.92), int(ch * 0.92)))
+        zoomed = zoomed.resize((480, 270), Image.Resampling.LANCZOS).filter(ImageFilter.SHARPEN)
+        draw = ImageDraw.Draw(zoomed)
+        mm, ss = divmod(max(0, ts), 60)
+        lbl = f"#{slot_i} | {mm:02d}:{ss:02d} | {str(ev.get('team',''))[:10]} | {str(ev.get('event_type',''))[:6]}"
+        draw.rectangle([4, 4, 340, 26], fill=(0, 0, 0))
+        draw.text((8, 8), lbl, fill=(255, 235, 59))
+        crops.append((slot_i, zoomed))
+        items_meta.append({
+            "slot": slot_i,
+            "event_idx": ev_idx,
+            "timestamp_sec": ts,
+            "team": ev.get("team", ""),
+            "event_type": ev.get("event_type", ""),
+            "memo": ev.get("memo", ""),
+        })
+
+    if not crops:
+        print(json.dumps({"status": "NONE", "count": 0}, ensure_ascii=False))
+        return
+
+    cols = 4
+    rows_n = (len(crops) + cols - 1) // cols
+    canvas = Image.new("RGB", (cols * 480, rows_n * 270), (15, 15, 15))
+    for i, (_, cim) in enumerate(crops):
+        r_i, c_i = divmod(i, cols)
+        canvas.paste(cim, (c_i * 480, r_i * 270))
+
+    zpath = os.path.join(os.path.dirname(meta_path), "zoom_pass2.jpg")
+    canvas.save(zpath, quality=85, optimize=True)
+    print(json.dumps({"status": "OK", "zoom_path": zpath, "count": len(items_meta), "items": items_meta}, ensure_ascii=False))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -817,6 +925,9 @@ def main():
     p3 = sub.add_parser("skip")
     p3.add_argument("--meta", required=True)
     p3.add_argument("--reason", default="unreadable")
+    p4 = sub.add_parser("zoom_pass2")
+    p4.add_argument("--meta", required=True)
+    p4.add_argument("--events", required=True)
     args = ap.parse_args()
     if args.cmd == "claim":
         cmd_claim(args.worker, args.mode)
@@ -824,6 +935,8 @@ def main():
         cmd_commit(args.meta, args.events, args.source)
     elif args.cmd == "skip":
         cmd_skip(args.meta, args.reason)
+    elif args.cmd == "zoom_pass2":
+        cmd_zoom_pass2(args.meta, args.events)
 
 
 if __name__ == "__main__":

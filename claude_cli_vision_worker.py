@@ -89,6 +89,37 @@ def _analyze_batch_claude(meta: dict, sheet_paths: list[dict]) -> tuple[bool, li
     return False, []
 
 
+def _zoom_pass2_claude(meta: dict, zoom_path: str, items: list[dict]) -> dict[str, str]:
+    """2차 4x4 확대 선명화 시트에서 미상 이벤트의 선수 등번호만 정밀 판독한다."""
+    items_txt = "\n".join(
+        f"- #{it['slot']} ({it['team']} / {it['event_type']} / {it.get('memo','')[:30]})"
+        for it in items
+    )
+    prompt = (
+        f"아래 4x4 확대·선명화 시트 이미지({zoom_path})를 Read 도구로 읽고, 각 칸(#0~#{len(items)-1})에서 "
+        f"해당 플레이를 수행한 선수의 유니폼 등번호(숫자)만 정밀 판독해줘.\n"
+        f"- 팀 A: {meta['team_a']} / 팀 B: {meta['team_b']}\n"
+        f"- 판독 대상:\n{items_txt}\n"
+        f"- 확실히 보이는 숫자만 적고, 여전히 안 보이면 \"미상\"으로 유지(추측 금지).\n"
+        f"- 다른 설명 없이 아래 JSON 객체 하나만 출력:\n"
+        f'{{"jerseys":{{"0":"10","1":"미상"}}}}'
+    )
+    cmd = ["claude.cmd", "-p", "--no-session-persistence", "--allowedTools", "Read"]
+    try:
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=REPO, timeout=180)
+    except subprocess.TimeoutExpired:
+        return {}
+    raw = (r.stdout or "").strip()
+    m = re.search(r"\{[\s\S]*\"jerseys\"[\s\S]*\}", raw)
+    if not m:
+        return {}
+    try:
+        obj = json.loads(m.group(0))
+        return obj.get("jerseys", {}) if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--worker", default="claude-cli-1")
@@ -134,6 +165,21 @@ def main():
         ev_path = os.path.join(os.path.dirname(meta_path), "claude_cli_events.json")
         with open(ev_path, "w", encoding="utf-8") as f:
             json.dump({"events": all_events}, f, ensure_ascii=False)
+
+        # 2차 등번호 확대 판독 (1차에서 '미상'이 2건 이상이면 4x4 확대 시트 1장으로 등번호 복구)
+        zres = _run_helper(["zoom_pass2", "--meta", meta_path, "--events", ev_path])
+        if zres.get("status") == "OK" and zres.get("count", 0) >= 2:
+            jmap = _zoom_pass2_claude(meta, zres["zoom_path"], zres.get("items") or [])
+            recovered = 0
+            for it in zres.get("items") or []:
+                new_j = str(jmap.get(str(it["slot"])) or "").strip()
+                if re.fullmatch(r"\d{1,2}", new_j):
+                    all_events[it["event_idx"]]["jersey_no"] = new_j
+                    recovered += 1
+            if recovered > 0:
+                with open(ev_path, "w", encoding="utf-8") as f:
+                    json.dump({"events": all_events}, f, ensure_ascii=False)
+                print(f"  🔍 [{args.worker}] 2차 등번호 확대 판독: 미상 {zres['count']}건 중 {recovered}건 복구!", flush=True)
 
         cres = _run_helper(["commit", "--meta", meta_path, "--events", ev_path, "--source", "HoopStat AI 영상분석"])
         if cres.get("status") == "COMMITTED":
