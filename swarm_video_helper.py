@@ -414,12 +414,21 @@ def build_db_reverse_queue(claimed: set[str]) -> list[dict]:
 
     # 날짜별 그룹화 후 같은 날짜 내에서 종별/팀 라운드로빈으로 편중 방지
     from collections import defaultdict, deque
+    # 챕터 시작 시각(video_start_sec)이 아직 매칭되지 않은 다경기 합본(동일 youtube_id에 start_sec=0이 2건 이상)은
+    # 단경기 통다운로드 시 5~9시간 영상으로 타임아웃되므로 일반 단경기 대기열에서 제외
+    zero_start_counts: dict[str, int] = defaultdict(int)
+    for r in rows:
+        if int(r[8]) == 0:
+            zero_start_counts[str(r[7])] += 1
+
     by_date: dict[str, list[dict]] = defaultdict(list)
     seen_vid_start = set()
     for r in rows:
         gid = int(r[0])
         vid = str(r[7])
         st = int(r[8])
+        if st == 0 and zero_start_counts[vid] > 1:
+            continue
         claim_key = f"game:{gid}"
         if claim_key in claimed:
             continue
