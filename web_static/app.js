@@ -1780,11 +1780,21 @@ function renderPlayerGameLog() {
       <tbody>${gl.map(g => `<tr><td>${ytCell(g)}</td><td>${esc(g.game_date)}</td><td class="l">${esc(g.tournament)}</td><td>${esc(g.category)}</td><td class="l">${esc(g.opponent)}</td><td>${esc(g.result_str)}</td><td class="pts-b">${g.total_pts}</td><td>${esc(g.fg_str)}</td><td>${esc(g.fg3_str)}</td><td>${esc(g.ft_str)}</td><td>${g.reb}</td><td>${g.ast}</td><td>${g.stl}</td><td><strong>${g.eff}</strong></td></tr>`).join('')}</tbody>
     </table>`;
   const sh = STATE.currentPlayerData.season_history || [];
-  document.getElementById('player-season-wrap').innerHTML = sh.length ? `
+  const kblApps = STATE.currentPlayerData.kbl_appearances || [];
+  const shHtml = sh.length ? `
     <table class="box">
       <thead><tr><th>시즌</th><th>종별</th><th class="l">소속팀</th><th>경기</th><th>평균득점</th><th>야투</th><th>평균리바</th><th>평균어시</th><th>평균공헌도</th></tr></thead>
       <tbody>${sh.map(s => `<tr><td>${s.season_year}년</td><td>${esc(s.category)}</td><td class="l">${esc(s.team_name)}</td><td>${s.games_played}</td><td class="pts-b">${s.ppg}</td><td>${esc(s.fg_str)}</td><td>${s.rpg}</td><td>${s.apg}</td><td><strong>${s.eff_pg}</strong></td></tr>`).join('')}</tbody>
     </table>` : '';
+  const kblHtml = kblApps.length ? `
+    <div style="margin-top:${sh.length ? '14px' : '0'};">
+      <div style="font-size:12.5px;font-weight:800;color:#FDBA74;margin-bottom:6px;">KBL 유스 공식 시즌 출전 · 성장 이력 (${kblApps.length}회)</div>
+      <table class="box">
+        <thead><tr><th>시즌</th><th class="l">대회명</th><th>종별(U부)</th><th class="l">출전 대표팀</th><th>등번호</th></tr></thead>
+        <tbody>${kblApps.map(a => `<tr><td>${esc(a.season_year)}년</td><td class="l">${esc(a.tournament || '')}</td><td><span class="tag orange">${esc(a.u_label || '-')}</span></td><td class="l">${esc(a.team_title || a.franchise || '')}</td><td>#${esc(a.jersey_no ?? '-')}</td></tr>`).join('')}</tbody>
+      </table>
+    </div>` : '';
+  document.getElementById('player-season-wrap').innerHTML = (shHtml + kblHtml) || '<div class="sec-sub" style="padding:12px;">아직 집계된 시즌 성장이력이 없습니다.</div>';
 }
 
 /* 스탯카드 공유 미리보기 모달 (바이럴 트레이딩 카드) */
