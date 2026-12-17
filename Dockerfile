@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum && 
 COPY requirements_web.txt .
 RUN pip install --no-cache-dir -r requirements_web.txt
 
-COPY db.py pg_adapter.py video_pipeline.py auto_schedule_sync.py auto_stats_sync.py refresh_pg_summary_cache.py web_server.py ./
+COPY db.py pg_adapter.py video_pipeline.py auto_schedule_sync.py auto_stats_sync.py refresh_pg_summary_cache.py import_muse_2026_pg.py sync_youtube_api_discovery.py sync_youtube_team_rotation.py web_server.py ./
 COPY web_static ./web_static
 
 ENV PORT=8080
