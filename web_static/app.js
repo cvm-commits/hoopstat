@@ -379,6 +379,9 @@ async function initApp() {
       </div>`;
     }).join('');
 
+  // 홈탭 최상단: 최근 분석 완료 경기 세로 슬라이드 띠배너
+  initAnalyzedRibbon(ov.recent_analyzed || []);
+
   // 우측 사이드바 득점 리더
   document.getElementById('side-top-scorers').innerHTML = ov.top_scorers.slice(0, 6).map((p, i) => `
     <div class="rank-item" onclick="openPlayerDetail(${p.player_id})">
@@ -2862,4 +2865,100 @@ async function submitRecruitApply(e) {
   e.target.reset();
   closeModalEl('modal-recruit-apply');
   loadRecruitNotices();
+}
+
+
+/* ==================== 홈탭 최상단: 최근 분석 완료 경기 세로 슬라이드 띠배너 ==================== */
+let _arItems = [];
+let _arIdx = 0;
+let _arTimer = null;
+let _arPaused = false;
+
+function _arRowHeight() {
+  const vp = document.querySelector('#analyzed-ribbon .ar-viewport');
+  return vp ? vp.clientHeight || 44 : 44;
+}
+
+function _renderAnalyzedRibbonPos(instant = false) {
+  const track = document.getElementById('ar-track');
+  const counter = document.getElementById('ar-counter');
+  if (!track || !_arItems.length) return;
+  const h = _arRowHeight();
+  track.classList.toggle('no-anim', !!instant);
+  track.style.transform = `translateY(-${_arIdx * h}px)`;
+  const displayIdx = (_arIdx % _arItems.length) + 1;
+  if (counter) counter.textContent = `${displayIdx}/${_arItems.length}`;
+}
+
+function stepAnalyzedRibbon(delta = 1) {
+  if (_arItems.length <= 1) return;
+  const track = document.getElementById('ar-track');
+  if (!track) return;
+  if (delta > 0) {
+    _arIdx += 1;
+    _renderAnalyzedRibbonPos(false);
+    // 복제된 마지막(첫 항목 사본)에 도달하면 애니메이션 직후 0번으로 매끄럽게 리셋
+    if (_arIdx >= _arItems.length) {
+      setTimeout(() => {
+        _arIdx = 0;
+        _renderAnalyzedRibbonPos(true);
+      }, 500);
+    }
+  } else {
+    if (_arIdx <= 0) {
+      _arIdx = _arItems.length;
+      _renderAnalyzedRibbonPos(true);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          _arIdx = _arItems.length - 1;
+          _renderAnalyzedRibbonPos(false);
+        });
+      });
+    } else {
+      _arIdx -= 1;
+      _renderAnalyzedRibbonPos(false);
+    }
+  }
+}
+
+function initAnalyzedRibbon(items) {
+  const box = document.getElementById('analyzed-ribbon');
+  const track = document.getElementById('ar-track');
+  if (!box || !track) return;
+  if (!items || !items.length) {
+    box.style.display = 'none';
+    return;
+  }
+  _arItems = items;
+  _arIdx = 0;
+  // 매끄러운 무한 아래->위 슬라이드를 위해 첫 번째 항목을 맨 끝에 1개 복제
+  const loopList = items.length > 1 ? [...items, items[0]] : items;
+  track.innerHTML = loopList.map(g => {
+    const scoreTxt = (g.score_a || g.score_b) ? `${g.score_a}:${g.score_b}` : '';
+    return `<div class="ar-item" onclick="openGameDetail(${g.id})" title="${esc(g.tournament)} · ${esc(g.team_a)} vs ${esc(g.team_b)}">
+      <span class="ar-cat">${esc(g.category || '농구')}</span>
+      <span class="ar-match">${esc(g.team_a)} vs ${esc(g.team_b)}</span>
+      ${scoreTxt ? `<span class="ar-score">${scoreTxt}</span>` : ''}
+      <span class="ar-tour">· ${esc(g.tournament)} (${esc(g.game_date)})</span>
+      <span class="ar-ev">▶ ${g.event_count}장면</span>
+    </div>`;
+  }).join('');
+
+  box.style.display = 'flex';
+  _renderAnalyzedRibbonPos(true);
+
+  if (!box.dataset.bound) {
+    box.dataset.bound = '1';
+    box.addEventListener('mouseenter', () => { _arPaused = true; });
+    box.addEventListener('mouseleave', () => { _arPaused = false; });
+    window.addEventListener('resize', () => _renderAnalyzedRibbonPos(true));
+  }
+  if (_arTimer) clearInterval(_arTimer);
+  if (items.length > 1) {
+    _arTimer = setInterval(() => {
+      if (!_arPaused && document.visibilityState === 'visible') {
+        stepAnalyzedRibbon(1);
+      }
+    }, 3500);
+  }
 }

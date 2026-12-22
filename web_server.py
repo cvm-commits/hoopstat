@@ -518,9 +518,21 @@ def api_overview():
             """
         ).fetchall()
         players_cnt = conn.execute("SELECT COUNT(*) FROM players WHERE jersey_no NOT IN ('미상','벤치','팀')").fetchone()[0]
+        # 최근 영상 분석이 완료된 경기 TOP 12 (최신 완료 이벤트 ID 내림차순)
+        recent_rows = conn.execute(
+            """
+            SELECT e.game_id, COUNT(e.id) AS ev_cnt, MAX(e.id) AS max_eid
+            FROM events e
+            WHERE e.source = 'HoopStat AI 영상분석'
+            GROUP BY e.game_id
+            ORDER BY max_eid DESC
+            LIMIT 12
+            """
+        ).fetchall()
     except Exception:
         top_rows = []
         players_cnt = 0
+        recent_rows = []
     finally:
         conn.close()
     if top_rows:
@@ -551,6 +563,25 @@ def api_overview():
     cats = db.sort_categories({g["category"] for g in games} | {t["category"] for t in teams if t.get("category")})
     events_cnt = sum(t["event_count"] for t in tours)
 
+    games_by_id = {g["id"]: g for g in games}
+    recent_analyzed = []
+    for r in recent_rows:
+        gid = r["game_id"] if isinstance(r, dict) else r[0]
+        ev_cnt = r["ev_cnt"] if isinstance(r, dict) else r[1]
+        g = games_by_id.get(gid)
+        if g:
+            recent_analyzed.append({
+                "id": g["id"],
+                "game_date": g.get("game_date", ""),
+                "category": g.get("category", ""),
+                "tournament": g.get("tournament", ""),
+                "team_a": g.get("team_a", ""),
+                "team_b": g.get("team_b", ""),
+                "score_a": g.get("score_a", 0),
+                "score_b": g.get("score_b", 0),
+                "event_count": int(ev_cnt or 0),
+            })
+
     return _cache_set("overview", {
         "kpi": {
             "tournaments": len(tours),
@@ -560,6 +591,7 @@ def api_overview():
             "teams": len(teams),
         },
         "ticker": games[:8],
+        "recent_analyzed": recent_analyzed,
         "top_scorers": players_2026[:8],
         "filters": {
             "sidos": sidos,
