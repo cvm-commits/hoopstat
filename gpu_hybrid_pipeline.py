@@ -641,11 +641,11 @@ def run_commit_events(args):
     for e in raw_evs:
         et = str(e.get("event_type") or "")
         tm = str(e.get("team") or "미상")
-        if et in ("2PT_MAKE", "2점성공", "2점슛 성공"):
+        if et in ("2PT_MAKE", "2점", "2점성공", "2점 성공", "2점슛 성공"):
             pts_by_team[tm] += 2
-        elif et in ("3PT_MAKE", "3점성공", "3점슛 성공"):
+        elif et in ("3PT_MAKE", "3점", "3점성공", "3점 성공", "3점슛 성공"):
             pts_by_team[tm] += 3
-        elif et in ("FT_MAKE", "자유투성공", "자유투 성공"):
+        elif et in ("FT_MAKE", "자유투", "자유투성공", "자유투 성공", "1점"):
             pts_by_team[tm] += 1
     print(f"[검증] 총 {len(raw_evs)}건 이벤트 | 미상 {unk}건 ({(unk/max(len(raw_evs),1)*100):.1f}%) | 집계득점: {dict(pts_by_team)}")
 

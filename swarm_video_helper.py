@@ -727,6 +727,18 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
         et = str(ev.get("event_type") or "").strip()
         if not et:
             continue
+        et_norm = {
+            "2PT_MAKE": "2점", "2점성공": "2점", "2점 성공": "2점", "2점슛 성공": "2점",
+            "3PT_MAKE": "3점", "3점성공": "3점", "3점 성공": "3점", "3점슛 성공": "3점",
+            "FT_MAKE": "자유투", "자유투성공": "자유투", "자유투 성공": "자유투",
+            "1PT_MAKE": "1점", "1점성공": "1점", "1점 성공": "1점",
+            "2PT_MISS": "2점실패", "2점 실패": "2점실패",
+            "3PT_MISS": "3점실패", "3점 실패": "3점실패",
+            "FT_MISS": "자유투실패", "자유투 실패": "자유투실패",
+            "REB": "리바운드", "AST": "어시스트", "STL": "스틸",
+            "BLK": "블록", "TOV": "턴오버", "PF": "파울",
+        }.get(et, et)
+        et = et_norm
         key = (ts // 4, tm, jno, et)
         if key in seen:
             continue
