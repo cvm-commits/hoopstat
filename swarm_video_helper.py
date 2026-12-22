@@ -78,12 +78,18 @@ def classify_category(
     has_youth = bool(re.search(r"U[- ]?(8|9|10|11|12|13|14|15)", t_up)) or any(
         m.upper() in t_up for m in _YOUTH_MARKERS
     )
+    teams_str = f"{team_a or ''} {team_b or ''}"
+    has_elem_school = bool(re.search(r"[가-힣]{2,}(?:초교|초등학교|초)(?:\s|$|\()", teams_str))
 
     # 2. 성인 동호회 / 생활체육 / 디비전3~6
-    adult_club_re = r"(디비전\s*[3456]|생활체육|생활\s*스포츠|일반부|동호회|직장인|하늘배|성인|대학동아리|동아리)"
-    if re.search(adult_club_re, text, re.IGNORECASE):
+    # 예외: 초등학교 팀(비봉초·국원초 등)이나 유소년 클럽이 '생활체육' 대회에 출전한 경우 동호회로 덮어쓰지 않음
+    strict_adult_re = r"(디비전\s*[3456]|일반부|동호회|직장인|하늘배|성인|대학동아리)"
+    lifestyle_re = r"(생활체육|생활\s*스포츠|동아리)"
+    if re.search(strict_adult_re, text, re.IGNORECASE) and not has_elem_school:
         return "동호회"
-    if ("클럽부" in text or "클럽리그" in text) and not has_youth:
+    if re.search(lifestyle_re, text, re.IGNORECASE) and not has_elem_school and not has_youth:
+        return "동호회"
+    if ("클럽부" in text or "클럽리그" in text) and not has_youth and not has_elem_school:
         return "동호회"
 
     # 3. 유소년 세분화 (U10 / U12 / U15)
@@ -93,6 +99,10 @@ def classify_category(
         return "유소년 U12"
     if re.search(r"\bU[- ]?(13|14|15)\b|중등클럽", t_up):
         return "유소년 U15"
+
+    # 3-b. 초등학교 팀이 포함된 경기(생활체육·지역대회 포함)는 초등부로 분류
+    if has_elem_school:
+        return "초등부"
 
     # 4. 대학부
     if re.search(r"(대학부|KUSF|U-?리그|MBC배\s*전국대학)", text, re.IGNORECASE):
