@@ -518,13 +518,17 @@ def api_overview():
             """
         ).fetchall()
         players_cnt = conn.execute("SELECT COUNT(*) FROM players WHERE jersey_no NOT IN ('미상','벤치','팀')").fetchone()[0]
-        # 최근 영상 분석이 완료된 경기 TOP 12 (최신 완료 이벤트 ID 내림차순)
+        # 최근 영상 분석이 완료된 경기 TOP 12 (실제 등번호 식별 선수가 3명 이상인 정상 박스스코어 경기만)
         recent_rows = conn.execute(
             """
             SELECT e.game_id, COUNT(e.id) AS ev_cnt, MAX(e.id) AS max_eid
             FROM events e
+            JOIN players p ON p.id = e.player_id
             WHERE e.source = 'HoopStat AI 영상분석'
+              AND p.jersey_no IS NOT NULL
+              AND p.jersey_no NOT IN ('미상', '벤치', '팀', '?', '')
             GROUP BY e.game_id
+            HAVING COUNT(DISTINCT e.player_id) >= 3 AND COUNT(e.id) >= 5
             ORDER BY max_eid DESC
             LIMIT 12
             """
