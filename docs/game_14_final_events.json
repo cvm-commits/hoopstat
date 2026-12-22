@@ -1,0 +1,55 @@
+{
+  "game_id": 14,
+  "verified_range": "02:43~49:29 (Full 1Q~4Q, llm_events_sheet_1~20; final scoreboard = 성북삼성 26 : 전주LG 29)",
+  "roster": {
+    "성북삼성": {
+      "11": "이준서",
+      "12": "미상",
+      "17": "홍지호",
+      "21": "미상",
+      "30": "미상"
+    },
+    "전주LG": {
+      "2": "구본찬",
+      "7": "박도건",
+      "10": "나민혁",
+      "12": "장은찬",
+      "21": "김태양",
+      "77": "강동우"
+    }
+  },
+  "events": [
+    {"timestamp_sec": 260, "quarter": "1Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "FT_MAKE", "memo": "스코어보드 0:0 -> 1:2 (성북삼성 1점, sheet1 #8)"},
+    {"timestamp_sec": 268, "quarter": "1Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 0:0 -> 1:2 (전주LG 2점, sheet1 #8)"},
+    {"timestamp_sec": 344, "quarter": "1Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "FT_MAKE", "memo": "스코어보드 1:2 -> 2:2 (성북삼성 자유투 1점, sheet2 #9)"},
+    {"timestamp_sec": 351, "quarter": "1Q", "team": "전주LG", "jersey_no": "12", "player_name": "장은찬", "event_type": "FT_MAKE", "memo": "스코어보드 2:2 -> 2:3 (전주LG 자유투 1점, sheet2 #9/#10 near_group=18)"},
+    {"timestamp_sec": 453, "quarter": "1Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 2:3 -> 4:3 (성북삼성 2점, sheet2 #16)"},
+    {"timestamp_sec": 517, "quarter": "1Q", "team": "전주LG", "jersey_no": "미상", "event_type": "FT_MAKE", "memo": "스코어보드 4:3 -> 4:4 (전주LG 1점, sheet3 #21)"},
+    {"timestamp_sec": 538, "quarter": "1Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 4:4 -> 4:6 (전주LG 2점, sheet3 #23)"},
+    {"timestamp_sec": 604, "quarter": "1Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 4:6 -> 6:6 (성북삼성 2점, sheet4 #26)"},
+    {"timestamp_sec": 630, "quarter": "1Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "FT_MAKE", "memo": "스코어보드 6:6 -> 7:8 (성북삼성 1점, sheet4 #29)"},
+    {"timestamp_sec": 633, "quarter": "1Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 6:6 -> 7:8 (전주LG 2점, sheet4 #29)"},
+    {"timestamp_sec": 674, "quarter": "1Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 7:8 -> 7:10 (전주LG 2점, sheet4 #30)"},
+    {"timestamp_sec": 756, "quarter": "1Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 7:10 -> 9:10 (성북삼성 2점, sheet4 #32, 1Q 종료 9:10)"},
+    {"timestamp_sec": 1222, "quarter": "2Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 9:10 -> 11:10 (성북삼성 2점, sheet7 #50)"},
+    {"timestamp_sec": 1352, "quarter": "2Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 11:10 -> 11:12 (전주LG 2점, sheet8 #59)"},
+    {"timestamp_sec": 1418, "quarter": "2Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 11:12 -> 11:14 (전주LG 2점, sheet9 #65, 2Q 종료 11:14)"},
+    {"timestamp_sec": 1667, "quarter": "3Q", "team": "성북삼성", "jersey_no": "12", "event_type": "2PT_MAKE", "memo": "스코어보드 11:14 -> 13:14 (성북삼성 2점, sheet9 #69/#71 near_group=8)"},
+    {"timestamp_sec": 1789, "quarter": "3Q", "team": "성북삼성", "jersey_no": "17", "player_name": "홍지호", "event_type": "FT_MAKE", "memo": "스코어보드 13:14 -> 14:14 (성북삼성 자유투 1점, sheet10 #76/#78 near_group=1)"},
+    {"timestamp_sec": 1804, "quarter": "3Q", "team": "전주LG", "jersey_no": "12", "player_name": "장은찬", "event_type": "2PT_MAKE", "memo": "스코어보드 14:14 -> 14:16 (전주LG 2점, sheet10 #75/#80 near_group=3)"},
+    {"timestamp_sec": 1865, "quarter": "3Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 14:16 -> 16:16 (성북삼성 2점, sheet11 #83)"},
+    {"timestamp_sec": 1897, "quarter": "3Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 16:16 -> 18:16 (성북삼성 2점, sheet11 #88)"},
+    {"timestamp_sec": 1943, "quarter": "3Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 18:16 -> 20:16 (성북삼성 2점, sheet12 #92)"},
+    {"timestamp_sec": 2010, "quarter": "3Q", "team": "전주LG", "jersey_no": "21", "player_name": "김태양", "event_type": "2PT_MAKE", "memo": "스코어보드 20:16 -> 20:18 (전주LG 2점, sheet12 #94/#96 near_group=13)"},
+    {"timestamp_sec": 2116, "quarter": "3Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 20:18 -> 22:18 (성북삼성 2점, sheet14 #105)"},
+    {"timestamp_sec": 2121, "quarter": "3Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 22:18 -> 22:20 (전주LG 2점, sheet14 #105, 3Q 종료 22:20)"},
+    {"timestamp_sec": 2388, "quarter": "4Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 22:20 -> 22:22 (전주LG 2점, sheet15 #120)"},
+    {"timestamp_sec": 2393, "quarter": "4Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "FT_MAKE", "memo": "스코어보드 22:22 -> 23:22 (성북삼성 자유투 1점, sheet15 #120)"},
+    {"timestamp_sec": 2481, "quarter": "4Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 23:22 -> 23:24 (전주LG 2점, sheet16 #126)"},
+    {"timestamp_sec": 2560, "quarter": "4Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "FT_MAKE", "memo": "스코어보드 23:24 -> 24:24 (성북삼성 자유투 1점, sheet17 #129)"},
+    {"timestamp_sec": 2564, "quarter": "4Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 24:24 -> 24:26 (전주LG 2점, sheet17 #129)"},
+    {"timestamp_sec": 2577, "quarter": "4Q", "team": "전주LG", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 24:26 -> 24:28 (전주LG 2점, sheet17 #131)"},
+    {"timestamp_sec": 2788, "quarter": "4Q", "team": "전주LG", "jersey_no": "12", "player_name": "장은찬", "event_type": "FT_MAKE", "memo": "스코어보드 24:28 -> 24:29 (전주LG 자유투 1점, sheet18 #137/#139 near_group=28)"},
+    {"timestamp_sec": 2947, "quarter": "4Q", "team": "성북삼성", "jersey_no": "미상", "event_type": "2PT_MAKE", "memo": "스코어보드 24:29 -> 26:29 (성북삼성 2점, sheet20 #153, 경기 종료 26:29)"}
+  ]
+}

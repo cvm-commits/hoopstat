@@ -143,16 +143,11 @@ class ParseqJerseyOCR:
                 if str(DEFAULT_GH3_REPO) not in sys.path:
                     sys.path.insert(0, str(DEFAULT_GH3_REPO))
                 try:
-                    self.model = torch.hub.load("baudm/parseq", "parseq", pretrained=False, trust_repo=True)
-                    state = torch.load(str(ckpt), map_location="cpu", weights_only=False)
-                    if isinstance(state, dict) and "state_dict" in state:
-                        state = {k.replace("model.", ""): v for k, v in state["state_dict"].items()}
-                    self.model.load_state_dict(state, strict=False)
-                    self.model = self.model.eval().to(self.device)
-                    print(f"[GH-3 OCR] Parseq 로드 완료 (device={self.device})")
+                    self.model = torch.hub.load("baudm/parseq", "parseq", pretrained=True, trust_repo=True).eval().to(self.device)
+                    print(f"[GH-3 OCR] Parseq pretrained 로드 완료 (device={self.device})")
                     return
                 except Exception as e:
-                    print(f"[GH-3 OCR] 로컬 state_dict 로드 실패({e}) -> hub 기본 모델 시도")
+                    print(f"[GH-3 OCR] hub pretrained 로드 실패({e}) -> 로컬 가중치 폴백 시도")
             self.model = torch.hub.load("baudm/parseq", "parseq", pretrained=True, trust_repo=True).eval().to(self.device)
             print(f"[GH-3 OCR] Parseq hub 모델 로드 완료 (device={self.device})")
         except Exception as e:
@@ -257,16 +252,23 @@ def build_team_balanced_roster_sheets(merged_players: list[dict], out_dir: Path,
     return sheet_paths
 
 
-def build_event_candidate_sheets(video_path: Path, candidates: list[dict], out_dir: Path, max_events: int = 80) -> list[str]:
+def build_event_candidate_sheets(
+    video_path: Path,
+    candidates: list[dict],
+    out_dir: Path,
+    max_events: int = 250,
+    group_map: dict[int, dict] | None = None,
+) -> list[str]:
     """
-    슛/득점/리바운드 후보 타임스탬프 전후 5프레임([-2.5s, -1.0s, 0s, +1.0s, +2.0s])을
-    고화질 5열 시트로 뽑아 LLM이 골/노골·득점자·어시스트를 최종 판정하게 한다.
+    슛/득점/리바운드 후보 타임스탬프 전후 6프레임([-2.0s, -1.0s, -0.3s, +0.3s, +1.0s, +2.0s])을
+    고화질 6열 시트로 뽑고, 왼쪽에 슈터 후보(near_group) 상체 크롭을 붙여 LLM이 골/노골·득점자를 최종 판정하게 한다.
     """
     if not candidates:
         return []
     cap = cv2.VideoCapture(str(video_path))
     # Claude/Codex 교차검증 반영: 림 통과 순간(0초 전후 0.3초)을 고밀도 캡처하는 6프레임 시트
     offsets = [-2.0, -1.0, -0.3, 0.3, 1.0, 2.0]
+    crop_w = 110
     cell_w, cell_h = 280, 165
     per_sheet = 8
     selected = candidates[:max_events]
@@ -274,22 +276,31 @@ def build_event_candidate_sheets(video_path: Path, candidates: list[dict], out_d
 
     for s_idx in range(0, len(selected), per_sheet):
         chunk = selected[s_idx:s_idx + per_sheet]
-        canvas = Image.new("RGB", (len(offsets) * cell_w, len(chunk) * cell_h), (18, 18, 22))
+        canvas = Image.new("RGB", (crop_w + len(offsets) * cell_w, len(chunk) * cell_h), (18, 18, 22))
         draw = ImageDraw.Draw(canvas)
         for r_idx, ev in enumerate(chunk):
             y0 = r_idx * cell_h
             ts0 = ev["timestamp_sec"]
+            # 왼쪽 패널: 슈터 후보(near_group) 베스트 상체 크롭
+            gid = ev.get("near_group_id")
+            ginfo = group_map.get(gid) if (group_map and gid) else None
+            if ginfo and ginfo.get("best_crops"):
+                _q, _ts, bgr = ginfo["best_crops"][0]
+                pil_c = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+                pil_c.thumbnail((crop_w - 8, cell_h - 26))
+                canvas.paste(pil_c, (4, y0 + 22))
             for c_idx, off in enumerate(offsets):
                 t = max(0.0, ts0 + off)
                 cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
                 ret, frame = cap.read()
                 if ret:
                     rgb = cv2.cvtColor(cv2.resize(frame, (cell_w - 4, cell_h - 22)), cv2.COLOR_BGR2RGB)
-                    canvas.paste(Image.fromarray(rgb), (c_idx * cell_w + 2, y0 + 20))
+                    canvas.paste(Image.fromarray(rgb), (crop_w + c_idx * cell_w + 2, y0 + 20))
             mm, ss = divmod(int(ts0), 60)
+            ocr_tag = f" OCR=#{ev.get('near_ocr_jersey')}" if ev.get("near_ocr_jersey") else ""
             draw.text(
                 (8, y0 + 2),
-                f"#{s_idx + r_idx + 1} [{mm:02d}:{ss:02d}] {ev['trigger']} | near_group={ev.get('near_group_id')} | rim_dist={ev.get('rim_ball_dist')}",
+                f"#{s_idx + r_idx + 1} [{mm:02d}:{ss:02d}] {ev['trigger']} | near_group={gid}{ocr_tag} | rim_dist={ev.get('rim_ball_dist')}",
                 fill=(255, 225, 90),
             )
         sp = out_dir / f"llm_events_sheet_{s_idx // per_sheet + 1}.jpg"
@@ -333,6 +344,7 @@ def run_hybrid_analysis(args):
     track_last_pos = {}  # tid -> (ts, cx, cy)
 
     raw_triggers = []  # (ts, trigger_type, rim_dist, near_tid)
+    recent_rim_shooters = []  # (ts, near_tid, dist) — 스코어보드 변화 직전 6초 룩백용
     prev_sb_gray = None
     last_rim_trigger_ts = -999.0
     last_sb_trigger_ts = -999.0
@@ -369,7 +381,15 @@ def run_hybrid_analysis(args):
             diff = float(np.abs(sb_small.astype(np.float32) - prev_sb_gray.astype(np.float32)).mean())
             if diff > 14.0 and (ts_sec - last_sb_trigger_ts) >= 5.0:
                 last_sb_trigger_ts = ts_sec
-                raw_triggers.append((ts_sec, "scoreboard_change", None, None))
+                # 직전 6초 이내 공-림 근접 슈터 룩백 연결
+                sb_near_tid = None
+                sb_dist = None
+                for r_ts, r_tid, r_dist in reversed(recent_rim_shooters):
+                    if 0.0 <= (ts_sec - r_ts) <= 6.0 and r_tid is not None:
+                        sb_near_tid = r_tid
+                        sb_dist = r_dist
+                        break
+                raw_triggers.append((ts_sec, "scoreboard_change", sb_dist, sb_near_tid))
         prev_sb_gray = sb_small
 
         # 3) 탐지용 프레임은 하단 15% 스코어보드 마스킹
@@ -461,6 +481,9 @@ def run_hybrid_analysis(args):
                 if active_players:
                     near_tid = min(active_players, key=lambda p: np.hypot(p[1] - best_rim[0], p[2] - best_rim[1]))[0]
                 raw_triggers.append((ts_sec, "rim_ball_near", round(best_dist, 1), near_tid))
+                recent_rim_shooters.append((ts_sec, near_tid, round(best_dist, 1)))
+                if len(recent_rim_shooters) > 30:
+                    recent_rim_shooters.pop(0)
 
         if processed % 300 == 0:
             print(
@@ -525,7 +548,8 @@ def run_hybrid_analysis(args):
 
     merged_list = sorted(merged_groups.values(), key=lambda x: x["frames_seen"], reverse=True)
 
-    # 9) 근접 중복 트리거 병합 (5초 이내) + 대표 시트 생성
+    # 9) 근접 중복 트리거 병합 (4.5초 이내) + 대표 시트 생성
+    group_map = {g["group_id"]: g for g in merged_list}
     raw_triggers.sort(key=lambda x: x[0])
     event_candidates = []
     for ts, trig, dist, near_tid in raw_triggers:
@@ -533,18 +557,25 @@ def run_hybrid_analysis(args):
             if trig == "rim_ball_near" and event_candidates[-1]["trigger"] == "scoreboard_change":
                 event_candidates[-1]["trigger"] = "rim_ball+scoreboard"
                 event_candidates[-1]["rim_ball_dist"] = dist
+            if near_tid is not None and event_candidates[-1]["near_track_id"] is None:
+                gid = tid_to_group.get(near_tid)
+                event_candidates[-1]["near_track_id"] = near_tid
+                event_candidates[-1]["near_group_id"] = gid
+                event_candidates[-1]["near_ocr_jersey"] = group_map[gid]["ocr_jersey"] if gid in group_map else None
             continue
+        gid = tid_to_group.get(near_tid) if near_tid else None
         event_candidates.append({
             "timestamp_sec": round(ts, 1),
             "mmss": f"{int(ts)//60:02d}:{int(ts)%60:02d}",
             "trigger": trig,
             "rim_ball_dist": dist,
             "near_track_id": near_tid,
-            "near_group_id": tid_to_group.get(near_tid) if near_tid else None,
+            "near_group_id": gid,
+            "near_ocr_jersey": group_map[gid]["ocr_jersey"] if gid in group_map else None,
         })
 
     roster_sheets = build_team_balanced_roster_sheets(merged_list, out_dir)
-    event_sheets = build_event_candidate_sheets(video_path, event_candidates, out_dir)
+    event_sheets = build_event_candidate_sheets(video_path, event_candidates, out_dir, max_events=250, group_map=group_map)
 
     # 10) swarm_video_helper.py commit 호환 meta.json + 결과 요약 저장
     meta_for_commit = {
