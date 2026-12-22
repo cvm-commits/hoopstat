@@ -622,6 +622,25 @@ def run_commit_events(args):
         print("[DRY-RUN] DB에는 적재하지 않았습니다. 실제 적재하려면 --dry-run 을 빼고 실행하세요.")
         return
 
+    if args.replace_existing:
+        import datetime
+        import psycopg2
+        from prototype_pose_track import DEFAULT_DSN
+
+        conn = psycopg2.connect(DEFAULT_DSN)
+        c = conn.cursor()
+        c.execute(
+            "SELECT id, player_id, event_type, points, timestamp_sec, memo, source FROM events WHERE game_id=%s AND source='HoopStat AI 영상분석'",
+            (args.game_id,),
+        )
+        old_rows = c.fetchall()
+        bak_path = out_dir / f"events_backup_{datetime.date.today().strftime('%Y%m%d')}.json"
+        bak_path.write_text(json.dumps(old_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+        c.execute("DELETE FROM events WHERE game_id=%s AND source='HoopStat AI 영상분석'", (args.game_id,))
+        conn.commit()
+        conn.close()
+        print(f"[백업·교체] 기존 AI 이벤트 {len(old_rows)}건 백업({bak_path.name}) 후 삭제 완료")
+
     cmd = [
         sys.executable, "swarm_video_helper.py", "commit",
         "--meta", str(meta_path),
@@ -630,6 +649,7 @@ def run_commit_events(args):
     ]
     print("[DB 적재 실행]", " ".join(cmd))
     subprocess.run(cmd, check=True)
+    print(f"[라이브 반영 완료] https://hoopstat.web.app/#game/{args.game_id}")
 
 
 def main():
@@ -642,6 +662,7 @@ def main():
     parser.add_argument("--no-cookies", action="store_true", help="Firefox 쿠키 사용 안 함")
     parser.add_argument("--skip-rfdetr", action="store_true", help="HF-2 RF-DETR 생략")
     parser.add_argument("--commit-events", type=str, default=None, help="최종 events.json을 Cloud SQL에 적재")
+    parser.add_argument("--replace-existing", action="store_true", help="기존 AI 분석 이벤트를 백업·삭제 후 깔끔하게 교체 적재")
     parser.add_argument("--dry-run", action="store_true", help="DB 적재 전 모의 검증만 수행")
     args = parser.parse_args()
 
