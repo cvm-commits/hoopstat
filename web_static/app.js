@@ -393,14 +393,17 @@ async function initApp() {
     </div>
   `).join('');
 
-  // 초기 히스토리 기준점 설정 + 공유 링크(?player_id=XX) / URL 해시(#game/ID, #player/ID, #rankings/sub) 복원
-  navReplace({ view: 'games', gameId: null, playerId: null, rankSub: 'players' });
+  // 초기 히스토리 기준점 설정 전에 원본 URL 해시/쿼리 파라미터를 먼저 보존!
   const urlParams = new URLSearchParams(window.location.search);
   const qpPid = urlParams.get('player_id');
+  const qpGid = urlParams.get('game_id');
   const hash = (window.location.hash || '').replace(/^#/, '');
+  navReplace({ view: 'games', gameId: null, playerId: null, rankSub: 'players' });
   await gamesPromise;
   if (qpPid && /^\d+$/.test(qpPid)) {
     openPlayerDetail(parseInt(qpPid, 10));
+  } else if (qpGid && /^\d+$/.test(qpGid)) {
+    openGameDetail(parseInt(qpGid, 10));
   } else if (hash.startsWith('game/')) {
     const gid = parseInt(hash.split('/')[1], 10);
     if (gid) openGameDetail(gid);
