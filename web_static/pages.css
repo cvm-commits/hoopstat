@@ -1,0 +1,146 @@
+/* HoopStat 독립 페이지 공용 스타일: /login · /signup · /privacy · /terms · /request-removal */
+:root {
+  /* 메인 화면(styles.css)의 다크 테마와 같은 색을 쓴다 */
+  color-scheme: dark;
+  --bg: #08090C;
+  --surface: #101216;
+  --surface-sub: #161920;
+  --ink: #F4F5F7;
+  --ink-2: #B4BAC4;
+  --ink-3: #8A919E;
+  --line: rgba(255, 255, 255, 0.10);
+  --line-strong: rgba(255, 255, 255, 0.18);
+  --accent: #E86C2C;
+  --accent-hover: #F27B3B;
+  --accent-soft: rgba(232, 108, 44, 0.14);
+  --orange: #E86C2C;
+  --link: #8AB4FF;
+  --danger: #FF8A8A;
+  --danger-soft: rgba(255, 107, 107, 0.12);
+  --ok: #5FD9A0;
+  --ok-soft: rgba(62, 207, 142, 0.12);
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; min-height: 100%;
+  background: var(--bg); color: var(--ink);
+  font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif;
+  -webkit-font-smoothing: antialiased; letter-spacing: -0.015em; line-height: 1.6;
+}
+a { color: var(--link); }
+[hidden] { display: none !important; }
+
+.pg-top {
+  background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.pg-top-inner {
+  max-width: 960px; margin: 0 auto; padding: 0 20px; height: 62px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.pg-brand { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; color: var(--ink); }
+.pg-brand-name { font: italic 900 24px Arial, sans-serif; letter-spacing: -1.4px; }
+.pg-brand-name em { color: var(--accent); font-style: inherit; }
+.doc { color: var(--ink-2); }
+.doc h1, .doc h2, .doc strong, .doc th { color: var(--ink); }
+.pg-top-links { display: flex; gap: 14px; font-size: 13.5px; font-weight: 700; }
+.pg-top-links a { color: var(--ink-2); text-decoration: none; }
+.pg-top-links a:hover { color: var(--ink); }
+
+.pg-foot {
+  max-width: 960px; margin: 0 auto; padding: 22px 20px 40px; text-align: center;
+  color: var(--ink-3); font-size: 12.5px;
+}
+.pg-foot a { color: var(--ink-2); text-decoration: none; margin: 0 6px; font-weight: 600; }
+.pg-foot a:hover { color: var(--ink); text-decoration: underline; }
+
+/* ---------- 로그인 · 회원가입 · 비밀번호 찾기 ---------- */
+.auth-wrap { max-width: 460px; margin: 0 auto; padding: 34px 16px 12px; }
+.auth-card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
+  padding: 26px 24px 24px;
+}
+.auth-title { margin: 0 0 4px; font-size: 22px; font-weight: 900; letter-spacing: -.04em; }
+.auth-sub { margin: 0 0 18px; color: var(--ink-3); font-size: 13.5px; }
+.auth-tabs {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+  background: var(--bg); border-radius: 12px; padding: 4px; margin-bottom: 20px;
+}
+.auth-tab {
+  height: 40px; border: 0; border-radius: 9px; background: transparent; color: var(--ink-3);
+  font: inherit; font-size: 14px; font-weight: 800; cursor: pointer;
+}
+.auth-tab[aria-selected="true"] { background: var(--surface-sub); color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+.auth-tab:focus-visible, .btn:focus-visible, .fld input:focus-visible, .fld select:focus-visible, .fld textarea:focus-visible {
+  outline: 3px solid rgba(138, 180, 255, .55); outline-offset: 1px;
+}
+
+.fld { margin-bottom: 14px; }
+.fld label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 800; color: var(--ink-2); }
+.fld .req { color: var(--orange); }
+.fld input, .fld select, .fld textarea {
+  width: 100%; height: 46px; padding: 0 13px; border: 1px solid var(--line-strong); border-radius: 10px;
+  background: var(--bg); color: var(--ink); font: inherit; font-size: 15px;
+}
+.fld textarea { height: auto; min-height: 120px; padding: 11px 13px; resize: vertical; line-height: 1.55; }
+.fld input:focus, .fld select:focus, .fld textarea:focus { border-color: var(--link); }
+.fld input::placeholder, .fld textarea::placeholder { color: #6B7280; }
+.fld .hint { margin-top: 5px; font-size: 12px; color: var(--ink-3); }
+.fld-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+.agree {
+  display: flex; gap: 10px; align-items: flex-start; padding: 11px 12px; margin-bottom: 8px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface-sub); font-size: 13.5px; cursor: pointer;
+}
+.agree input { width: 18px; height: 18px; margin: 2px 0 0; flex-shrink: 0; accent-color: var(--accent); }
+.agree strong { color: var(--ink); }
+.agree.invalid { border-color: var(--danger); background: var(--danger-soft); }
+.agree small { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 48px; padding: 0 18px; border: 0; border-radius: 11px;
+  background: var(--accent); color: #08090C; font: inherit; font-size: 15.5px; font-weight: 800; cursor: pointer; text-decoration: none;
+}
+.btn:hover { background: var(--accent-hover); }
+.btn[disabled] { opacity: .6; cursor: progress; }
+.btn-block { width: 100%; margin-top: 8px; }
+.btn-ghost { background: var(--surface-sub); color: var(--ink); border: 1px solid var(--line-strong); }
+.btn-ghost:hover { background: #1E222B; }
+.linkish { background: none; border: 0; padding: 0; color: var(--link); font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; text-decoration: underline; }
+
+.msg { margin: 0 0 14px; padding: 11px 13px; border-radius: 10px; font-size: 13.5px; font-weight: 600; white-space: pre-line; }
+.msg-err { background: var(--danger-soft); color: var(--danger); border: 1px solid rgba(255, 107, 107, 0.4); }
+.msg-ok { background: var(--ok-soft); color: var(--ok); border: 1px solid rgba(62, 207, 142, 0.4); }
+.msg-info { background: rgba(138, 180, 255, 0.10); color: #C9DBFF; border: 1px solid rgba(138, 180, 255, 0.35); }
+.auth-alt { margin-top: 16px; text-align: center; font-size: 13.5px; color: var(--ink-3); }
+.step-tag { display: inline-block; margin-bottom: 8px; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: #FDBA74; font-size: 12px; font-weight: 800; }
+
+/* ---------- 약관 · 개인정보처리방침 문서 ---------- */
+.doc-wrap { max-width: 820px; margin: 0 auto; padding: 30px 16px 8px; }
+.doc {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 34px 36px;
+  font-size: 15px; line-height: 1.8; word-break: keep-all; overflow-wrap: anywhere;
+}
+.doc h1 { margin: 0 0 6px; font-size: 27px; font-weight: 900; letter-spacing: -.04em; line-height: 1.3; }
+.doc .doc-meta { margin: 0 0 22px; color: var(--ink-3); font-size: 13px; }
+.doc h2 { margin: 30px 0 8px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 18px; font-weight: 800; }
+.doc p { margin: 8px 0; }
+.doc ul, .doc ol { margin: 8px 0; padding-left: 22px; }
+.doc li { margin: 4px 0; }
+.doc table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
+.doc th, .doc td { border: 1px solid var(--line); padding: 9px 11px; text-align: left; vertical-align: top; }
+.doc th { background: var(--surface-sub); font-weight: 800; white-space: nowrap; }
+.doc .callout {
+  margin: 16px 0; padding: 14px 16px; border-radius: 12px; background: var(--accent-soft); border: 1px solid rgba(232, 108, 44, 0.4); font-size: 14.5px;
+}
+.doc .table-scroll { overflow-x: auto; }
+
+@media (max-width: 560px) {
+  .auth-wrap { padding-top: 20px; }
+  .auth-card { padding: 22px 18px; border-radius: 16px; }
+  .fld-row { grid-template-columns: 1fr; gap: 0; }
+  .doc { padding: 24px 18px; font-size: 14.5px; }
+  .doc h1 { font-size: 23px; }
+  .pg-top-links { gap: 10px; font-size: 12.5px; }
+  .pg-brand-name { font-size: 21px; }
+}

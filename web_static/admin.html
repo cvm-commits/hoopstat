@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<title>HoopStat 관리자</title>
+<meta name="theme-color" content="#0b1220">
+<link rel="icon" type="image/svg+xml" href="/static/icons/app-icon.svg">
+<style>
+  :root {
+    --bg: #0b1220; --panel: #131c2e; --panel-2: #18233a; --line: #26324a; --line-2: #34435f;
+    --ink: #f5f7fa; --ink-2: #c3ccdb; --ink-3: #8b97ad;
+    --accent: #E86C2C; --accent-hover: #f58242; --blue: #5b8cff;
+    --ok: #3ecf8e; --warn: #f5b942; --danger: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink);
+    font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif;
+    font-size: 14.5px; line-height: 1.55; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  [hidden] { display: none !important; }
+  a { color: var(--blue); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+  /* 로그인 */
+  .login { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+  .login-card { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 30px 26px; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .brand-name { font: italic 900 23px Arial, sans-serif; letter-spacing: -1.2px; }
+  .brand-name em { color: var(--accent); font-style: inherit; }
+  .brand-tag { font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: var(--ink-3); border: 1px solid var(--line-2); border-radius: 6px; padding: 2px 7px; }
+  .login h1 { margin: 0 0 4px; font-size: 19px; }
+  .login p { margin: 0 0 18px; color: var(--ink-3); font-size: 13px; }
+
+  .inp, .sel, .ta { width: 100%; height: 42px; padding: 0 12px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 9px; }
+  .ta { height: auto; min-height: 76px; padding: 9px 12px; resize: vertical; line-height: 1.5; }
+  .inp:focus, .sel:focus, .ta:focus { border-color: var(--blue); outline: 0; }
+  .sel { padding-right: 6px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 40px; padding: 0 15px; border: 1px solid transparent;
+    border-radius: 9px; background: var(--accent); color: #08090C; font-weight: 800; cursor: pointer; white-space: nowrap; text-decoration: none; }
+  .btn:hover { background: var(--accent-hover); }
+  .btn[disabled] { opacity: .55; cursor: progress; }
+  .btn-ghost { background: transparent; color: var(--ink-2); border-color: var(--line-2); font-weight: 700; }
+  .btn-ghost:hover { background: var(--panel-2); color: var(--ink); }
+  .btn-sm { height: 34px; padding: 0 11px; font-size: 13px; }
+  .btn-block { width: 100%; height: 46px; margin-top: 12px; font-size: 15px; }
+  .err { margin-top: 12px; color: var(--danger); font-size: 13px; font-weight: 600; min-height: 20px; }
+
+  /* 레이아웃 */
+  .top { position: sticky; top: 0; z-index: 20; background: rgba(11, 18, 32, .94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  .top-in { max-width: 1240px; margin: 0 auto; padding: 0 18px; height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .top .brand { margin: 0; }
+  .top-actions { display: flex; align-items: center; gap: 8px; }
+  .tabs { max-width: 1240px; margin: 0 auto; padding: 0 12px; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { position: relative; flex-shrink: 0; height: 46px; padding: 0 14px; border: 0; background: none; color: var(--ink-3); font-weight: 700; cursor: pointer; border-bottom: 3px solid transparent; }
+  .tab:hover { color: var(--ink); }
+  .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+  .badge { display: inline-block; min-width: 19px; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #08090C; font-size: 11.5px; font-weight: 900; line-height: 19px; text-align: center; }
+  main { max-width: 1240px; margin: 0 auto; padding: 22px 18px 70px; }
+  h2 { margin: 0 0 4px; font-size: 20px; letter-spacing: -.03em; }
+  .sub { margin: 0 0 18px; color: var(--ink-3); font-size: 13.5px; }
+  h3 { margin: 26px 0 10px; font-size: 15.5px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .bar .inp { flex: 1; min-width: 200px; max-width: 420px; }
+  .bar .sel { width: auto; min-width: 120px; }
+  .grow { flex: 1; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 12px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 15px 16px; }
+  .stat-label { color: var(--ink-3); font-size: 12.5px; font-weight: 700; }
+  .stat-num { margin-top: 4px; font-size: 27px; font-weight: 900; letter-spacing: -.03em; }
+  .stat.todo { border-color: #6b4423; background: #1d1a1c; }
+  .stat.todo .stat-num { color: var(--accent); }
+  .stat.link { cursor: pointer; text-align: left; width: 100%; }
+  .stat.link:hover { border-color: var(--line-2); background: var(--panel-2); }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .panel-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+  .panel-title { font-weight: 800; font-size: 15px; overflow-wrap: anywhere; }
+  .meta { color: var(--ink-3); font-size: 12.5px; overflow-wrap: anywhere; }
+  .body-text { margin: 8px 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); font-size: 14px; }
+  .kv { display: grid; grid-template-columns: 96px 1fr; gap: 4px 10px; margin: 8px 0; font-size: 13.5px; }
+  .kv dt { color: var(--ink-3); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  .row .sel { width: auto; min-width: 118px; height: 36px; }
+  .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 800; border: 1px solid var(--line-2); color: var(--ink-2); white-space: nowrap; }
+  .pill.s-new { color: var(--accent); border-color: #7a4a25; background: #24190f; }
+  .pill.s-ok { color: var(--ok); border-color: #1f5b43; background: #0f2019; }
+  .pill.s-no { color: var(--ink-3); }
+  .pill.s-mid { color: var(--warn); border-color: #6b5420; background: #211b0d; }
+
+  .tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--ink-3); font-size: 12px; font-weight: 800; white-space: nowrap; background: var(--panel-2); }
+  tr:last-child td { border-bottom: 0; }
+  td .inp { height: 36px; min-width: 110px; }
+  td .inp.jersey { width: 76px; min-width: 76px; text-align: center; }
+  td.nowrap, th.nowrap { white-space: nowrap; }
+  .empty { padding: 34px 16px; text-align: center; color: var(--ink-3); border: 1px dashed var(--line-2); border-radius: 14px; }
+  .notice { margin: 0 0 14px; padding: 11px 14px; border-radius: 10px; font-size: 13.5px; border: 1px solid #6b5420; background: #211b0d; color: #f3d48a; }
+  .notice.danger { border-color: #7a2b2b; background: #251213; color: #ffb4b4; }
+  .codebox { margin-top: 10px; padding: 14px; border: 1px solid #1f5b43; background: #0f2019; border-radius: 12px; }
+  .code { font: 900 30px/1.2 Consolas, 'Courier New', monospace; letter-spacing: 6px; color: var(--ok); user-select: all; }
+  .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 11px 18px; border-radius: 11px;
+    background: #f5f7fa; color: #0b1220; font-weight: 700; font-size: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.45); z-index: 50; }
+  .toast.bad { background: #ffdede; color: #7a1414; }
+
+  @media (max-width: 640px) {
+    main { padding: 16px 12px 60px; }
+    .top-in { padding: 0 12px; }
+    .brand-tag { display: none; }
+    .stat-num { font-size: 23px; }
+    .kv { grid-template-columns: 82px 1fr; }
+  }
+</style>
+</head>
+<body>
+
+  <!-- PIN 로그인 -->
+  <section class="login" id="login-view">
+    <form class="login-card" id="login-form" autocomplete="off">
+      <div class="brand">
+        <svg width="32" height="32" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="#E86C2C"/><path d="M6 32L34 8M8 6Q25 19 32 34M2 17Q17 20 16 2M38 23Q22 21 24 38" fill="none" stroke="#08090C" stroke-width="2.5"/></svg>
+        <span class="brand-name">Hoop<em>Stat</em></span><span class="brand-tag">ADMIN</span>
+      </div>
+      <h1>관리자 로그인</h1>
+      <p>관리자 PIN을 입력해 주세요. PIN은 이 브라우저 탭을 닫으면 지워집니다.</p>
+      <label for="pin-input" class="meta">관리자 PIN</label>
+      <input class="inp" id="pin-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required style="margin-top:6px;">
+      <button class="btn btn-block" type="submit" id="login-btn">로그인</button>
+      <div class="err" id="login-err" role="alert"></div>
+      <p style="margin:14px 0 0;"><a href="/">← HoopStat 홈으로</a></p>
+    </form>
+  </section>
+
+  <!-- 대시보드 -->
+  <div id="app-view" hidden>
+    <header class="top">
+      <div class="top-in">
+        <div class="brand">
+          <svg width="30" height="30" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="#E86C2C"/><path d="M6 32L34 8M8 6Q25 19 32 34M2 17Q17 20 16 2M38 23Q22 21 24 38" fill="none" stroke="#08090C" stroke-width="2.5"/></svg>
+          <span class="brand-name">Hoop<em>Stat</em></span><span class="brand-tag">ADMIN</span>
+        </div>
+        <div class="top-actions">
+          <a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener">사이트 열기</a>
+          <button class="btn btn-ghost btn-sm" type="button" id="logout-btn">로그아웃</button>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="관리 메뉴">
+        <button class="tab" type="button" role="tab" data-tab="overview" aria-selected="true">대시보드</button>
+        <button class="tab" type="button" role="tab" data-tab="players" aria-selected="false">선수 실명·등번호</button>
+        <button class="tab" type="button" role="tab" data-tab="inbox" aria-selected="false">대회 신청·문의<span class="badge" id="badge-inbox" hidden></span></button>
+        <button class="tab" type="button" role="tab" data-tab="removal" aria-selected="false">정정·삭제 요청<span class="badge" id="badge-removal" hidden></span></button>
+        <button class="tab" type="button" role="tab" data-tab="users" aria-selected="false">회원<span class="badge" id="badge-users" hidden></span></button>
+      </nav>
+    </header>
+
+    <main>
+      <!-- 1. 대시보드 개요 -->
+      <section id="tab-overview" role="tabpanel">
+        <h2>대시보드</h2>
+        <p class="sub" id="ov-sub">서비스 현황과 처리할 일을 한눈에 봅니다.</p>
+        <div id="ov-notices"></div>
+        <div class="cards" id="ov-cards"></div>
+        <h3>바로 실행</h3>
+        <div class="panel">
+          <div class="row" style="margin-top:0;">
+            <button class="btn" type="button" id="btn-cache">라이브 캐시 즉시 갱신</button>
+            <button class="btn btn-ghost" type="button" id="btn-sync">일정 동기화</button>
+            <button class="btn btn-ghost" type="button" id="btn-reload">현황 새로고침</button>
+          </div>
+          <p class="meta" style="margin:10px 0 0;">
+            <strong>라이브 캐시 즉시 갱신</strong>: 방금 고친 기록·이름이 화면에 바로 보이도록 서버에 기억해 둔 응답을 비우고 다시 계산합니다(10초 안팎).<br>
+            <strong>일정 동기화</strong>: 협회·KBL 유소년·유튜브 예정 중계 일정을 지금 다시 가져옵니다. 1분 넘게 걸릴 수 있습니다.
+          </p>
+          <div class="meta" id="ov-action-result" style="margin-top:8px;" role="status"></div>
+        </div>
+      </section>
+
+      <!-- 2. 선수 실명·등번호 관리 -->
+      <section id="tab-players" role="tabpanel" hidden>
+        <h2>선수 실명·등번호 관리</h2>
+        <p class="sub">선수 이름이나 팀 이름으로 찾아 실명과 등번호를 고칩니다. 저장하면 순위·선수 화면에 바로 반영됩니다.</p>
+        <form class="bar" id="player-search-form">
+          <input class="inp" id="player-q" type="search" placeholder="선수 이름 또는 팀 이름 (예: 삼성 김)" aria-label="선수 이름 또는 팀 이름">
+          <button class="btn" type="submit">검색</button>
+        </form>
+        <div id="player-results"><div class="empty">이름이나 팀 이름을 입력하고 검색해 주세요.</div></div>
+      </section>
+
+      <!-- 3. 대회 신청 & 문의 -->
+      <section id="tab-inbox" role="tabpanel" hidden>
+        <h2>대회 신청 · 문의 관리</h2>
+        <p class="sub">대회 참가 신청 내역과 문의·건의 게시글을 확인하고 답변하거나 상태를 바꿉니다.</p>
+        <div class="bar">
+          <button class="btn btn-sm" type="button" id="inbox-show-inq" aria-pressed="true">문의 게시글</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="inbox-show-app" aria-pressed="false">대회 참가 신청</button>
+          <span class="grow"></span>
+          <select class="sel" id="inbox-filter" aria-label="상태 필터"></select>
+        </div>
+        <div id="inbox-list"></div>
+      </section>
+
+      <!-- 4. 정보 정정·삭제 요청 -->
+      <section id="tab-removal" role="tabpanel" hidden>
+        <h2>정보 정정·삭제 요청</h2>
+        <p class="sub"><a href="/request-removal" target="_blank" rel="noopener">/request-removal</a> 로 접수된 요청입니다. 본인·보호자 여부를 확인한 뒤 처리하고 상태를 바꿔 주세요.</p>
+        <div class="bar">
+          <select class="sel" id="removal-filter" aria-label="상태 필터">
+            <option value="전체">전체</option><option value="접수">접수</option><option value="처리완료">처리완료</option><option value="반려">반려</option>
+          </select>
+        </div>
+        <div id="removal-list"></div>
+      </section>
+
+      <!-- 5. 회원 -->
+      <section id="tab-users" role="tabpanel" hidden>
+        <h2>회원</h2>
+        <p class="sub" id="users-sub">최근 가입한 회원입니다.</p>
+        <div id="reset-section"></div>
+        <form class="bar" id="user-search-form">
+          <input class="inp" id="user-q" type="search" placeholder="이메일 · 이름 · 소속 검색" aria-label="이메일, 이름, 소속 검색">
+          <button class="btn" type="submit">검색</button>
+        </form>
+        <div id="user-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+<script src="/static/admin.js?v=20261223dp5"></script>
+</body>
+</html>

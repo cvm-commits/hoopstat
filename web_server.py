@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 from typing import Literal, Optional
+from urllib.parse import quote as _url_quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -72,6 +73,7 @@ _PIN_FAIL_MAX_PEER = 60     # PIN 실패: 위조 불가 peer IP당 분당 60회
 _PIN_FAIL_MAX_GLOBAL = 200  # PIN 실패: 서버 전체 분당 200회
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # A7: 요청 본문(파일 업로드) 50MB 제한
 _NO_STORE = "private, no-store"
+_PRIVATE_PAGE_PATHS = frozenset({"/admin", "/login", "/signup"})  # Batch D: 색인 스위치와 무관하게 항상 noindex · no-store
 _BOT_UA_RE = re.compile(r"(python|scrapy|curl|wget|aiohttp|httpx|go-http-client|headless|playwright|selenium|puppeteer)", re.IGNORECASE)
 _DETAIL_PATH_RE = re.compile(r"^/api/(players|games)/\d+")
 _WATERMARK_SALT = os.environ.get("HOOPSTAT_WM_SALT", "HoopStat-KR-2026-DB93").strip()
@@ -243,6 +245,29 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
                 content={"detail": "관리자 API 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."},
                 headers={"Retry-After": "60", "Cache-Control": _NO_STORE},
             )
+    elif path.startswith("/api/og/"):
+        # 카톡·SNS 미리보기 스크래퍼는 소수 IP를 함께 쓰므로 일반 API 한도(비브라우저 분당 20회)와 분리한다.
+        # 이미 메모리 캐시에 있는 카드는 제한 없이 내려주고, 새로 그려야 하는 요청만 IP당 분당 60회로 묶는다.
+        og_key = path
+        if path == "/api/og/team.png":
+            # 팀 카드는 쿼리(team·category)로 구분되므로 정규화한 캐시 키로 확인한다
+            og_key = _og_team_key(*_team_query(request.query_params.get("team"), request.query_params.get("category")))
+        if _og_cache_peek(og_key) is None:
+            ip = _client_ip(request)
+            now = time.time()
+            with _RL_LOCK:
+                if len(_RL_OG) > 5000:
+                    _RL_OG.clear()
+                oq = _rl_recent(_RL_OG, ip, now)
+                og_blocked = len(oq) >= _OG_RL_MAX
+                if not og_blocked:
+                    oq.append(now)
+            if og_blocked:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."},
+                    headers={"Retry-After": "60", "Cache-Control": _NO_STORE},
+                )
     elif path.startswith("/api/"):
         ip = _client_ip(request)
         ua = request.headers.get("user-agent") or ""
@@ -287,7 +312,7 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
 
     response = await call_next(request)
     # 런칭 전 검색엔진 색인 차단 헤더 (HOOPSTAT_ALLOW_INDEX=1 이면 공개 페이지는 색인 허용, API·관리자 응답은 계속 차단)
-    if not _ALLOW_INDEX or path.startswith("/api/"):
+    if not _ALLOW_INDEX or path.startswith("/api/") or path in _PRIVATE_PAGE_PATHS:
         response.headers["X-Robots-Tag"] = _ROBOTS_BLOCK
     # 홈 진입 시 초경량 방문자 기록 (비동기 스레드, 응답 지연 0ms, IP 원문 미저장)
     if request.method == "GET" and response.status_code == 200 and path in ("/", "/api/overview"):
@@ -301,6 +326,8 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
             response.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
         elif path in ("/sitemap.xml", "/robots.txt"):
             response.headers["Cache-Control"] = "public, max-age=600, s-maxage=3600"
+        elif path.startswith("/api/og/"):
+            pass  # 공유 이미지·앱 아이콘은 핸들러가 정한 캐시 정책(대표 1일 / 선수·경기 10분 / 폴백 2분)을 그대로 쓴다
         elif path.startswith("/api/"):
             response.headers["Cache-Control"] = "public, max-age=15, s-maxage=30, stale-while-revalidate=60"
             response.headers["X-HoopStat-License"] = "Protected-DB-Art93-No-Bulk-Scraping"
@@ -478,6 +505,7 @@ def robots_txt():
         return (
             "User-agent: *\n"
             "Allow: /\n"
+            "Allow: /api/og/\n"
             "Disallow: /api/\n"
             f"Sitemap: {_SITE_URL}/sitemap.xml\n"
             "# HoopStat DB is protected under Korean Copyright Act Art. 93 and UCPA. Bulk scraping is prohibited.\n"
@@ -831,27 +859,29 @@ def _fetch_player_summary_live(player_id: int) -> Optional[dict]:
     })
 
 
+def _refresh_core_caches():
+    """핵심 캐시(경기·대회·선수 집계·홈 개요·순위)를 다시 채운다. 기동 예열과 관리자 "라이브 캐시 즉시 갱신"이 함께 쓴다."""
+    _get_all_games_base()
+    _get_all_tournaments_base()
+    try:
+        api_overview()
+    except Exception:
+        pass
+    _get_player_stats_map_base()
+    api_overview()
+    api_games()
+    api_player_rankings()
+    api_team_rankings()
+    api_pro_players()
+
+
 @app.on_event("startup")
 def _warm_cache_on_startup():
     """서버 기동 직후 및 12분마다 백그라운드에서 핵심 캐시를 미리 갱신해 사용자 요청 시 0ms 캐시 히트를 유지한다."""
-    def _refresh_once():
-        _get_all_games_base()
-        _get_all_tournaments_base()
-        try:
-            api_overview()
-        except Exception:
-            pass
-        _get_player_stats_map_base()
-        api_overview()
-        api_games()
-        api_player_rankings()
-        api_team_rankings()
-        api_pro_players()
-
     def _bg():
         while True:
             try:
-                _refresh_once()
+                _refresh_core_caches()
             except Exception:
                 pass
             time.sleep(720)
@@ -1018,7 +1048,10 @@ _META_SUBS = (
     (re.compile(r'<meta\s+name="twitter:title"\s+content="[^"]*"\s*/?>'), '<meta name="twitter:title" content="{v}">', "title"),
     (re.compile(r'<meta\s+name="twitter:description"\s+content="[^"]*"\s*/?>'), '<meta name="twitter:description" content="{v}">', "desc"),
     (re.compile(r'<link\s+rel="canonical"\s+href="[^"]*"\s*/?>'), '<link rel="canonical" href="{v}">', "url"),
+    (re.compile(r'<meta\s+property="og:image"\s+content="[^"]*"\s*/?>'), '<meta property="og:image" content="{v}">', "image"),
+    (re.compile(r'<meta\s+name="twitter:image"\s+content="[^"]*"\s*/?>'), '<meta name="twitter:image" content="{v}">', "image"),
 )
+_OG_IMAGE_META_RE = re.compile(r'(<meta\s+(?:property="og:image"|name="twitter:image")\s+content=")[^"]*(")')
 _ROBOTS_META_RE = re.compile(r'<meta\s+name="robots"\s+content="[^"]*"\s*/?>')
 
 
@@ -1035,6 +1068,9 @@ def _load_index_template() -> Optional[str]:
                 html_text = f.read()
             robots = _ROBOTS_ALLOW if _ALLOW_INDEX else _ROBOTS_BLOCK
             html_text = _ROBOTS_META_RE.sub(lambda _m: f'<meta name="robots" content="{robots}">', html_text, count=1)
+            # 기본 공유 이미지는 배포 도메인(HOOPSTAT_SITE_URL) 기준 절대 URL로 맞춘다
+            default_og = _html_mod.escape(f"{_SITE_URL}/api/og/default.png", quote=True)
+            html_text = _OG_IMAGE_META_RE.sub(lambda m: m.group(1) + default_og + m.group(2), html_text)
             _INDEX_TEMPLATE["html"] = html_text
             _INDEX_TEMPLATE["mtime"] = mtime
         return _INDEX_TEMPLATE["html"]
@@ -1082,6 +1118,7 @@ def _player_share_meta(player_id: int) -> Optional[dict]:
         "title": _meta_text(f"{head} | 평균 {p.get('ppg', 0)}득점 — HoopStat", 90),
         "desc": _meta_text(desc, 180),
         "url": f"{_SITE_URL}/?player_id={player_id}",
+        "image": f"{_SITE_URL}/api/og/player/{player_id}.png",
     }
 
 
@@ -1111,6 +1148,41 @@ def _game_share_meta(game_id: int) -> Optional[dict]:
         "title": _meta_text(title, 90),
         "desc": _meta_text(desc.lstrip(" ·"), 180),
         "url": f"{_SITE_URL}/?game_id={game_id}",
+        "image": f"{_SITE_URL}/api/og/game/{game_id}.png",
+    }
+
+
+def _team_share_urls(canon: str, cat: str) -> tuple[str, str]:
+    """팀 전용 페이지 공유 URL과 og:image URL(팀명·종별은 URL 인코딩)."""
+    qs = "team=" + _url_quote(canon, safe="")
+    if cat:
+        qs += "&category=" + _url_quote(cat, safe="")
+    return f"{_SITE_URL}/?{qs}", f"{_SITE_URL}/api/og/team.png?{qs}"
+
+
+def _team_share_meta(team, category="") -> Optional[dict]:
+    """/?team=<팀명>[&category=<종별>] 공유 미리보기용 제목·설명. 없는 팀·오염 팀명은 None(기본 메타)."""
+    prof = _team_profile_data(team, category)
+    if not prof:
+        return None
+    name, cat, rec = prof["team_name"], prof["category"], prof["record"]
+    head = " · ".join(x for x in (name, cat) if x)
+    if rec["games"]:
+        rec_txt = f"{rec['wins']}승 {rec['losses']}패" + (f" {rec['draws']}무" if rec["draws"] else "")
+        title = f"{head} | {rec_txt} (승률 {rec['win_rate']}%) — HoopStat"
+        desc = f"{head} 팀 페이지 · {rec['games']}경기 {rec_txt} · 평균 {rec['avg_pts']}득점 / {rec['avg_allowed']}실점"
+    else:
+        title = f"{head} 팀 페이지 — HoopStat"
+        desc = f"{head} 팀 페이지"
+    top = (prof.get("leaders") or {}).get("pts")
+    if top:
+        desc += f" · 득점왕 {top['name_display']} {top['value']}점"
+    desc += f" · 로스터 {prof['roster_total']}명 — 선수 기록·최근 경기·영상 보기"
+    return {
+        "title": _meta_text(title, 90),
+        "desc": _meta_text(desc, 180),
+        "url": prof["share"]["url"],
+        "image": prof["share"]["og_image"],
     }
 
 
@@ -1131,9 +1203,14 @@ def _render_home_html(meta: Optional[dict]) -> Optional[str]:
 
 
 @app.get("/", response_class=HTMLResponse)
-def serve_home(player_id: Optional[str] = None, game_id: Optional[str] = None):
-    """홈 HTML. /?player_id=<id> · /?game_id=<id> 로 들어오면 그 선수·경기 정보로 <title>·OG 메타를 바꿔
-    카카오톡·SNS 공유 미리보기가 맞춤형으로 뜨게 한다. (잘못된 ID·조회 실패 시 기본 메타로 안전하게 폴백)"""
+def serve_home(
+    player_id: Optional[str] = None,
+    game_id: Optional[str] = None,
+    team: Optional[str] = None,
+    category: Optional[str] = None,
+):
+    """홈 HTML. /?player_id=<id> · /?game_id=<id> · /?team=<팀명>[&category=<종별>] 로 들어오면 그 선수·경기·팀 정보로
+    <title>·OG 메타를 바꿔 카카오톡·SNS 공유 미리보기가 맞춤형으로 뜨게 한다. (잘못된 값·조회 실패 시 기본 메타로 안전하게 폴백)"""
     meta = None
     try:
         pid = _parse_share_id(player_id if isinstance(player_id, str) else None)
@@ -1142,12 +1219,487 @@ def serve_home(player_id: Optional[str] = None, game_id: Optional[str] = None):
             meta = _player_share_meta(pid)
         elif gid is not None:
             meta = _game_share_meta(gid)
+        elif isinstance(team, str) and team.strip():
+            meta = _team_share_meta(team, category if isinstance(category, str) else "")
     except Exception:
         meta = None
     html_text = _render_home_html(meta)
     if html_text is None:
         return HTMLResponse("<h3>HoopStat web_static/index.html 준비 중...</h3>")
     return HTMLResponse(html_text)
+
+
+# ==================== Batch B: 카톡 공유 og:image PNG 자동 생성 · PWA(manifest / service worker) ====================
+try:
+    from PIL import Image as _PILImage, ImageDraw as _PILDraw, ImageFont as _PILFont
+except Exception:  # Pillow 미설치 환경에서도 서버는 뜨고, 이미지는 단색 PNG로 폴백한다.
+    _PILImage = _PILDraw = _PILFont = None
+
+_OG_W, _OG_H = 1200, 630
+_OG_BG = (11, 18, 32)          # #0b1220
+_OG_PANEL = (19, 28, 46)
+_OG_LINE = (38, 50, 74)
+_OG_INK = (245, 247, 250)
+_OG_INK2 = (158, 168, 186)
+_OG_ACCENT = (232, 108, 44)    # #E86C2C
+_OG_DARK = (8, 9, 12)
+_OG_CACHE: "OrderedDict" = OrderedDict()   # 요청 경로 -> (만든 시각, PNG bytes, ttl)
+_OG_CACHE_MAX = 128
+_OG_CACHE_LOCK = threading.Lock()
+_OG_RENDER_LOCK = threading.Lock()         # 같은 카드의 동시 캐시 미스가 중복 렌더되지 않게 직렬화
+_OG_TTL_DYNAMIC = 600.0                    # 선수·경기 카드: 10분 (기록·실명 변경이 오래 남지 않게)
+_OG_TTL_STATIC = 86400.0 * 30              # 대표 카드·아이콘
+_OG_CC_DYNAMIC = "public, max-age=300, s-maxage=600, stale-while-revalidate=600"
+_OG_CC_STATIC = "public, max-age=86400, s-maxage=86400"
+_OG_CC_FALLBACK = "public, max-age=60, s-maxage=120"   # 미존재 ID → 대표 카드 폴백(신규 선수가 대표 카드로 굳지 않게 짧게)
+_OG_RL_MAX = 60                            # 캐시에 없는 카드 렌더 요청: IP당 분당 60회 (캐시 히트는 제한 없음)
+_RL_OG: dict[str, deque] = {}
+# 한글 폰트 탐지 순서: NanumGothic → Malgun Gothic → NotoSansCJK (Cloud Run 이미지는 fonts-nanum 설치)
+_OG_FONT_FAMILIES = (
+    ("NanumGothic", ("NanumGothicBold.ttf", "NanumGothicExtraBold.ttf"), ("NanumGothic.ttf",)),
+    ("Malgun Gothic", ("malgunbd.ttf",), ("malgun.ttf",)),
+    ("NotoSansCJK", ("NotoSansCJK-Bold.ttc", "NotoSansCJKkr-Bold.otf", "NotoSansKR-Bold.otf", "NotoSansKR-Bold.ttf"),
+     ("NotoSansCJK-Regular.ttc", "NotoSansCJKkr-Regular.otf", "NotoSansKR-Regular.otf", "NotoSansKR-Regular.ttf")),
+)
+_OG_FONT_DIRS = (
+    os.path.join(BASE_DIR, "web_static", "fonts"),
+    "/usr/share/fonts/truetype/nanum",
+    "/usr/share/fonts/opentype/noto",
+    "/usr/share/fonts/truetype/noto",
+    "/usr/share/fonts/noto-cjk",
+    "/usr/share/fonts",
+    "/usr/local/share/fonts",
+    os.path.join(os.environ.get("WINDIR") or r"C:\Windows", "Fonts"),
+    os.path.join(os.environ.get("LOCALAPPDATA") or "", "Microsoft", "Windows", "Fonts"),
+    "/Library/Fonts",
+    "/System/Library/Fonts",
+)
+_OG_FONT_PATHS = {"resolved": False, "family": "", "bold": None, "regular": None}
+_OG_FONT_OBJS: dict = {}
+
+
+def _og_resolve_fonts() -> dict:
+    """설치된 한글 폰트(굵게/보통) 파일 경로를 한 번만 찾는다. 없으면 Pillow 기본 폰트로 폴백(한글은 깨질 수 있어 경고 로그)."""
+    if _OG_FONT_PATHS["resolved"]:
+        return _OG_FONT_PATHS
+
+    def _find(names):
+        for d in _OG_FONT_DIRS:
+            for n in names:
+                fp = os.path.join(d, n)
+                if d and os.path.isfile(fp):
+                    return fp
+        return None
+
+    for family, bold_names, regular_names in _OG_FONT_FAMILIES:
+        bold, regular = _find(bold_names), _find(regular_names)
+        if bold or regular:
+            _OG_FONT_PATHS.update(family=family, bold=bold or regular, regular=regular or bold)
+            break
+    else:
+        print("[WARN] og:image 한글 폰트(NanumGothic/Malgun Gothic/NotoSansCJK)를 찾지 못해 기본 폰트로 폴백합니다. 한글이 깨질 수 있습니다.")
+    _OG_FONT_PATHS["resolved"] = True
+    return _OG_FONT_PATHS
+
+
+def _og_font(size: int, bold: bool = True):
+    key = (int(size), bool(bold))
+    font = _OG_FONT_OBJS.get(key)
+    if font is None:
+        fp = _og_resolve_fonts()["bold" if bold else "regular"]
+        try:
+            font = _PILFont.truetype(fp, int(size)) if fp else None
+        except Exception:
+            font = None
+        if font is None:
+            try:
+                font = _PILFont.load_default(int(size))
+            except TypeError:  # 구버전 Pillow
+                font = _PILFont.load_default()
+        _OG_FONT_OBJS[key] = font
+    return font
+
+
+def _og_clean(v) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(v if v is not None else ""))).strip()
+
+
+def _og_fit(draw, text: str, max_w: int, size: int, min_size: int, bold: bool = True):
+    """max_w 안에 들어가도록 글자 크기를 줄이고, 최소 크기에서도 넘치면 말줄임(…)한다. (글꼴, 최종 문자열, 폭)을 돌려준다."""
+    text = _og_clean(text)
+    cur = int(size)
+    while True:
+        font = _og_font(cur, bold)
+        width = draw.textlength(text, font=font)
+        if width <= max_w or cur <= min_size:
+            break
+        cur = max(min_size, cur - 4)
+    if width > max_w:
+        while len(text) > 1 and draw.textlength(text + "…", font=font) > max_w:
+            text = text[:-1].rstrip()
+        text += "…"
+        width = draw.textlength(text, font=font)
+    return font, text, width
+
+
+def _og_ball(size: int, pad_ratio: float = 0.0, bg=None):
+    """HoopStat 농구공 로고(주황 원 + 검은 솔기). 4배 슈퍼샘플링 후 축소해 가장자리를 매끈하게 만든다."""
+    ss = 4
+    big = size * ss
+    img = _PILImage.new("RGBA", (big, big), (bg + (255,)) if bg else (0, 0, 0, 0))
+    d = _PILDraw.Draw(img)
+    pad = int(big * pad_ratio)
+    x0, y0, x1, y1 = pad, pad, big - pad - 1, big - pad - 1
+    dia = x1 - x0
+    lw = max(2, int(dia * 0.055))
+    d.ellipse((x0, y0, x1, y1), fill=_OG_ACCENT)
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    d.line((cx, y0, cx, y1), fill=_OG_DARK, width=lw)
+    d.line((x0, cy, x1, cy), fill=_OG_DARK, width=lw)
+    off = int(dia * 0.72)
+    d.arc((x0 - off, y0, x1 - off, y1), -62, 62, fill=_OG_DARK, width=lw)
+    d.arc((x0 + off, y0, x1 + off, y1), 118, 242, fill=_OG_DARK, width=lw)
+    # 원 바깥으로 삐져나온 솔기를 잘라 낸다
+    mask = _PILImage.new("L", (big, big), 0)
+    _PILDraw.Draw(mask).ellipse((x0, y0, x1, y1), fill=255)
+    out = _PILImage.new("RGBA", (big, big), (bg + (255,)) if bg else (0, 0, 0, 0))
+    out.paste(img, (0, 0), mask)
+    return out.resize((size, size), _PILImage.LANCZOS)
+
+
+def _og_png(img) -> bytes:
+    import io
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def _og_plain_png(width: int, height: int, rgb=_OG_BG) -> bytes:
+    """Pillow가 없을 때 쓰는 단색 PNG(순수 파이썬). 공유 미리보기·앱 아이콘이 깨진 이미지로 뜨는 것만 막는다."""
+    import struct
+    import zlib
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    row = b"\x00" + bytes(rgb) * width
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(row * height, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _og_canvas():
+    """공통 바탕: 다크 네이비 + 우측 대형 농구공 워터마크 + 상단 브랜드 줄 + 하단 주황 띠."""
+    img = _PILImage.new("RGB", (_OG_W, _OG_H), _OG_BG)
+    ball = _og_ball(560)
+    faint = _PILImage.new("RGBA", ball.size, (0, 0, 0, 0))
+    faint = _PILImage.blend(faint, ball, 0.10)
+    img.paste(faint, (_OG_W - 400, _OG_H - 430), faint)
+    d = _PILDraw.Draw(img)
+    logo = _og_ball(64)
+    img.paste(logo, (64, 48), logo)
+    d.text((142, 80), "HoopStat", font=_og_font(40, True), fill=_OG_INK, anchor="lm")
+    brand_w = d.textlength("HoopStat", font=_og_font(40, True))
+    d.text((142 + brand_w + 18, 82), "대한민국 농구 기록실", font=_og_font(24, False), fill=_OG_INK2, anchor="lm")
+    d.text((_OG_W - 64, 82), "hoopstat.web.app", font=_og_font(24, True), fill=_OG_ACCENT, anchor="rm")
+    d.rectangle((0, _OG_H - 10, _OG_W, _OG_H), fill=_OG_ACCENT)
+    return img, d
+
+
+def _og_pill(d, x: int, y: int, text: str, size: int = 26, fill=_OG_ACCENT, ink=_OG_DARK, max_w: int = 700) -> int:
+    font, text, width = _og_fit(d, text, max_w - 44, size, 18, True)
+    h = size + 26
+    d.rounded_rectangle((x, y, x + width + 44, y + h), radius=h // 2, fill=fill)
+    d.text((x + 22, y + h // 2), text, font=font, fill=ink, anchor="lm")
+    return int(x + width + 44)
+
+
+def _og_render_default() -> bytes:
+    img, d = _og_canvas()
+    d.text((64, 250), "한국 농구의 모든 순간을", font=_og_font(76, True), fill=_OG_INK, anchor="lm")
+    d.text((64, 346), "기록하다", font=_og_font(76, True), fill=_OG_ACCENT, anchor="lm")
+    d.text((64, 438), "초 · 중 · 고 · 대학 · 동호회 경기 결과와 선수별 기록", font=_og_font(32, False), fill=_OG_INK2, anchor="lm")
+    x = 64
+    for label in ("경기 기록", "선수 순위", "샷차트", "하이라이트 영상"):
+        x = _og_pill(d, x, 500, label, size=24, fill=_OG_PANEL, ink=_OG_INK, max_w=320) + 12
+    return _og_png(img)
+
+
+def _og_fmt_num(v) -> str:
+    try:
+        return f"{float(v):.1f}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def _og_render_player(p: dict) -> bytes:
+    """선수 스탯카드. 이름 표시는 공유 메타(_player_share_meta)와 같은 Phase 3 규칙(_shows_real_name)을 쓴다."""
+    p = _apply_real_name(dict(p))
+    jersey = _og_clean(p.get("jersey_no"))
+    has_jersey = bool(jersey) and jersey not in ("미상", "벤치", "팀")
+    team = db.clean_team_display_name(_og_clean(p.get("team_name"))) or "소속 미상"
+    cat = _og_clean(p.get("category"))
+    if _shows_real_name(p.get("real_name"), jersey, p.get("is_name_public")):
+        who = _og_clean(p.get("real_name"))
+    else:
+        who = f"#{jersey} 선수" if has_jersey else "선수"
+    try:
+        badge = (_peer_percentiles(p) or {}).get("badge") or ""
+    except Exception:
+        badge = ""
+    try:
+        gp = int(p.get("games_played") or 0)
+    except (TypeError, ValueError):
+        gp = 0
+
+    img, d = _og_canvas()
+    x = 64
+    if has_jersey:
+        jfont, jtext, jw = _og_fit(d, f"#{jersey}", 230, 104, 56, True)
+        d.text((x, 232), jtext, font=jfont, fill=_OG_ACCENT, anchor="lm")
+        x = int(x + jw + 30)
+    nfont, ntext, _nw = _og_fit(d, who, _OG_W - 64 - x, 96, 48, True)
+    d.text((x, 228), ntext, font=nfont, fill=_OG_INK, anchor="lm")
+    sub = " · ".join(v for v in (team, cat, f"{gp}경기 출전" if gp else "") if v)
+    sfont, stext, _sw = _og_fit(d, sub, _OG_W - 128, 34, 22, False)
+    d.text((64, 322), stext, font=sfont, fill=_OG_INK2, anchor="lm")
+    if badge:
+        _og_pill(d, 64, 358, badge, size=28)
+
+    stats = (
+        ("평균 득점", _og_fmt_num(_peer_value(p, "ppg", "total_pts"))),
+        ("리바운드", _og_fmt_num(_peer_value(p, "rpg", "reb"))),
+        ("어시스트", _og_fmt_num(_peer_value(p, "apg", "ast"))),
+        ("공헌도", _og_fmt_num(_peer_value(p, "eff_pg", "eff"))),
+    )
+    gap, box_w, top, bottom = 20, (_OG_W - 128 - 60) // 4, 436, 590
+    for i, (label, value) in enumerate(stats):
+        bx = 64 + i * (box_w + gap)
+        d.rounded_rectangle((bx, top, bx + box_w, bottom), radius=20, fill=_OG_PANEL, outline=_OG_LINE, width=2)
+        d.text((bx + 26, top + 36), label, font=_og_font(24, False), fill=_OG_INK2, anchor="lm")
+        vfont, vtext, _vw = _og_fit(d, value, box_w - 52, 68, 40, True)
+        d.text((bx + 26, top + 102), vtext, font=vfont, fill=_OG_ACCENT if i == 0 else _OG_INK, anchor="lm")
+    return _og_png(img)
+
+
+def _og_render_game(g: dict) -> bytes:
+    """경기 카드: 대회명 · 날짜 · 종별 · 홈팀 vs 원정팀 최종 스코어."""
+    ta = db.clean_team_display_name(_og_clean(g.get("team_a"))) or "A팀"
+    tb = db.clean_team_display_name(_og_clean(g.get("team_b"))) or "B팀"
+    try:
+        sa, sb = int(g.get("score_a") or 0), int(g.get("score_b") or 0)
+    except (TypeError, ValueError):
+        sa = sb = 0
+    has_score = (sa + sb) > 0
+    tour = _og_clean(g.get("tournament")) or "농구 경기"
+    ctx = " · ".join(v for v in (_og_clean(g.get("game_date")), _og_clean(g.get("category")), _og_clean(g.get("round_label"))) if v)
+
+    img, d = _og_canvas()
+    tfont, ttext, _tw = _og_fit(d, tour, _OG_W - 128, 50, 30, True)
+    d.text((64, 178), ttext, font=tfont, fill=_OG_INK, anchor="lm")
+    if ctx:
+        cfont, ctext, _cw = _og_fit(d, ctx, _OG_W - 128, 30, 22, False)
+        d.text((64, 236), ctext, font=cfont, fill=_OG_INK2, anchor="lm")
+
+    d.rounded_rectangle((64, 286, _OG_W - 64, 580), radius=28, fill=_OG_PANEL, outline=_OG_LINE, width=2)
+    mid_x, name_w = _OG_W // 2, 330
+    left_cx, right_cx = 64 + 36 + name_w // 2, _OG_W - 64 - 36 - name_w // 2
+    a_win, b_win = has_score and sa > sb, has_score and sb > sa
+    for cx, name, role, win in ((left_cx, ta, "HOME", a_win), (right_cx, tb, "AWAY", b_win)):
+        d.text((cx, 336), role, font=_og_font(22, True), fill=_OG_ACCENT if win else _OG_INK2, anchor="mm")
+        nfont, ntext, _nw = _og_fit(d, name, name_w, 50, 28, True)
+        d.text((cx, 420), ntext, font=nfont, fill=_OG_INK if (win or not has_score or sa == sb) else _OG_INK2, anchor="mm")
+        if win:
+            wfont = _og_font(24, True)
+            ww = d.textlength("WIN", font=wfont)
+            d.rounded_rectangle((cx - ww / 2 - 18, 486, cx + ww / 2 + 18, 530), radius=22, fill=_OG_ACCENT)
+            d.text((cx, 508), "WIN", font=wfont, fill=_OG_DARK, anchor="mm")
+    if has_score:
+        sfont = _og_font(108, True)
+        d.text((mid_x - 34, 424), str(sa), font=sfont, fill=_OG_ACCENT if a_win else _OG_INK, anchor="rm")
+        d.text((mid_x, 416), ":", font=_og_font(84, True), fill=_OG_INK2, anchor="mm")
+        d.text((mid_x + 34, 424), str(sb), font=sfont, fill=_OG_ACCENT if b_win else _OG_INK, anchor="lm")
+        d.text((mid_x, 520), "최종 스코어", font=_og_font(24, False), fill=_OG_INK2, anchor="mm")
+    else:
+        d.text((mid_x, 424), "VS", font=_og_font(96, True), fill=_OG_ACCENT, anchor="mm")
+        d.text((mid_x, 520), "경기 일정 · 기록", font=_og_font(24, False), fill=_OG_INK2, anchor="mm")
+    return _og_png(img)
+
+
+def _og_render_team(prof: dict) -> bytes:
+    """팀 카드: 팀명 · 종별 · 지역 + 전적/승률/평균 득점/평균 실점 + 팀 내 득점왕."""
+    name = _og_clean(prof.get("team_name")) or "팀"
+    cat = _og_clean(prof.get("category"))
+    region = _og_clean(prof.get("region_full"))
+    rec = prof.get("record") or {}
+    games = int(rec.get("games") or 0)
+
+    img, d = _og_canvas()
+    x = 64
+    if cat:
+        _og_pill(d, x, 150, cat, size=24, max_w=520)
+    nfont, ntext, _nw = _og_fit(d, name, _OG_W - 128, 96, 48, True)
+    d.text((64, 262), ntext, font=nfont, fill=_OG_INK, anchor="lm")
+    sub = " · ".join(v for v in (region, f"{games}경기" if games else "", f"로스터 {int(prof.get('roster_total') or 0)}명") if v)
+    sfont, stext, _sw = _og_fit(d, sub, _OG_W - 128, 32, 22, False)
+    d.text((64, 340), stext, font=sfont, fill=_OG_INK2, anchor="lm")
+    top = (prof.get("leaders") or {}).get("pts")
+    if top:
+        who = _og_clean(top.get("name_display"))
+        if who in ("", "미등록", "-"):
+            who = f"#{_og_clean(top.get('jersey_no'))}"
+        d.text((64, 392), f"득점왕 {who} · 평균 {_og_fmt_num(top.get('value'))}점", font=_og_font(28, True), fill=_OG_ACCENT, anchor="lm")
+
+    rec_txt = f"{int(rec.get('wins') or 0)}승 {int(rec.get('losses') or 0)}패" if games else "-"
+    stats = (
+        ("전적", rec_txt),
+        ("승률", f"{_og_fmt_num(rec.get('win_rate'))}%" if games else "-"),
+        ("평균 득점", _og_fmt_num(rec.get("avg_pts")) if games else "-"),
+        ("평균 실점", _og_fmt_num(rec.get("avg_allowed")) if games else "-"),
+    )
+    gap, box_w, top_y, bottom = 20, (_OG_W - 128 - 60) // 4, 436, 590
+    for i, (label, value) in enumerate(stats):
+        bx = 64 + i * (box_w + gap)
+        d.rounded_rectangle((bx, top_y, bx + box_w, bottom), radius=20, fill=_OG_PANEL, outline=_OG_LINE, width=2)
+        d.text((bx + 26, top_y + 36), label, font=_og_font(24, False), fill=_OG_INK2, anchor="lm")
+        vfont, vtext, _vw = _og_fit(d, value, box_w - 52, 64, 34, True)
+        d.text((bx + 26, top_y + 102), vtext, font=vfont, fill=_OG_ACCENT if i == 0 else _OG_INK, anchor="lm")
+    return _og_png(img)
+
+
+def _og_render_icon(size: int) -> bytes:
+    """PWA 앱 아이콘(다크 바탕 + 농구공). 공은 가운데 60% 안에 두어 maskable 안전 영역을 지킨다."""
+    return _og_png(_og_ball(size, pad_ratio=0.2, bg=_OG_BG))
+
+
+def _og_cache_peek(key: str) -> Optional[bytes]:
+    with _OG_CACHE_LOCK:
+        item = _OG_CACHE.get(key)
+        if item is None:
+            return None
+        if (time.time() - item[0]) < item[2]:
+            _OG_CACHE.move_to_end(key)
+            return item[1]
+        del _OG_CACHE[key]
+    return None
+
+
+def _og_cached(key: str, ttl: float, render, fallback_size=(_OG_W, _OG_H)) -> bytes:
+    """LRU 메모리 캐시(최대 128장). 렌더 실패·Pillow 미설치 시에는 단색 PNG로 폴백해 항상 유효한 PNG를 돌려준다."""
+    data = _og_cache_peek(key)
+    if data is not None:
+        return data
+    with _OG_RENDER_LOCK:
+        data = _og_cache_peek(key)
+        if data is not None:
+            return data
+        try:
+            if _PILImage is None:
+                raise RuntimeError("Pillow not installed")
+            data = render()
+        except Exception as exc:
+            print(f"[WARN] og:image 렌더 실패({key}): {exc!r}")
+            data, ttl = _og_plain_png(*fallback_size), 60.0
+        with _OG_CACHE_LOCK:
+            _OG_CACHE[key] = (time.time(), data, float(ttl))
+            _OG_CACHE.move_to_end(key)
+            while len(_OG_CACHE) > _OG_CACHE_MAX:
+                _OG_CACHE.popitem(last=False)
+    return data
+
+
+def _og_response(data: bytes, cache_control: str) -> Response:
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": cache_control})
+
+
+def _og_default_bytes() -> bytes:
+    return _og_cached("/api/og/default.png", _OG_TTL_STATIC, _og_render_default)
+
+
+@app.get("/api/og/default.png")
+def api_og_default():
+    """HoopStat 공식 대표 공유 이미지(1200×630)."""
+    return _og_response(_og_default_bytes(), _OG_CC_STATIC)
+
+
+@app.get("/api/og/icon-192.png")
+def api_og_icon_192():
+    return _og_response(_og_cached("/api/og/icon-192.png", _OG_TTL_STATIC, lambda: _og_render_icon(192), (192, 192)), _OG_CC_STATIC)
+
+
+@app.get("/api/og/icon-512.png")
+def api_og_icon_512():
+    return _og_response(_og_cached("/api/og/icon-512.png", _OG_TTL_STATIC, lambda: _og_render_icon(512), (512, 512)), _OG_CC_STATIC)
+
+
+@app.get("/api/og/player/{player_id}.png")
+def api_og_player(player_id: str):
+    """선수 스탯카드 공유 이미지. 미존재·허니팟·잘못된 ID는 대표 카드로 폴백한다(미리보기가 깨진 이미지로 뜨지 않게 항상 200).
+    선수 요약은 인메모리 기본 캐시만 읽고, 폴백은 ID별로 캐시에 쌓지 않아 임의 ID 대량 요청이 캐시를 밀어내지 못한다."""
+    pid = _parse_share_id(player_id)
+    p = None
+    if pid is not None and pid not in _CANARY_PLAYER_IDS:
+        try:
+            p = _get_player_stats_map_base().get(pid)
+        except Exception:
+            p = None
+    if not p:
+        return _og_response(_og_default_bytes(), _OG_CC_FALLBACK)
+    return _og_response(_og_cached(f"/api/og/player/{pid}.png", _OG_TTL_DYNAMIC, lambda: _og_render_player(p)), _OG_CC_DYNAMIC)
+
+
+@app.get("/api/og/game/{game_id}.png")
+def api_og_game(game_id: str):
+    """경기 결과 공유 이미지. 미존재·허니팟·잘못된 ID는 대표 카드로 폴백한다."""
+    gid = _parse_share_id(game_id)
+    g = None
+    if gid is not None and gid not in _CANARY_GAME_IDS:
+        try:
+            g = next((x for x in _get_all_games_base() if x.get("id") == gid), None)
+        except Exception:
+            g = None
+    if not g:
+        return _og_response(_og_default_bytes(), _OG_CC_FALLBACK)
+    return _og_response(_og_cached(f"/api/og/game/{gid}.png", _OG_TTL_DYNAMIC, lambda: _og_render_game(g)), _OG_CC_DYNAMIC)
+
+
+def _og_team_key(canon: str, cat: str) -> str:
+    return f"/api/og/team.png?team={canon}&category={cat}"
+
+
+@app.get("/api/og/team.png")
+def api_og_team(team: str = "", category: str = ""):
+    """팀 전용 페이지 공유 이미지. 없는 팀·오염 팀명은 대표 카드로 폴백한다(폴백은 캐시에 쌓지 않음)."""
+    prof = None
+    try:
+        prof = _team_profile_data(team, category)
+    except Exception:
+        prof = None
+    if not prof:
+        return _og_response(_og_default_bytes(), _OG_CC_FALLBACK)
+    key = _og_team_key(prof["team_name"], prof["category"] if prof["category_filtered"] else "")
+    return _og_response(_og_cached(key, _OG_TTL_DYNAMIC, lambda: _og_render_team(prof)), _OG_CC_DYNAMIC)
+
+
+@app.get("/manifest.json")
+def pwa_manifest():
+    """PWA 웹 앱 매니페스트(홈 화면 앱 설치)."""
+    path = os.path.join(STATIC_DIR, "manifest.json")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="manifest not found")
+    return FileResponse(path, media_type="application/manifest+json", headers={"Cache-Control": "public, max-age=600, s-maxage=3600"})
+
+
+@app.get("/sw.js")
+def pwa_service_worker():
+    """서비스 워커는 사이트 전체(scope '/')를 맡아야 하므로 /static/ 이 아닌 루트 경로에서 내려준다. 항상 최신본을 확인하게 no-cache."""
+    path = os.path.join(STATIC_DIR, "sw.js")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="service worker not found")
+    return FileResponse(path, media_type="application/javascript; charset=utf-8", headers={"Cache-Control": "no-cache, max-age=0"})
 
 
 _SITEMAP_MAX_GAMES = 3000
@@ -1823,6 +2375,112 @@ def _peer_percentiles(player: dict) -> Optional[dict]:
     }
 
 
+# ---- Batch C: 스탯별 전국 순위(같은 종별) — 캐시된 선수 요약 맵만 사용, 추가 DB 조회 0회 ----
+_STAT_RANK_METRICS = (
+    # (응답 키, 평균 필드, 합계 필드, 표시 이름, 순위 API 정렬 별칭)
+    ("ppg_rank", "ppg", "total_pts", "득점", "ppg"),
+    ("rpg_rank", "rpg", "reb", "리바운드", "rpg"),
+    ("apg_rank", "apg", "ast", "어시스트", "apg"),
+    ("spg_rank", "spg", "stl", "스틸", "spg"),
+    ("bpg_rank", "bpg", "blk", "블록", "bpg"),
+    ("tpm_rank", "fg3_pg", "fg3", "3점슛", "tpm"),
+)
+_STAT_RANK_BADGE_TOP = 20
+
+
+def _get_stat_rank_index() -> dict:
+    """종별별 6개 부문 경기당 평균의 오름차순 목록. 선수 맵이 새로 만들어질 때만 다시 계산한다(DB 조회 0회)."""
+    pmap = _get_player_stats_map_base()
+    cached = _cache_get("__stat_rank_index__")
+    if cached is not None and cached[0] is pmap:
+        return cached[1]
+    raw: dict[str, dict] = {}
+    for pid, p in list(pmap.items()):
+        cat = _peer_category(p)
+        if not cat or pid in _CANARY_PLAYER_IDS or _peer_games(p) < _PEER_MIN_GAMES:
+            continue
+        ent = raw.setdefault(cat, {"ids": set(), "vals": {m[0]: [] for m in _STAT_RANK_METRICS}})
+        ent["ids"].add(pid)
+        for key, avg_key, total_key, _lbl, _alias in _STAT_RANK_METRICS:
+            ent["vals"][key].append(_peer_value(p, avg_key, total_key))
+    index = {
+        cat: {"ids": frozenset(ent["ids"]), "count": len(ent["ids"]), "sorted": {k: sorted(v) for k, v in ent["vals"].items()}}
+        for cat, ent in raw.items()
+    }
+    _cache_set("__stat_rank_index__", (pmap, index))
+    return index
+
+
+def _stat_ranks(player: dict) -> Optional[dict]:
+    """선수 1명의 같은 종별 내 득점·리바운드·어시스트·스틸·블록·3점슛 전국 순위(통산 경기당 평균, 3경기 이상 출전 선수 기준).
+    공동 순위는 같은 등수(1·1·3위)로 매긴다. 본인이 3경기 미만이거나 해당 부문 기록이 0이면 그 부문은 None."""
+    cat = _peer_category(player)
+    if not cat:
+        return None
+    ent = _get_stat_rank_index().get(cat)
+    games = _peer_games(player)
+    qualified = games >= _PEER_MIN_GAMES
+    in_pool = bool(ent) and player.get("player_id") in ent["ids"]
+    pool_n = ent["count"] if ent else 0
+    out = {
+        "category": cat,
+        "pool_count": pool_n + (0 if (in_pool or not qualified) else 1),
+        "min_games": _PEER_MIN_GAMES,
+        "games_played": games,
+        "qualified": qualified,
+        "badge_top": _STAT_RANK_BADGE_TOP,
+        "basis": f"통산 경기당 평균 · {_PEER_MIN_GAMES}경기 이상 출전한 같은 종별 선수 기준",
+        "labels": {m[0]: m[3] for m in _STAT_RANK_METRICS},
+        "sort_keys": {m[0]: m[4] for m in _STAT_RANK_METRICS},
+        "values": {},
+    }
+    for key, avg_key, total_key, _lbl, _alias in _STAT_RANK_METRICS:
+        v = _peer_value(player, avg_key, total_key)
+        out["values"][key] = v
+        if not qualified or v <= 0:
+            out[key] = None
+            continue
+        greater = (pool_n - bisect.bisect_right(ent["sorted"][key], v)) if ent else 0
+        out[key] = greater + 1
+    return out
+
+
+_BRIEF_MAX_IDS = 30
+
+
+@app.get("/api/players/brief")
+def api_players_brief(ids: str = ""):
+    """'내 선수' 즐겨찾기 빠른 보기용 초경량 요약(최대 30명). 인메모리 선수 요약 캐시만 읽어 DB 조회가 없다.
+    이름 표시는 다른 공개 API와 같은 실명 규칙(_apply_real_name)을 따른다."""
+    want: list[int] = []
+    for tok in str(ids or "").split(","):
+        pid = _parse_share_id(tok)
+        if pid is not None and pid not in _CANARY_PLAYER_IDS and pid not in want:
+            want.append(pid)
+        if len(want) >= _BRIEF_MAX_IDS:
+            break
+    pmap = _get_player_stats_map_base() if want else {}
+    out = []
+    for pid in want:
+        base_p = pmap.get(pid)
+        if not base_p:
+            continue
+        p = _apply_real_name(dict(base_p))
+        out.append({
+            "player_id": pid,
+            "name_display": p.get("name_display") or "미등록",
+            "jersey_no": str(p.get("jersey_no") or ""),
+            "team_name": p.get("team_name") or "",
+            "category": p.get("category") or "",
+            "games_played": _peer_games(p),
+            "ppg": _peer_value(p, "ppg", "total_pts"),
+            "rpg": _peer_value(p, "rpg", "reb"),
+            "apg": _peer_value(p, "apg", "ast"),
+            "eff_pg": _peer_value(p, "eff_pg", "eff"),
+        })
+    return {"players": out}
+
+
 @app.get("/api/players/{player_id}")
 def api_player_detail(player_id: int, request: Request, game_id: Optional[int] = None):
     if player_id in _CANARY_PLAYER_IDS:
@@ -1961,10 +2619,17 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
     except Exception:
         peer_pct = None
 
+    # Batch C: 같은 종별 내 부문별 전국 순위(캐시된 선수 요약만 사용, 추가 DB 조회 없음)
+    try:
+        stat_ranks = _stat_ranks(player)
+    except Exception:
+        stat_ranks = None
+
     # B: source의 외부 AI 이름 정규화 (has_location은 원본 source로 이미 계산됨)
     return _sanitize_public({
         "player": _attach_pro_badge(player),
         "peer_percentiles": peer_pct,
+        "stat_ranks": stat_ranks,
         "events": enriched_events,
         "all_events_for_shot": shot_events,
         "game_log": game_log,
@@ -2116,6 +2781,18 @@ def _rank_sort_key(sort_by: str, avg: bool):
 
 _FG_PCT_MIN_ATT = 10
 RANK_SORT_OPTIONS = ("득점순", "공헌도(EFF)순", "공헌도순", "야투율순", "리바운드순", "어시스트순", "스틸순", "블록순", "3점슛순", "파울유도순")
+# Batch C: 부문별 6관왕 탭·외부 링크용 짧은 정렬 키(ppg·rpg·apg·spg·bpg·tpm)도 한글 옵션과 똑같이 받는다.
+RANK_SORT_ALIASES = {
+    "ppg": "득점순", "pts": "득점순",
+    "rpg": "리바운드순", "reb": "리바운드순",
+    "apg": "어시스트순", "ast": "어시스트순",
+    "spg": "스틸순", "stl": "스틸순",
+    "bpg": "블록순", "blk": "블록순",
+    "tpm": "3점슛순", "fg3": "3점슛순", "3pm": "3점슛순",
+    "eff": "공헌도(EFF)순", "fg_pct": "야투율순",
+}
+RANK_SORT_STAT_KEYS = {"득점순": "ppg", "리바운드순": "rpg", "어시스트순": "apg", "스틸순": "spg", "블록순": "bpg", "3점슛순": "tpm",
+                       "공헌도(EFF)순": "eff", "공헌도순": "eff", "야투율순": "fg_pct", "파울유도순": "fd"}
 
 
 def _recent_30d_rows(today_str: str) -> tuple[list[dict], str]:
@@ -2155,6 +2832,10 @@ def api_player_rankings(
     if not period or period in ("current", "season"):
         period = cur_season
     query = (query or "").strip()
+    sort_by = str(sort_by or "").strip()
+    sort_by = RANK_SORT_ALIASES.get(sort_by.lower(), sort_by)
+    if sort_by not in RANK_SORT_OPTIONS:
+        sort_by = "득점순"
     ckey = ("r_players", rank_mode, sort_by, category, sido, min_games, season, period, query, limit, offset, today_str)
     cacheable = offset <= _CACHEABLE_PAGE_OFFSET
     cached = _cache_get(ckey) if cacheable else None
@@ -2224,7 +2905,8 @@ def api_player_rankings(
         "total": len(filtered),
         "period": period,
         "season": cur_season,
-        "sort_by": sort_by if sort_by in RANK_SORT_OPTIONS else "득점순",
+        "sort_by": sort_by,
+        "stat": RANK_SORT_STAT_KEYS.get(sort_by, "ppg"),
         "window": {"from": window_from, "to": today_str} if window_from else None,
         "min_games": min_games,
         "offset": offset,
@@ -2338,6 +3020,210 @@ def api_team_roster(category: str = "전체", team_name: str = "", query: str = 
     )
     rows = [_attach_pro_badge(_apply_real_name(r)) for r in rows]
     return _cache_set(ckey, {"team_name": team_name, "category": category, "players": rows}, _CACHE_SHORT_TTL_SEC)
+
+
+# ==================== Batch C: 팀 전용 페이지 ====================
+_TEAM_ROSTER_MAX = 100
+_TEAM_RECENT_GAMES_MAX = 20
+_TEAM_UPCOMING_MAX = 5
+_TEAM_LEADERS = (("pts", "ppg", "total_pts", "득점왕"), ("reb", "rpg", "reb", "리바운드왕"), ("ast", "apg", "ast", "어시스트왕"))
+
+
+def _team_query(team, category="") -> tuple[str, str]:
+    """요청의 팀명·종별을 정리한다. 팀명은 팀 순위표와 같은 모클럽명(clean_team_display_name)으로 맞추고, '전체'는 종별 미지정으로 본다."""
+    t = _og_clean(team if isinstance(team, str) else "")[:80]
+    c = _og_clean(category if isinstance(category, str) else "")[:40]
+    return (db.clean_team_display_name(t) if t else ""), ("" if c == "전체" else c)
+
+
+def _get_team_index() -> dict:
+    """모클럽명 → {경기 목록(최신순), 선수 ID 목록}. 이미 캐시된 경기·선수 요약만 훑어 만들고(DB 조회 0회),
+    두 기본 캐시가 새로 만들어질 때만 다시 계산한다. 없는 팀 조회는 dict 조회 한 번으로 끝난다."""
+    games = _get_all_games_base()
+    pmap = _get_player_stats_map_base()
+    cached = _cache_get("__team_index__")
+    if cached is not None and cached[0] is games and cached[1] is pmap:
+        return cached[2]
+    canon_memo: dict[str, str] = {}
+
+    def canon_of(raw: str) -> str:
+        c = canon_memo.get(raw)
+        if c is None:
+            c = "" if db.is_malformed_tournament_team(raw) else db.clean_team_display_name(raw)
+            canon_memo[raw] = c
+        return c
+
+    index: dict[str, dict] = {}
+    for g in games:
+        if g.get("id") in _CANARY_GAME_IDS:
+            continue
+        seen = set()
+        for side in ("team_a", "team_b"):
+            raw = str(g.get(side) or "").strip()
+            canon = canon_of(raw) if raw else ""
+            if canon and canon not in seen:
+                seen.add(canon)
+                index.setdefault(canon, {"games": [], "players": []})["games"].append((g, side))
+    for pid, p in list(pmap.items()):
+        if pid in _CANARY_PLAYER_IDS or str(p.get("jersey_no") or "").strip() in _PEER_SKIP_JERSEYS:
+            continue
+        raw = str(p.get("team_name") or "").strip()
+        canon = canon_of(raw) if raw else ""
+        if canon:
+            index.setdefault(canon, {"games": [], "players": []})["players"].append(pid)
+    _cache_set("__team_index__", (games, pmap, index))
+    return index
+
+
+def _team_game_row(g: dict, side: str) -> dict:
+    other = "team_b" if side == "team_a" else "team_a"
+    try:
+        sa, sb = int(g.get("score_a") or 0), int(g.get("score_b") or 0)
+    except (TypeError, ValueError):
+        sa = sb = 0
+    my, opp = (sa, sb) if side == "team_a" else (sb, sa)
+    has_score = (sa + sb) > 0
+    yt_id = str(g.get("youtube_id") or "").strip()
+    yt_url = str(g.get("youtube_url") or "").strip()
+    if not yt_url.lower().startswith(("https://", "http://")):
+        yt_url = f"https://www.youtube.com/watch?v={yt_id}" if yt_id else ""
+    return {
+        "id": g.get("id"),
+        "game_date": str(g.get("game_date") or ""),
+        "tournament": str(g.get("tournament") or ""),
+        "category": str(g.get("category") or ""),
+        "round_label": str(g.get("round_label") or ""),
+        "team_a": g.get("team_a"),
+        "team_b": g.get("team_b"),
+        "score_a": sa,
+        "score_b": sb,
+        "is_home": side == "team_a",
+        "opponent": db.clean_team_display_name(str(g.get(other) or "")) or "상대팀",
+        "my_score": my,
+        "opp_score": opp,
+        "has_score": has_score,
+        "result": ("승" if my > opp else "패" if my < opp else "무") if has_score else "",
+        "analysis_status": g.get("analysis_status") or "",
+        "youtube_url": yt_url,
+        "youtube_id": yt_id,
+        "has_video": bool(yt_url),
+    }
+
+
+def _team_profile_data(team, category="") -> Optional[dict]:
+    """팀 전용 페이지 데이터(전적·로스터·부문별 리더·최근 경기). 캐시된 경기·선수 요약만 사용(DB 조회 0회), 결과는 10분 캐시.
+    없는 팀·오염 팀명(대회명이 팀명으로 들어간 행)은 None. 선수 이름은 다른 공개 API와 같은 실명 규칙(_apply_real_name)."""
+    canon, cat = _team_query(team, category)
+    if not canon or db.is_malformed_tournament_team(canon):
+        return None
+    ckey = ("team_profile", canon, cat)
+    cached = _cache_get(ckey)
+    if cached is not None:
+        return cached
+    ent = _get_team_index().get(canon)
+    if not ent:
+        return None
+    pmap = _get_player_stats_map_base()
+    all_players = [pmap[pid] for pid in ent["players"] if pid in pmap]
+    cats = {str(g.get("category") or "").strip() for g, _s in ent["games"]} | {str(p.get("category") or "").strip() for p in all_players}
+    cats.discard("")
+    categories = db.sort_categories(cats)
+    games = [(g, s) for g, s in ent["games"] if not cat or str(g.get("category") or "").strip() == cat]
+    players = [p for p in all_players if not cat or str(p.get("category") or "").strip() == cat]
+    if cat and not games and not players:
+        return None
+
+    today = _kst_today_str()
+    rec = {"games": 0, "wins": 0, "losses": 0, "draws": 0, "pts_for": 0, "pts_against": 0}
+    recent, upcoming = [], []
+    for g, side in games:
+        row = _team_game_row(g, side)
+        if row["has_score"]:
+            rec["games"] += 1
+            rec["pts_for"] += row["my_score"]
+            rec["pts_against"] += row["opp_score"]
+            rec["wins" if row["result"] == "승" else "losses" if row["result"] == "패" else "draws"] += 1
+        if not row["has_score"] and row["game_date"][:10] > today:
+            upcoming.append(row)
+        elif len(recent) < _TEAM_RECENT_GAMES_MAX:
+            recent.append(row)
+    n = max(1, rec["games"])
+    rec.update(
+        win_rate=round(rec["wins"] / n * 100, 1) if rec["games"] else 0.0,
+        avg_pts=round(rec["pts_for"] / n, 1),
+        avg_allowed=round(rec["pts_against"] / n, 1),
+        pt_diff=round((rec["pts_for"] - rec["pts_against"]) / n, 1),
+        record_str=f"{rec['wins']}승 {rec['losses']}패" + (f" {rec['draws']}무" if rec["draws"] else ""),
+        total_games=len(games),
+    )
+    upcoming = sorted(upcoming, key=lambda r: (r["game_date"], r["id"] or 0))[:_TEAM_UPCOMING_MAX]
+
+    roster = []
+    for base_p in players:
+        p = _attach_pro_badge(_apply_real_name(dict(base_p)))
+        roster.append({
+            "player_id": p.get("player_id"),
+            "name_display": p.get("name_display") or "미등록",
+            "jersey_no": str(p.get("jersey_no") or ""),
+            "category": p.get("category") or "",
+            "games_played": _peer_games(p),
+            "total_pts": p.get("total_pts") or 0,
+            "ppg": _peer_value(p, "ppg", "total_pts"),
+            "rpg": _peer_value(p, "rpg", "reb"),
+            "apg": _peer_value(p, "apg", "ast"),
+            "spg": _peer_value(p, "spg", "stl"),
+            "eff_pg": _peer_value(p, "eff_pg", "eff"),
+            "pro_badge": p.get("pro_badge") or "",
+        })
+    roster.sort(key=lambda r: (-r["ppg"], -r["games_played"], -r["eff_pg"], str(r["jersey_no"])))
+
+    # 팀 내 부문별 리더: 3경기 이상 뛴 선수가 있으면 그 안에서, 없으면 전체에서 뽑는다(1경기 반짝 기록 방지)
+    lead_pool = [r for r in roster if r["games_played"] >= _PEER_MIN_GAMES] or [r for r in roster if r["games_played"] >= 1]
+    leaders = {}
+    for key, avg_key, _total_key, title in _TEAM_LEADERS:
+        best = max(lead_pool, key=lambda r: (r[avg_key], r["games_played"]), default=None)
+        if best and best[avg_key] > 0:
+            leaders[key] = {
+                "title": title, "stat": avg_key, "value": best[avg_key], "player_id": best["player_id"],
+                "name_display": best["name_display"], "jersey_no": best["jersey_no"], "games_played": best["games_played"],
+            }
+
+    regions: dict[str, int] = {}
+    for p in players or all_players:
+        rf = str(p.get("region_full") or "").strip()
+        if rf and rf not in ("전국", "미지정", "미지정 미지정"):
+            regions[rf] = regions.get(rf, 0) + 1
+    share_url, og_image = _team_share_urls(canon, cat)
+    result = {
+        "team_name": canon,
+        "category": cat or (categories[0] if len(categories) == 1 else "전체"),
+        "category_filtered": bool(cat),
+        "categories": categories,
+        "region_full": max(regions, key=regions.get) if regions else "",
+        "record": rec,
+        "roster": roster[:_TEAM_ROSTER_MAX],
+        "roster_total": len(roster),
+        "leaders": leaders,
+        "recent_games": recent,
+        "upcoming_games": upcoming,
+        "share": {"url": share_url, "og_image": og_image},
+        "_meta": {
+            "source": "HoopStat",
+            "notice": "Protected under Korean Copyright Act Art. 93 & UCPA. Automated scraping prohibited.",
+        },
+    }
+    return _cache_set(ckey, result, _CACHE_SHORT_TTL_SEC)
+
+
+@app.get("/api/teams/profile")
+def api_team_profile(team: str = "", category: str = ""):
+    """팀 전용 페이지: 팀명·종별·전적·로스터(실명)·팀 내 부문별 리더·최근 경기(유튜브 링크). 10분 캐시."""
+    if not (team or "").strip():
+        raise HTTPException(status_code=400, detail="team 파라미터(팀명)가 필요합니다.")
+    prof = _team_profile_data(team, category)
+    if not prof:
+        raise HTTPException(status_code=404, detail="팀을 찾을 수 없습니다.")
+    return prof
 
 
 @app.get("/api/rankings/regions")
@@ -2664,17 +3550,55 @@ class AdminPlayerUpdate(BaseModel):
     real_name: Optional[str] = None
     is_name_public: bool = False
     birth_year: Optional[int] = None
+    jersey_no: Optional[str] = None   # Batch D: /admin 선수 관리 탭에서 등번호 수정(None 이면 그대로 둔다)
+
+
+_JERSEY_RE = re.compile(r"^\d{1,3}$")
+
+
+def _admin_change_jersey(pid: int, raw_jersey: str) -> bool:
+    """선수 등번호를 바꾼다. 같은 팀·같은 종별에 이미 그 번호를 쓰는 선수가 있으면 409. 바뀌었으면 True."""
+    jersey = str(raw_jersey or "").strip()
+    if not (_JERSEY_RE.match(jersey) or jersey in ("미상", "벤치")):
+        raise HTTPException(status_code=400, detail="등번호는 숫자(0~999) 또는 '미상'·'벤치'만 입력할 수 있습니다.")
+    conn = db.get_connection()
+    try:
+        row = conn.execute("SELECT id, team_name, jersey_no, home_category FROM players WHERE id = ?", (pid,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
+        if str(row["jersey_no"] or "") == jersey:
+            return False
+        clash = conn.execute(
+            "SELECT id FROM players WHERE team_name = ? AND jersey_no = ? AND COALESCE(home_category, '') = ? AND id <> ?",
+            (row["team_name"], jersey, str(row["home_category"] or ""), pid),
+        ).fetchone()
+        if clash:
+            raise HTTPException(status_code=409, detail=f"같은 팀에 이미 #{jersey} 선수가 있습니다. (선수 ID {int(clash['id'])})")
+        try:
+            conn.execute("UPDATE players SET jersey_no = ? WHERE id = ?", (jersey, pid))
+            conn.commit()
+        except HTTPException:
+            raise
+        except Exception:
+            conn.rollback()   # DB 고유 제약(팀·등번호) 충돌 — 다른 종별의 같은 번호 선수 등
+            raise HTTPException(status_code=409, detail=f"같은 팀에 이미 #{jersey} 선수가 있어 등번호를 바꿀 수 없습니다.")
+        return True
+    finally:
+        conn.close()
 
 
 @app.post("/api/admin/players/{pid}")
 def api_admin_update_player(pid: int, body: AdminPlayerUpdate, request: Request):
     _check_admin(request, body.pin)
+    jersey_changed = _admin_change_jersey(pid, body.jersey_no) if body.jersey_no is not None else False
     db.update_player_consent(pid, body.real_name, body.is_name_public, birth_year=body.birth_year)
+    if jersey_changed:
+        _log_security_event("ADMIN_PLAYER_JERSEY_CHANGE", request, {"player_id": pid})
     # D16: 인메모리 캐시만 비우면 사전 집계 테이블(player_summary_cache.payload_json)에 남은 옛 이름이 다시 올라온다.
     # → 해당 선수의 집계 payload를 최신 이름으로 고친 뒤 캐시를 비워 즉시 반영한다.
     synced = _sync_player_summary_payload(pid)
     _cache_clear()  # 이름·출생연도 수정이 캐시된 응답에 즉시 반영되도록
-    return {"ok": True, "summary_rows_synced": synced}
+    return {"ok": True, "summary_rows_synced": synced, "jersey_changed": jersey_changed}
 
 
 def _sync_player_summary_payload(pid: int) -> int:
@@ -2704,6 +3628,8 @@ def _sync_player_summary_payload(pid: int) -> int:
             except Exception:
                 continue
             payload["real_name"] = rname
+            if "jersey_no" in payload:
+                payload["jersey_no"] = jno
             payload["is_name_public"] = 1 if is_pub else 0
             payload["name_display"] = name_disp
             payload["player_label"] = label
@@ -2773,12 +3699,35 @@ def _warn_insecure_defaults():
         )
     if _DOCS_ENABLED:
         print("[HOOPSTAT_SEC] WARNING: HOOPSTAT_ENABLE_DOCS=1 — /docs, /openapi.json 이 공개되어 있습니다.", flush=True)
-_ALLOWED_ROLES = {"선수", "학부모", "학원·클럽", "단체·협회", "감독·코치"}
+_ALLOWED_ROLES = {"선수", "학부모", "학원·클럽", "단체·협회", "감독·코치", "동호인", "기타"}
+_ROLE_ALIASES = {"코치·감독": "감독·코치", "코치": "감독·코치", "감독": "감독·코치", "동호회": "동호인"}
+_TERMS_VERSION = "2026-12-23"   # /terms · /privacy 문서 판. 문서를 고치면 함께 올린다(가입 시 동의한 판을 기록).
+_EMAIL_RE = re.compile(r"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$")
+_AUTH_TABLES_LOCK = threading.Lock()
 _ALLOWED_PREFIXES = {"문의", "건의", "기록수정", "기타"}
 _AUTH_BOARD_TABLES_READY = False
 
 
+def _add_columns_if_missing(conn, table: str, columns: tuple) -> None:
+    """기존 테이블에 없는 컬럼만 추가한다. columns = ((이름, "타입 DEFAULT ..."), ...). 테이블·컬럼명은 코드 상수만 넘긴다."""
+    if os.environ.get("DATABASE_URL", "").strip():
+        for name, ddl in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {ddl}")
+        return
+    have = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    for name, ddl in columns:
+        if name not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+
 def _ensure_auth_and_board_tables(conn):
+    if _AUTH_BOARD_TABLES_READY:
+        return
+    with _AUTH_TABLES_LOCK:   # 동시 첫 요청이 테이블 생성·컬럼 추가를 겹쳐 실행하지 않게 한다
+        _ensure_auth_and_board_tables_locked(conn)
+
+
+def _ensure_auth_and_board_tables_locked(conn):
     global _AUTH_BOARD_TABLES_READY
     if _AUTH_BOARD_TABLES_READY:
         return
@@ -2815,6 +3764,12 @@ def _ensure_auth_and_board_tables(conn):
         )
         """
     )
+    # Batch D: 약관 동의 기록 · 비밀번호 재설정 시 기존 토큰 무효화용 컬럼 (기존 회원 행은 기본값으로 채워진다)
+    _add_columns_if_missing(conn, "users", (
+        ("terms_agreed_at", "TEXT DEFAULT ''"),
+        ("terms_version", "TEXT DEFAULT ''"),
+        ("token_version", "INTEGER DEFAULT 0"),
+    ))
     conn.commit()
     _AUTH_BOARD_TABLES_READY = True
 
@@ -2834,9 +3789,14 @@ def _verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def _make_auth_token(user_id: int, email: str, role: str) -> str:
+def _make_auth_token(user_id: int, email: str, role: str, token_version: int = 0) -> str:
+    """무상태 로그인 토큰. token_version 은 비밀번호 재설정 때마다 1씩 올라가 그 전에 발급된 토큰을 모두 무효화한다.
+    (버전 0은 Batch D 이전 형식 "uid|email|role|exp" 그대로라 기존 로그인 토큰도 계속 유효하다.)"""
     exp = int(time.time()) + 30 * 86400
-    payload = base64.urlsafe_b64encode(f"{user_id}|{email}|{role}|{exp}".encode("utf-8")).decode("ascii")
+    raw = f"{user_id}|{email}|{role}|{exp}"
+    if int(token_version or 0) > 0:
+        raw += f"|v{int(token_version)}"
+    payload = base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii")
     sig = hmac.new(_AUTH_SECRET, payload.encode("ascii"), hashlib.sha256).hexdigest()[:32]
     return f"{payload}.{sig}"
 
@@ -2848,10 +3808,15 @@ def _parse_auth_token(token: str) -> dict | None:
         if not hmac.compare_digest(sig, expected):
             return None
         raw = base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8")
+        ver = 0
+        m_ver = re.search(r"\|v(\d{1,9})$", raw)
+        if m_ver:
+            ver = int(m_ver.group(1))
+            raw = raw[:m_ver.start()]
         uid_s, email, role, exp_s = raw.split("|", 3)
         if int(exp_s) < int(time.time()):
             return None
-        return {"user_id": int(uid_s), "email": email, "role": role}
+        return {"user_id": int(uid_s), "email": email, "role": role, "token_version": ver}
     except Exception:
         return None
 
@@ -2869,12 +3834,18 @@ def _current_user_from_request(request: Request) -> dict | None:
     try:
         _ensure_auth_and_board_tables(conn)
         row = conn.execute(
-            "SELECT id, email, name, role, org_name, birth_year, verified_status, created_at FROM users WHERE id = ?",
+            "SELECT id, email, name, role, org_name, birth_year, verified_status, created_at, token_version FROM users WHERE id = ?",
             (info["user_id"],),
         ).fetchone()
     finally:
         conn.close()
-    return dict(row) if row else None
+    if not row:
+        return None
+    user = dict(row)
+    # 비밀번호를 재설정하면 token_version 이 올라가 그 전에 발급된 토큰은 여기서 걸러진다.
+    if int(user.pop("token_version", 0) or 0) != int(info.get("token_version") or 0):
+        return None
+    return user
 
 
 class RegisterBody(BaseModel):
@@ -2884,6 +3855,9 @@ class RegisterBody(BaseModel):
     role: str = "선수"
     org_name: str = ""
     birth_year: Optional[int] = None
+    # 이용약관·개인정보처리방침 동의. True 면 동의 시각·문서 판을 기록한다. 명시적으로 False 면 가입을 거절한다.
+    # (None = 배포 직후 브라우저에 남아 있는 이전 화면 호환용. 화면은 모두 True 를 보낸다.)
+    agree_terms: Optional[bool] = None
 
 
 class LoginBody(BaseModel):
@@ -2894,17 +3868,24 @@ class LoginBody(BaseModel):
 @app.post("/api/auth/register")
 def api_auth_register(body: RegisterBody):
     email = (body.email or "").strip().lower()
-    if "@" not in email or len(email) < 5:
+    if len(email) < 5 or len(email) > 120 or not _EMAIL_RE.match(email):
         raise HTTPException(status_code=400, detail="올바른 이메일 주소를 입력해 주세요.")
     if len(body.password or "") < 6:
         raise HTTPException(status_code=400, detail="비밀번호는 6자 이상으로 입력해 주세요.")
+    if len(body.password) > 200:
+        raise HTTPException(status_code=400, detail="비밀번호가 너무 깁니다.")
+    if body.agree_terms is False:
+        raise HTTPException(status_code=400, detail="이용약관과 개인정보처리방침에 동의해야 가입할 수 있습니다.")
     name = (body.name or "").strip()[:30]
     if len(name) < 2:
         raise HTTPException(status_code=400, detail="이름(또는 닉네임)을 2자 이상 입력해 주세요.")
-    role = body.role if body.role in _ALLOWED_ROLES else "선수"
+    role = _ROLE_ALIASES.get((body.role or "").strip(), (body.role or "").strip())
+    if role not in _ALLOWED_ROLES:
+        role = "선수"
     org_name = (body.org_name or "").strip()[:60]
     now_s = _kst_now().strftime("%Y-%m-%d %H:%M:%S")
     pw_hash = _hash_password(body.password)
+    agreed_at, agreed_ver = (now_s, _TERMS_VERSION) if body.agree_terms else ("", "")
 
     conn = db.get_connection()
     try:
@@ -2914,10 +3895,11 @@ def api_auth_register(body: RegisterBody):
             raise HTTPException(status_code=409, detail="이미 가입된 이메일입니다. 로그인해 주세요.")
         cur = conn.execute(
             """
-            INSERT INTO users (email, password_hash, name, role, org_name, birth_year, verified_status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, '미인증', ?)
+            INSERT INTO users (email, password_hash, name, role, org_name, birth_year, verified_status, created_at,
+                               terms_agreed_at, terms_version)
+            VALUES (?, ?, ?, ?, ?, ?, '미인증', ?, ?, ?)
             """,
-            (email, pw_hash, name, role, org_name, body.birth_year, now_s),
+            (email, pw_hash, name, role, org_name, body.birth_year, now_s, agreed_at, agreed_ver),
         )
         uid = int(cur.lastrowid)
         conn.commit()
@@ -2939,14 +3921,14 @@ def api_auth_login(body: LoginBody):
     try:
         _ensure_auth_and_board_tables(conn)
         row = conn.execute(
-            "SELECT id, email, password_hash, name, role, org_name, verified_status FROM users WHERE email = ?",
+            "SELECT id, email, password_hash, name, role, org_name, verified_status, token_version FROM users WHERE email = ?",
             (email,),
         ).fetchone()
     finally:
         conn.close()
     if not row or not _verify_password(body.password or "", row["password_hash"]):
         raise HTTPException(status_code=401, detail="이메일 또는 비밀번호가 올바르지 않습니다.")
-    token = _make_auth_token(int(row["id"]), row["email"], row["role"])
+    token = _make_auth_token(int(row["id"]), row["email"], row["role"], int(row["token_version"] or 0))
     return {
         "ok": True,
         "token": token,
@@ -3273,3 +4255,816 @@ def api_recruit_apply(notice_id: int, body: RecruitApplyBody, request: Request):
     finally:
         conn.close()
     return {"ok": True, "message": f"[{exists['title']}] {tname} 참가 신청이 접수되었습니다!"}
+
+
+# ==================== Batch D: 전용 관리자 페이지(/admin) · 회원가입/로그인 페이지 · 비밀번호 재설정 · 법적 페이지 · 정정/삭제 요청 ====================
+import smtplib
+from email.mime.text import MIMEText
+
+_PAGE_CACHE: dict = {}
+_PAGE_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+_RL_FORM: dict[str, deque] = {}          # 공개 폼(정정·삭제 요청, 비밀번호 재설정) 전용 호출 제한 버킷
+_REMOVAL_STATUSES = ("접수", "처리완료", "반려")
+_REMOVAL_REQUESTER_TYPES = ("선수 본인", "보호자(법정대리인)", "지도자·팀 관계자", "기타")
+_REMOVAL_REQUEST_TYPES = ("정정", "비공개", "삭제")
+_APPLICATION_STATUSES = ("접수", "확인", "승인", "반려")
+_INQUIRY_STATUSES = ("접수", "처리중", "답변완료")
+_PW_RESET_CODE_TTL = 30 * 60             # 재설정 코드 유효 시간: 30분
+_PW_RESET_PENDING_TTL = 24 * 3600        # 메일 미설정 시 운영자 발급 대기 시간: 24시간
+_PW_RESET_MAX_ATTEMPTS = 5               # 코드 1개당 입력 허용 횟수
+_PW_RESET_MAX_ATTEMPTS_DAY = 15          # 회원 1명당 24시간 누적 입력 허용 횟수(코드 재발급으로 5회 제한을 우회하지 못하게)
+_PW_RESET_MAX_REQUESTS_HOUR = 3          # 회원 1명당 1시간 재설정 요청 횟수
+_PW_RESET_FAIL_MSG = "재설정 코드가 올바르지 않거나 만료되었습니다. 코드를 다시 확인하거나 재설정을 새로 요청해 주세요."
+_BATCH_D_TABLES_READY = False
+_CACHE_REFRESH_LOCK = threading.Lock()
+
+
+def _page_response(filename: str, private: bool = False) -> HTMLResponse:
+    """web_static 의 독립 HTML 페이지를 내려준다. private 페이지(/admin·/login·/signup)는 어떤 캐시에도 저장하지 않고 색인도 막는다."""
+    path = os.path.join(STATIC_DIR, filename)
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        raise HTTPException(status_code=404, detail="페이지를 찾을 수 없습니다.")
+    cached = _PAGE_CACHE.get(filename)
+    if not cached or cached[0] != mtime:
+        with open(path, encoding="utf-8") as f:
+            cached = (mtime, f.read())
+        _PAGE_CACHE[filename] = cached
+    headers = {
+        "Content-Security-Policy": _PAGE_CSP,
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer" if private else "same-origin",
+    }
+    if private:
+        headers["Cache-Control"] = _NO_STORE
+        headers["Pragma"] = "no-cache"
+        headers["X-Robots-Tag"] = "noindex, nofollow"
+    else:
+        headers["Cache-Control"] = "public, max-age=300, s-maxage=600"
+    return HTMLResponse(cached[1], headers=headers)
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def serve_admin_page():
+    return _page_response("admin.html", private=True)
+
+
+@app.get("/login", response_class=HTMLResponse)
+def serve_login_page():
+    return _page_response("auth.html", private=True)
+
+
+@app.get("/signup", response_class=HTMLResponse)
+def serve_signup_page():
+    return _page_response("auth.html", private=True)
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def serve_privacy_page():
+    return _page_response("privacy.html")
+
+
+@app.get("/terms", response_class=HTMLResponse)
+def serve_terms_page():
+    return _page_response("terms.html")
+
+
+@app.get("/request-removal", response_class=HTMLResponse)
+def serve_request_removal_page():
+    return _page_response("request_removal.html")
+
+
+def _ensure_batch_d_tables(conn):
+    """정정·삭제 요청, 비밀번호 재설정 코드 테이블을 처음 쓸 때 만든다(회원·문의·대회 신청 테이블도 함께 보장)."""
+    global _BATCH_D_TABLES_READY
+    _ensure_auth_and_board_tables(conn)
+    _ensure_recruit_tables(conn)
+    if _BATCH_D_TABLES_READY:
+        return
+    with _AUTH_TABLES_LOCK:
+        if _BATCH_D_TABLES_READY:
+            return
+        is_pg = bool(os.environ.get("DATABASE_URL", "").strip())
+        pk = "SERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS removal_requests (
+                id {pk},
+                requester_type TEXT NOT NULL,
+                requester_name TEXT NOT NULL DEFAULT '',
+                contact TEXT NOT NULL,
+                request_type TEXT NOT NULL DEFAULT '삭제',
+                target_player TEXT NOT NULL DEFAULT '',
+                target_team TEXT NOT NULL DEFAULT '',
+                target_url TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT '접수',
+                admin_memo TEXT NOT NULL DEFAULT '',
+                consent_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS password_reset_codes (
+                id {pk},
+                user_id INTEGER NOT NULL,
+                email TEXT NOT NULL,
+                code_hash TEXT NOT NULL DEFAULT '',
+                expires_at INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                used_at TEXT NOT NULL DEFAULT '',
+                issued_by TEXT NOT NULL DEFAULT 'pending',
+                created_epoch INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+        _BATCH_D_TABLES_READY = True
+
+
+def _now_str() -> str:
+    return _kst_now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _rl_blocked(key: str, max_n: int, window: float) -> bool:
+    now = time.time()
+    with _RL_LOCK:
+        return len(_rl_recent(_RL_FORM, key, now, window)) >= max_n
+
+
+def _rl_note(key: str, window: float) -> None:
+    now = time.time()
+    with _RL_LOCK:
+        if len(_RL_FORM) > 5000:
+            _RL_FORM.clear()
+        _rl_recent(_RL_FORM, key, now, window).append(now)
+
+
+def _rl_allow(key: str, max_n: int, window: float) -> bool:
+    """window 초 안에 max_n 번까지만 허용한다. 허용이면 기록하고 True."""
+    now = time.time()
+    with _RL_LOCK:
+        if len(_RL_FORM) > 5000:
+            _RL_FORM.clear()
+        q = _rl_recent(_RL_FORM, key, now, window)
+        if len(q) >= max_n:
+            return False
+        q.append(now)
+        return True
+
+
+def _too_many(detail: str) -> HTTPException:
+    return HTTPException(status_code=429, detail=detail, headers={"Retry-After": "60"})
+
+
+def _check_admin_pii(request: Request):
+    """회원 이메일·신청자 연락처처럼 개인정보를 돌려주는 관리자 API용 인증.
+    운영(Cloud Run)에서 공개된 기본 PIN 으로는 열리지 않게 한다 — HOOPSTAT_ADMIN_PIN 을 설정해야 쓸 수 있다."""
+    _check_admin(request)
+    if _ADMIN_PIN_IS_DEFAULT and _ON_CLOUD_RUN:
+        raise HTTPException(
+            status_code=409,
+            detail="기본 관리자 PIN 으로는 개인정보 관리 기능을 쓸 수 없습니다. Cloud Run 환경변수 HOOPSTAT_ADMIN_PIN 을 설정한 뒤 다시 로그인해 주세요.",
+        )
+
+
+def _clip(v, n: int) -> str:
+    return str(v or "").strip()[:n]
+
+
+def _limit(v, default: int, cap: int) -> int:
+    try:
+        return max(1, min(cap, int(v or default)))
+    except (TypeError, ValueError):
+        return default
+
+
+# ---------- 정보 정정·비공개·삭제 요청 (공개 접수 → /admin 에서 처리) ----------
+class RemovalRequestBody(BaseModel):
+    requester_type: str = ""
+    requester_name: str = ""
+    contact: str = ""
+    request_type: str = "삭제"
+    target_player: str = ""
+    target_team: str = ""
+    target_url: str = ""
+    reason: str = ""
+    consent: bool = False
+    website: str = ""   # 사람 눈에는 안 보이는 칸. 자동 등록 프로그램이 채우면 저장하지 않는다.
+
+
+@app.post("/api/removal-requests", status_code=201)
+def api_create_removal_request(body: RemovalRequestBody, request: Request):
+    ok_msg = "요청이 접수되었습니다. 운영팀이 확인한 뒤 남겨 주신 연락처로 처리 결과를 알려 드립니다."
+    if (body.website or "").strip():
+        return {"ok": True, "message": ok_msg}
+    if body.consent is not True:
+        raise HTTPException(status_code=400, detail="개인정보 수집·이용에 동의해야 요청을 접수할 수 있습니다.")
+    requester_type = _clip(body.requester_type, 30)
+    request_type = _clip(body.request_type, 10)
+    if requester_type not in _REMOVAL_REQUESTER_TYPES:
+        raise HTTPException(status_code=400, detail="요청자 유형을 선택해 주세요.")
+    if request_type not in _REMOVAL_REQUEST_TYPES:
+        raise HTTPException(status_code=400, detail="요청 종류(정정·비공개·삭제)를 선택해 주세요.")
+    contact = _clip(body.contact, 120)
+    if len(contact) < 7:
+        raise HTTPException(status_code=400, detail="처리 결과를 받을 연락처(전화번호 또는 이메일)를 정확히 입력해 주세요.")
+    target_player, target_team = _clip(body.target_player, 60), _clip(body.target_team, 80)
+    if not target_player and not target_team:
+        raise HTTPException(status_code=400, detail="대상 선수 이름 또는 팀 이름을 입력해 주세요.")
+    reason = _clip(body.reason, 2000)
+    if len(reason) < 5:
+        raise HTTPException(status_code=400, detail="요청 사유를 5자 이상 입력해 주세요.")
+    ip = _client_ip(request)
+    if not _rl_allow(f"removal:{ip}", 5, 600.0):
+        raise _too_many("요청이 너무 많습니다. 10분 후 다시 시도해 주세요.")
+    now_s = _now_str()
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        cur = conn.execute(
+            """
+            INSERT INTO removal_requests (
+                requester_type, requester_name, contact, request_type, target_player, target_team, target_url,
+                reason, status, admin_memo, consent_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '접수', '', ?, ?, ?)
+            """,
+            (requester_type, _clip(body.requester_name, 40), contact, request_type, target_player, target_team,
+             _clip(body.target_url, 300), reason, now_s, now_s, now_s),
+        )
+        rid = int(cur.lastrowid)
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "id": rid, "message": ok_msg}
+
+
+class RemovalStatusBody(BaseModel):
+    status: str
+    admin_memo: Optional[str] = None
+
+
+@app.get("/api/admin/removal-requests")
+def api_admin_removal_requests(request: Request, status: str = "전체", limit: int = 200):
+    _check_admin_pii(request)
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        where, params = "", []
+        if status in _REMOVAL_STATUSES:
+            where, params = "WHERE status = ?", [status]
+        rows = conn.execute(
+            f"""
+            SELECT id, requester_type, requester_name, contact, request_type, target_player, target_team, target_url,
+                   reason, status, admin_memo, created_at, updated_at
+            FROM removal_requests {where}
+            ORDER BY CASE WHEN status = '접수' THEN 0 ELSE 1 END, id DESC LIMIT ?
+            """,
+            tuple(params) + (_limit(limit, 200, 500),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {"requests": [dict(r) for r in rows], "statuses": list(_REMOVAL_STATUSES)}
+
+
+@app.post("/api/admin/removal-requests/{req_id}/status")
+def api_admin_removal_status(req_id: int, body: RemovalStatusBody, request: Request):
+    _check_admin_pii(request)
+    if body.status not in _REMOVAL_STATUSES:
+        raise HTTPException(status_code=400, detail="상태는 접수 · 처리완료 · 반려 중 하나여야 합니다.")
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        if body.admin_memo is None:
+            cur = conn.execute(
+                "UPDATE removal_requests SET status = ?, updated_at = ? WHERE id = ?", (body.status, _now_str(), req_id))
+        else:
+            cur = conn.execute(
+                "UPDATE removal_requests SET status = ?, admin_memo = ?, updated_at = ? WHERE id = ?",
+                (body.status, _clip(body.admin_memo, 1000), _now_str(), req_id),
+            )
+        changed = cur.rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if changed != 1:
+        raise HTTPException(status_code=404, detail="요청을 찾을 수 없습니다.")
+    _log_security_event("ADMIN_REMOVAL_STATUS", request, {"request_id": req_id, "status": body.status})
+    return {"ok": True, "id": req_id, "status": body.status}
+
+
+# ---------- 관리자 대시보드 개요 · 캐시 갱신 ----------
+def _admin_scalar(conn, sql: str, params: tuple = ()) -> int:
+    row = conn.execute(sql, params).fetchone()
+    return int((row[0] if row else 0) or 0)
+
+
+@app.get("/api/admin/overview")
+def api_admin_overview(request: Request):
+    _check_admin(request)
+    now = int(time.time())
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        big = _cache_get("__admin_counts__")   # 수십만 행 COUNT 는 60초만 기억해 둔다
+        if big is None:
+            big = _cache_set("__admin_counts__", {
+                "games": _admin_scalar(conn, "SELECT COUNT(*) FROM games"),
+                "players": _admin_scalar(conn, "SELECT COUNT(*) FROM players"),
+                "events": _admin_scalar(conn, "SELECT COUNT(*) FROM events"),
+            }, ttl=60.0)
+        data = {
+            **big,
+            "users": _admin_scalar(conn, "SELECT COUNT(*) FROM users"),
+            "pending_applications": _admin_scalar(conn, "SELECT COUNT(*) FROM tournament_applications WHERE status = '접수'"),
+            "pending_inquiries": _admin_scalar(conn, "SELECT COUNT(*) FROM board_posts WHERE status <> '답변완료'"),
+            "pending_removal_requests": _admin_scalar(conn, "SELECT COUNT(*) FROM removal_requests WHERE status = '접수'"),
+            "pending_password_resets": _admin_scalar(
+                conn,
+                "SELECT COUNT(*) FROM password_reset_codes WHERE used_at = '' AND issued_by = 'pending' AND expires_at > ?",
+                (now,),
+            ),
+        }
+    finally:
+        conn.close()
+    with _CACHE_LOCK:
+        data["cache_keys"] = len(_API_CACHE)
+    data["server_time"] = _now_str()
+    data["mail_configured"] = _smtp_config() is not None
+    data["pin_is_default"] = bool(_ADMIN_PIN_IS_DEFAULT)
+    data["pii_locked"] = bool(_ADMIN_PIN_IS_DEFAULT and _ON_CLOUD_RUN)
+    return data
+
+
+@app.post("/api/admin/cache/refresh")
+def api_admin_cache_refresh(request: Request):
+    """라이브 캐시 즉시 갱신: 서버 메모리 캐시를 비우고 핵심 캐시(경기·순위·홈 개요)를 이 요청 안에서 바로 다시 채운다."""
+    _check_admin(request)
+    if not _CACHE_REFRESH_LOCK.acquire(blocking=False):
+        return {"ok": True, "already_running": True, "message": "이미 캐시를 갱신하고 있습니다. 잠시 후 확인해 주세요."}
+    t0 = time.time()
+    warmed = True
+    try:
+        _cache_clear()
+        try:
+            _refresh_core_caches()
+        except Exception:
+            warmed = False   # 예열이 실패해도 캐시는 비워졌으므로 다음 방문 때 새로 계산된다
+    finally:
+        _CACHE_REFRESH_LOCK.release()
+    _log_security_event("ADMIN_CACHE_REFRESH", request)
+    return {
+        "ok": True,
+        "warmed": warmed,
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "message": "라이브 캐시를 갱신했습니다. (방문자 브라우저·CDN에 남은 응답은 1~2분 안에 바뀝니다.)",
+    }
+
+
+# ---------- 선수 실명·등번호 관리 (검색) ----------
+@app.get("/api/admin/players")
+def api_admin_search_players(request: Request, q: str = "", limit: int = 50):
+    """선수 이름·팀 이름으로 검색한다. 띄어 쓴 단어는 모두 포함(AND)해야 한다. 예: "삼성 김"."""
+    _check_admin(request)
+    tokens = [t for t in _clip(q, 60).split() if t][:4]
+    if not tokens:
+        return {"players": [], "query": ""}
+    where, params = [], []
+    for t in tokens:
+        like = f"%{t}%"
+        where.append("(real_name LIKE ? OR team_name LIKE ?)")
+        params.extend([like, like])
+    conn = db.get_connection()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT id, team_name, jersey_no, real_name, is_name_public, birth_year, home_category
+            FROM players WHERE {' AND '.join(where)}
+            ORDER BY team_name, home_category, jersey_no LIMIT ?
+            """,
+            tuple(params) + (_limit(limit, 50, 100),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {
+        "query": " ".join(tokens),
+        "players": [
+            {
+                "player_id": int(r["id"]),
+                "team_name": r["team_name"],
+                "jersey_no": str(r["jersey_no"] or ""),
+                "real_name": str(r["real_name"] or ""),
+                "is_name_public": 1 if _is_public_flag(r["is_name_public"]) else 0,
+                "birth_year": r["birth_year"],
+                "category": str(r["home_category"] or ""),
+            }
+            for r in rows
+        ],
+    }
+
+
+# ---------- 대회 참가 신청 · 문의 관리 ----------
+class AdminStatusBody(BaseModel):
+    status: str
+
+
+class AdminInquiryReplyBody(BaseModel):
+    admin_reply: Optional[str] = None   # None 이면 답변은 그대로 두고 상태만 바꾼다
+    status: str = "답변완료"
+
+
+@app.get("/api/admin/applications")
+def api_admin_applications(request: Request, status: str = "전체", limit: int = 200):
+    _check_admin_pii(request)
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        where, params = "", []
+        if status in _APPLICATION_STATUSES:
+            where, params = "WHERE a.status = ?", [status]
+        rows = conn.execute(
+            f"""
+            SELECT a.id, a.notice_id, n.title AS notice_title, n.event_date, a.team_name, a.category, a.contact_name,
+                   a.contact_phone, a.player_count, a.memo, a.status, a.created_at, a.user_id, u.email AS user_email
+            FROM tournament_applications a
+            LEFT JOIN tournament_notices n ON n.id = a.notice_id
+            LEFT JOIN users u ON u.id = a.user_id
+            {where}
+            ORDER BY CASE WHEN a.status = '접수' THEN 0 ELSE 1 END, a.id DESC LIMIT ?
+            """,
+            tuple(params) + (_limit(limit, 200, 500),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {"applications": [dict(r) for r in rows], "statuses": list(_APPLICATION_STATUSES)}
+
+
+@app.post("/api/admin/applications/{app_id}/status")
+def api_admin_application_status(app_id: int, body: AdminStatusBody, request: Request):
+    _check_admin_pii(request)
+    if body.status not in _APPLICATION_STATUSES:
+        raise HTTPException(status_code=400, detail="상태는 접수 · 확인 · 승인 · 반려 중 하나여야 합니다.")
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        changed = conn.execute("UPDATE tournament_applications SET status = ? WHERE id = ?", (body.status, app_id)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if changed != 1:
+        raise HTTPException(status_code=404, detail="신청 내역을 찾을 수 없습니다.")
+    return {"ok": True, "id": app_id, "status": body.status}
+
+
+@app.get("/api/admin/inquiries")
+def api_admin_inquiries(request: Request, status: str = "전체", limit: int = 200):
+    _check_admin(request)
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        where, params = "", []
+        if status in _INQUIRY_STATUSES:
+            where, params = "WHERE status = ?", [status]
+        elif status == "미처리":
+            where = "WHERE status <> '답변완료'"
+        rows = conn.execute(
+            f"""
+            SELECT id, prefix, title, content, author_name, author_role, user_id, status, admin_reply, created_at
+            FROM board_posts {where}
+            ORDER BY CASE WHEN status = '답변완료' THEN 1 ELSE 0 END, id DESC LIMIT ?
+            """,
+            tuple(params) + (_limit(limit, 200, 500),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {"inquiries": [dict(r) for r in rows], "statuses": list(_INQUIRY_STATUSES)}
+
+
+@app.post("/api/admin/inquiries/{post_id}/reply")
+def api_admin_inquiry_reply(post_id: int, body: AdminInquiryReplyBody, request: Request):
+    _check_admin(request)
+    if body.status not in _INQUIRY_STATUSES:
+        raise HTTPException(status_code=400, detail="상태는 접수 · 처리중 · 답변완료 중 하나여야 합니다.")
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        if body.admin_reply is None:
+            cur = conn.execute("UPDATE board_posts SET status = ? WHERE id = ?", (body.status, post_id))
+        else:
+            cur = conn.execute(
+                "UPDATE board_posts SET admin_reply = ?, status = ? WHERE id = ?",
+                (_clip(body.admin_reply, 2000), body.status, post_id),
+            )
+        changed = cur.rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if changed != 1:
+        raise HTTPException(status_code=404, detail="문의 글을 찾을 수 없습니다.")
+    return {"ok": True, "id": post_id, "status": body.status, "message": "답변과 상태를 저장했습니다."}
+
+
+# ---------- 회원 목록 ----------
+@app.get("/api/admin/users")
+def api_admin_users(request: Request, q: str = "", limit: int = 200):
+    _check_admin_pii(request)
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        where, params = "", []
+        term = _clip(q, 60)
+        if term:
+            where, params = "WHERE email LIKE ? OR name LIKE ? OR org_name LIKE ?", [f"%{term}%"] * 3
+        rows = conn.execute(
+            f"""
+            SELECT id, email, name, role, org_name, verified_status, created_at, terms_agreed_at
+            FROM users {where} ORDER BY id DESC LIMIT ?
+            """,
+            tuple(params) + (_limit(limit, 200, 500),),
+        ).fetchall()
+        total = _admin_scalar(conn, "SELECT COUNT(*) FROM users")
+    finally:
+        conn.close()
+    return {"total": total, "users": [dict(r) for r in rows]}
+
+
+# ---------- 비밀번호 찾기 · 재설정 ----------
+def _smtp_config() -> Optional[dict]:
+    """메일 발송 설정(HOOPSTAT_SMTP_HOST / _PORT / _USER / _PASSWORD / _FROM). 호스트가 없으면 None = 메일 미설정."""
+    host = os.environ.get("HOOPSTAT_SMTP_HOST", "").strip()
+    if not host:
+        return None
+    try:
+        port = int(os.environ.get("HOOPSTAT_SMTP_PORT", "587"))
+    except ValueError:
+        port = 587
+    user = os.environ.get("HOOPSTAT_SMTP_USER", "").strip()
+    return {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": os.environ.get("HOOPSTAT_SMTP_PASSWORD", ""),
+        "sender": os.environ.get("HOOPSTAT_SMTP_FROM", "").strip() or user,
+    }
+
+
+def _pw_reset_hash(row_id: int, email: str, code: str) -> str:
+    """재설정 코드는 평문으로 저장하지 않는다. 로그인 토큰 서명과 겹치지 않게 용도 구분자와 행 id 를 섞어 HMAC 한다."""
+    msg = f"hs-pw-reset-v1|{int(row_id)}|{email}|{code}".encode("utf-8")
+    return hmac.new(_AUTH_SECRET, msg, hashlib.sha256).hexdigest()
+
+
+def _new_reset_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def _send_reset_mail(cfg: dict, email: str, code: str) -> None:
+    body = (
+        "안녕하세요, HoopStat 입니다.\n\n"
+        f"비밀번호 재설정 코드: {code}\n\n"
+        f"{_SITE_URL}/login 의 '비밀번호 찾기'에서 이 코드를 30분 안에 입력해 주세요.\n"
+        "본인이 요청하지 않았다면 이 메일을 무시하셔도 됩니다. 비밀번호는 바뀌지 않습니다.\n"
+    )
+    msg = MIMEText(body, "plain", "utf-8")
+    msg["Subject"] = "[HoopStat] 비밀번호 재설정 코드"
+    msg["From"] = cfg["sender"]
+    msg["To"] = email
+    if cfg["port"] == 465:
+        server = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=15)
+    else:
+        server = smtplib.SMTP(cfg["host"], cfg["port"], timeout=15)
+        server.starttls()
+    try:
+        if cfg["user"]:
+            server.login(cfg["user"], cfg["password"])
+        server.sendmail(cfg["sender"], [email], msg.as_string())
+    finally:
+        try:
+            server.quit()
+        except Exception:
+            pass
+
+
+def _send_reset_mail_async(cfg: dict, email: str, code: str, row_id: int) -> None:
+    """응답 시간으로 가입 여부가 드러나지 않게 메일은 별도 스레드에서 보낸다. 실패하면 그 요청을 운영자 발급 대기로 돌린다."""
+    def _job():
+        try:
+            _send_reset_mail(cfg, email, code)
+        except Exception as exc:
+            print(f"[HOOPSTAT_SEC] WARNING: 비밀번호 재설정 메일 발송 실패(요청 #{row_id}): {type(exc).__name__}", flush=True)
+            conn = db.get_connection()
+            try:
+                conn.execute(
+                    "UPDATE password_reset_codes SET code_hash = '', issued_by = 'pending', expires_at = ? WHERE id = ? AND used_at = ''",
+                    (int(time.time()) + _PW_RESET_PENDING_TTL, row_id),
+                )
+                conn.commit()
+            except Exception:
+                pass
+            finally:
+                conn.close()
+
+    threading.Thread(target=_job, daemon=True).start()
+
+
+class PasswordResetRequestBody(BaseModel):
+    email: str = ""
+
+
+class PasswordResetConfirmBody(BaseModel):
+    email: str = ""
+    code: str = ""
+    new_password: str = ""
+
+
+@app.post("/api/auth/password-reset/request")
+def api_password_reset_request(body: PasswordResetRequestBody, request: Request):
+    """비밀번호 재설정 요청. 가입 여부와 무관하게 항상 같은 응답을 돌려준다(가입된 이메일인지 알아낼 수 없게)."""
+    email = _clip(body.email, 120).lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="올바른 이메일 주소를 입력해 주세요.")
+    if not _rl_allow(f"pwreq:{_client_ip(request)}", 5, 600.0):
+        raise _too_many("재설정 요청이 너무 많습니다. 10분 후 다시 시도해 주세요.")
+    cfg = _smtp_config()
+    now = int(time.time())
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        user = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        if user:
+            uid = int(user["id"])
+            recent = _admin_scalar(
+                conn, "SELECT COUNT(*) FROM password_reset_codes WHERE user_id = ? AND created_epoch > ?", (uid, now - 3600))
+            if recent < _PW_RESET_MAX_REQUESTS_HOUR:
+                # 새 요청이 생기면 이전 미사용 코드·대기 요청은 모두 폐기한다.
+                conn.execute("UPDATE password_reset_codes SET expires_at = 0 WHERE user_id = ? AND used_at = ''", (uid,))
+                cur = conn.execute(
+                    """
+                    INSERT INTO password_reset_codes (user_id, email, code_hash, expires_at, attempts, used_at, issued_by, created_epoch, created_at)
+                    VALUES (?, ?, '', ?, 0, '', ?, ?, ?)
+                    """,
+                    (uid, email, now + (_PW_RESET_CODE_TTL if cfg else _PW_RESET_PENDING_TTL),
+                     "mail" if cfg else "pending", now, _now_str()),
+                )
+                row_id = int(cur.lastrowid)
+                code = None
+                if cfg:
+                    code = _new_reset_code()
+                    conn.execute(
+                        "UPDATE password_reset_codes SET code_hash = ? WHERE id = ?", (_pw_reset_hash(row_id, email, code), row_id))
+                conn.commit()
+                if cfg and code:
+                    _send_reset_mail_async(cfg, email, code, row_id)
+    finally:
+        conn.close()
+    if cfg:
+        message = "가입된 이메일이라면 6자리 재설정 코드를 메일로 보냈습니다. 30분 안에 아래에 입력해 주세요. (메일이 안 보이면 스팸함도 확인해 주세요.)"
+    else:
+        message = (
+            "재설정 요청을 접수했습니다. 지금은 자동 메일 발송을 준비 중이라, 가입된 이메일이라면 운영팀이 확인한 뒤 "
+            "그 이메일 주소로 6자리 재설정 코드를 직접 보내 드립니다. 코드를 받으면 아래에 입력해 주세요."
+        )
+    return {"ok": True, "mail_configured": bool(cfg), "message": message}
+
+
+@app.post("/api/auth/password-reset/confirm")
+def api_password_reset_confirm(body: PasswordResetConfirmBody, request: Request):
+    """재설정 코드 확인 + 새 비밀번호 저장. 코드 소비·비밀번호 교체·기존 토큰 무효화를 한 트랜잭션으로 처리한다."""
+    email = _clip(body.email, 120).lower()
+    code = re.sub(r"\s+", "", str(body.code or ""))
+    new_pw = body.new_password or ""
+    if len(new_pw) < 6:
+        raise HTTPException(status_code=400, detail="새 비밀번호는 6자 이상으로 입력해 주세요.")
+    if len(new_pw) > 200:
+        raise HTTPException(status_code=400, detail="비밀번호가 너무 깁니다.")
+    ip_key = f"pwfail:{_client_ip(request)}"
+    if _rl_blocked(ip_key, 10, 60.0):
+        raise _too_many("재설정 시도가 너무 많습니다. 1분 후 다시 시도해 주세요.")
+
+    def _fail():
+        _rl_note(ip_key, 60.0)
+        return HTTPException(status_code=400, detail=_PW_RESET_FAIL_MSG)
+
+    if not _EMAIL_RE.match(email) or not re.fullmatch(r"\d{6}", code):
+        raise _fail()
+    new_hash = _hash_password(new_pw)
+    now = int(time.time())
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        row = conn.execute(
+            """
+            SELECT id, user_id, code_hash FROM password_reset_codes
+            WHERE email = ? AND used_at = '' AND code_hash <> '' AND expires_at > ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (email, now),
+        ).fetchone()
+        if not row:
+            raise _fail()
+        rid, uid = int(row["id"]), int(row["user_id"])
+        day_tries = _admin_scalar(
+            conn, "SELECT COALESCE(SUM(attempts), 0) FROM password_reset_codes WHERE user_id = ? AND created_epoch > ?",
+            (uid, now - 86400))
+        if day_tries >= _PW_RESET_MAX_ATTEMPTS_DAY:
+            raise _fail()
+        # 시도 횟수를 먼저 원자적으로 올려 확정한다(동시에 여러 번 찔러도 코드당 5회를 넘길 수 없다).
+        bumped = conn.execute(
+            "UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = ? AND used_at = '' AND attempts < ?",
+            (rid, _PW_RESET_MAX_ATTEMPTS),
+        ).rowcount
+        conn.commit()
+        if bumped != 1:
+            raise _fail()
+        if not hmac.compare_digest(str(row["code_hash"]), _pw_reset_hash(rid, email, code)):
+            raise _fail()
+        used = conn.execute(
+            "UPDATE password_reset_codes SET used_at = ? WHERE id = ? AND used_at = ''", (_now_str(), rid)).rowcount
+        if used != 1:   # 같은 코드로 동시에 들어온 다른 요청이 먼저 썼다
+            conn.rollback()
+            raise _fail()
+        conn.execute(
+            "UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?", (new_hash, uid))
+        conn.execute("UPDATE password_reset_codes SET expires_at = 0 WHERE user_id = ? AND used_at = ''", (uid,))
+        conn.commit()
+    finally:
+        conn.close()
+    _log_security_event("PASSWORD_RESET_DONE", request, {"user_id": uid})
+    return {"ok": True, "message": "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요. (다른 기기의 기존 로그인은 모두 해제됩니다.)"}
+
+
+@app.get("/api/admin/password-resets")
+def api_admin_password_resets(request: Request):
+    """처리 대기 중이거나 아직 유효한 비밀번호 재설정 요청 목록(코드 자체는 저장하지 않으므로 보여 주지 않는다)."""
+    _check_admin_pii(request)
+    now = int(time.time())
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        rows = conn.execute(
+            """
+            SELECT r.id, r.user_id, r.email, u.name, r.issued_by, r.attempts, r.expires_at, r.created_at
+            FROM password_reset_codes r LEFT JOIN users u ON u.id = r.user_id
+            WHERE r.used_at = '' AND r.expires_at > ?
+            ORDER BY CASE WHEN r.issued_by = 'pending' THEN 0 ELSE 1 END, r.id DESC LIMIT 100
+            """,
+            (now,),
+        ).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["expires_in_min"] = max(0, int((int(d.pop("expires_at") or 0) - now) / 60))
+        d["state"] = {"pending": "발급 대기", "admin": "운영자 발급", "mail": "메일 발송"}.get(d["issued_by"], d["issued_by"])
+        out.append(d)
+    return {"requests": out, "mail_configured": _smtp_config() is not None}
+
+
+@app.post("/api/admin/password-resets/{reset_id}/issue")
+def api_admin_password_reset_issue(reset_id: int, request: Request):
+    """메일 서버가 없을 때 운영자가 재설정 코드를 발급한다. 코드는 이 응답에 한 번만 나오고 DB에는 해시만 남는다.
+    반드시 회원이 가입할 때 쓴 이메일 주소로만 전달해야 한다(전화·메신저로 요청한 사람에게 불러 주지 않는다)."""
+    _check_admin_pii(request)
+    now = int(time.time())
+    conn = db.get_connection()
+    try:
+        _ensure_batch_d_tables(conn)
+        row = conn.execute(
+            "SELECT id, user_id, email, issued_by, attempts FROM password_reset_codes WHERE id = ? AND used_at = '' AND expires_at > ?",
+            (reset_id, now),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="유효한 재설정 요청을 찾을 수 없습니다. (만료되었거나 이미 처리됨)")
+        if int(row["attempts"] or 0) >= _PW_RESET_MAX_ATTEMPTS:
+            raise HTTPException(status_code=409, detail="이 요청은 코드 입력 횟수를 모두 썼습니다. 회원이 비밀번호 찾기를 다시 요청해야 합니다.")
+        if row["issued_by"] == "mail":
+            raise HTTPException(status_code=409, detail="이 요청은 메일로 코드가 이미 발송되었습니다. 수동 발급은 발급 대기 요청에만 쓸 수 있습니다.")
+        email, uid = str(row["email"]), int(row["user_id"])
+        code = _new_reset_code()
+        conn.execute("UPDATE password_reset_codes SET expires_at = 0 WHERE user_id = ? AND used_at = '' AND id <> ?", (uid, reset_id))
+        conn.execute(
+            "UPDATE password_reset_codes SET code_hash = ?, expires_at = ?, issued_by = 'admin' WHERE id = ?",
+            (_pw_reset_hash(reset_id, email, code), now + _PW_RESET_CODE_TTL, reset_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    _log_security_event("ADMIN_PW_RESET_CODE_ISSUED", request, {"reset_id": reset_id, "user_id": uid})
+    return {
+        "ok": True,
+        "id": reset_id,
+        "email": email,
+        "code": code,
+        "expires_in_min": _PW_RESET_CODE_TTL // 60,
+        "message": "코드를 발급했습니다. 반드시 위 가입 이메일 주소로만 보내 주세요. 이 화면을 벗어나면 코드를 다시 볼 수 없습니다.",
+    }

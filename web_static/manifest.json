@@ -1,0 +1,25 @@
+{
+  "name": "HoopStat 훕스탯",
+  "short_name": "HoopStat",
+  "description": "초·중·고·대학·동호회 농구 경기 결과와 선수 기록, 샷차트, 하이라이트 영상을 한곳에서 보는 대한민국 농구 기록실",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "ko",
+  "dir": "ltr",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "categories": ["sports"],
+  "icons": [
+    { "src": "/static/icons/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/api/og/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/api/og/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/api/og/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/api/og/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "순위 · 선수 검색", "url": "/#rankings", "icons": [{ "src": "/api/og/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+  ]
+}

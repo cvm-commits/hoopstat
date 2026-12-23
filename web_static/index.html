@@ -15,14 +15,26 @@
 <meta property="og:title" content="HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트">
 <meta property="og:description" content="초·중·고·대학·동호회 농구 경기 결과와 선수별 득점·리바운드·어시스트 기록, 샷차트, 멀티앵글 하이라이트 영상을 한곳에서 확인하는 대한민국 농구 기록실 HoopStat.">
 <meta property="og:url" content="https://hoopstat.web.app/">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://hoopstat.web.app/api/og/default.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://hoopstat.web.app/api/og/default.png">
 <meta name="twitter:title" content="HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트">
 <meta name="twitter:description" content="초·중·고·대학·동호회 농구 경기 결과와 선수별 득점·리바운드·어시스트 기록, 샷차트, 멀티앵글 하이라이트 영상을 한곳에서 확인하는 대한민국 농구 기록실 HoopStat.">
-<meta name="theme-color" content="#E86C2C">
+<!-- 홈 화면 앱 설치(PWA) -->
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0b1220">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="HoopStat">
+<link rel="apple-touch-icon" href="/api/og/icon-192.png">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='19' fill='%23E86C2C'/%3E%3Cpath d='M6 32L34 8M8 6Q25 19 32 34M2 17Q17 20 16 2M38 23Q22 21 24 38' fill='none' stroke='%2308090C' stroke-width='2.5'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="/static/styles.css?v=20261223p5">
+<link rel="stylesheet" href="/static/styles.css?v=20261223dp5">
 </head>
 <body>
 
@@ -56,7 +68,9 @@
       </nav>
       <div class="top-actions">
         <input class="global-search" id="global-search" type="search" placeholder="선수 이름·팀 이름 검색">
+        <button class="btn-ghost btn-sm pwa-install-btn" type="button" data-pwa-install hidden onclick="hsPromptInstall()" style="height:36px;padding:0 12px;">앱으로 설치</button>
         <button class="btn-ghost btn-sm" id="btn-auth-top" onclick="openAuthModal()" style="height:36px;padding:0 12px;">로그인</button>
+        <a class="btn-ghost btn-sm top-signup-link" id="btn-signup-top" href="/signup" style="height:36px;padding:0 12px;">회원가입</a>
         <button class="btn-primary" onclick="switchView('upload')">+ 영상 등록</button>
       </div>
     </div>
@@ -79,6 +93,14 @@
             <button type="button" class="ar-nav-btn" onclick="stepAnalyzedRibbon(1)" aria-label="다음 분석 경기">▼</button>
           </div>
         </div>
+        <!-- ⭐ 즐겨찾기: 찜한 선수·팀이 1개 이상 있을 때만 나타나는 빠른 보기 (localStorage 기반, 로그인 불필요) -->
+        <section class="fav-quick" id="fav-quick" hidden aria-label="내 선수 · 내 팀 빠른 보기">
+          <div class="fav-quick-head">
+            <strong>⭐ 내 선수 · 내 팀 빠른 보기</strong>
+            <span class="fav-quick-sub" id="fav-quick-sub"></span>
+          </div>
+          <div class="fav-quick-body" id="fav-quick-body"></div>
+        </section>
         <section class="home-hero home-hero-motion">
           <div class="home-hero-grid">
             <div class="hh-left">
@@ -425,6 +447,16 @@
               <option value="1">모든 선수 (1경기 이상)</option>
             </select>
           </div>
+          <!-- Batch C: 부문별 6관왕 탭 — 클릭 한 번으로 각 부문 전국 랭킹 -->
+          <div class="rank-stat-tabs" id="rp-stat-tabs" role="tablist" aria-label="부문별 6관왕 랭킹">
+            <span class="rst-label">🏆 부문별 6관왕</span>
+            <button type="button" class="chip accent-active" role="tab" aria-selected="true" data-hs-act="rankStat" data-sort="득점순" data-stat="ppg">득점</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-hs-act="rankStat" data-sort="리바운드순" data-stat="rpg">리바운드</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-hs-act="rankStat" data-sort="어시스트순" data-stat="apg">어시스트</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-hs-act="rankStat" data-sort="스틸순" data-stat="spg">스틸</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-hs-act="rankStat" data-sort="블록순" data-stat="bpg">블록</button>
+            <button type="button" class="chip" role="tab" aria-selected="false" data-hs-act="rankStat" data-sort="3점슛순" data-stat="tpm">3점슛</button>
+          </div>
           <div class="filter-bar-5">
             <div class="field">
               <label>집계 기준</label>
@@ -572,11 +604,24 @@
       </div>
     </section>
 
+    <!-- ==================== VIEW T: 팀 전용 페이지 (/?team=팀명&category=종별) ==================== -->
+    <section id="view-team" class="view-section">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+        <button class="btn-dark btn-sm" type="button" data-hs-act="teamBack">← 돌아가기</button>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn-ghost btn-sm fav-btn" id="btn-fav-team" type="button" data-hs-act="favTeam" data-team="" data-cat="" aria-pressed="false">⭐ 내 팀 찜하기</button>
+          <button class="btn-primary btn-sm" id="btn-share-team" type="button" data-hs-act="teamShare">📤 팀 페이지 공유하기</button>
+        </div>
+      </div>
+      <div id="team-profile-mount"></div>
+    </section>
+
     <!-- ==================== VIEW 3: 선수 상세 · 4대 프로 스튜디오 ==================== -->
     <section id="view-player" class="view-section">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
         <button class="btn-dark btn-sm" onclick="goBackFromPlayer()">← 돌아가기</button>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn-ghost btn-sm fav-btn" id="btn-fav-player" type="button" data-hs-act="favPlayer" data-pid="" aria-pressed="false">⭐ 내 선수 찜하기</button>
           <button class="btn-primary btn-sm" onclick="openShareCardModal()">스탯카드 공유 · 링크</button>
           <button class="btn-dark btn-sm" onclick="compareCurrentPlayerWithPro()">PRO 선배와 비교</button>
           <button class="btn-ghost btn-sm" onclick="openPlayerMergeModal()">기록 합치기 · 소속 변경</button>
@@ -994,7 +1039,10 @@
         <button type="button" class="btn-ghost" onclick="mobileMoreGo('recruit')">대회 모집</button>
         <button type="button" class="btn-ghost" onclick="mobileMoreGo('board')">문의 · 건의 게시판</button>
         <button type="button" class="btn-ghost" onclick="mobileMoreGo('upload')">영상 · 기록지 등록</button>
-        <button type="button" class="btn-ghost" onclick="mobileMoreGo('auth')">로그인 · 회원가입</button>
+        <button type="button" class="btn-ghost" id="mobile-more-auth-btn" onclick="mobileMoreGo('auth')">로그인 · 내 계정</button>
+        <a class="btn-ghost mobile-more-link" data-guest-only href="/signup">회원가입</a>
+        <a class="btn-ghost mobile-more-link" data-guest-only href="/login?tab=reset">비밀번호 찾기</a>
+        <button type="button" class="btn-ghost pwa-install-btn" data-pwa-install hidden onclick="closeModal('modal-mobile-more'); hsPromptInstall()">앱으로 설치</button>
       </div>
     </div>
   </div>
@@ -1101,6 +1149,9 @@
     <strong style="color:var(--ink-2);">HoopStat 데이터 이용약관 및 저작권 안내</strong><br>
     본 서비스의 AI 영상 분석 기록·타임스탬프·스탯 데이터베이스는 <strong>저작권법 제93조(데이터베이스 제작자의 권리)</strong> 및 <strong>부정경쟁방지법</strong>에 의해 보호됩니다.<br>
     사전 서면 허가 없는 자동화 수집(크롤링·스크래핑), API 대량 복제 및 영리 목적 재배포를 엄격히 금지하며, 비정상 접근은 기술적 보호조치에 따라 자동 차단·기록됩니다.
+    <nav class="legal-links" aria-label="약관 및 정책">
+      <a href="/terms">이용약관</a><span aria-hidden="true">·</span><a href="/privacy"><strong>개인정보처리방침</strong></a><span aria-hidden="true">·</span><a href="/request-removal">정보 정정·삭제 요청</a>
+    </nav>
   </footer>
 
   <!-- 대회 바로 참가 신청 모달 -->
@@ -1159,6 +1210,7 @@
           <div class="field" style="margin-bottom:10px;"><label>이메일 *</label><input type="email" id="login-email" required placeholder="example@email.com"></div>
           <div class="field" style="margin-bottom:14px;"><label>비밀번호 *</label><input type="password" id="login-pw" required placeholder="비밀번호"></div>
           <button type="submit" class="btn-primary" style="width:100%;height:40px;">로그인</button>
+          <div class="auth-modal-links"><a href="/login?tab=reset">비밀번호 찾기</a><span aria-hidden="true">·</span><a href="/signup">회원가입 페이지로</a><span aria-hidden="true">·</span><a href="/login">로그인 페이지로</a></div>
         </form>
         <form id="form-register" style="display:none;" onsubmit="submitRegister(event)">
           <div class="field" style="margin-bottom:10px;"><label>회원 유형 *</label>
@@ -1168,6 +1220,8 @@
               <option value="학원·클럽">학원 · 농구교실 · 클럽</option>
               <option value="단체·협회">단체 · 연맹 · 협회</option>
               <option value="감독·코치">감독 · 코치 · 지도자</option>
+              <option value="동호인">동호인</option>
+              <option value="기타">기타</option>
             </select>
           </div>
           <div class="field" style="margin-bottom:10px;"><label>이름 (또는 담당자명) *</label><input id="reg-name" required placeholder="예: 홍길동"></div>
@@ -1176,9 +1230,9 @@
           <div class="field" style="margin-bottom:14px;"><label>비밀번호 (6자 이상) *</label><input type="password" id="reg-pw" required minlength="6" placeholder="안전한 비밀번호 입력"></div>
           <label class="consent-row" for="reg-agree">
             <input type="checkbox" id="reg-agree" onchange="hsClearConsentError('reg-agree')">
-            <span><strong>[필수] 개인정보 수집·이용에 동의합니다.</strong><br>수집 항목: 이름, 이메일, 소속(선택) · 이용 목적: 회원 식별과 문의 응대 · 보유 기간: 회원 탈퇴 시까지</span>
+            <span><strong>[필수] <a href="/terms" target="_blank" rel="noopener">이용약관</a>과 <a href="/privacy" target="_blank" rel="noopener">개인정보처리방침</a>에 동의합니다. (만 14세 이상)</strong><br>수집 항목: 이름, 이메일, 소속(선택) · 이용 목적: 회원 식별과 문의 응대 · 보유 기간: 회원 탈퇴 시까지 · 만 14세 미만은 보호자가 가입해 주세요.</span>
           </label>
-          <div class="consent-err" id="reg-agree-err" role="alert" style="display:none;">개인정보 수집·이용에 동의해야 가입할 수 있어요.</div>
+          <div class="consent-err" id="reg-agree-err" role="alert" style="display:none;">이용약관과 개인정보처리방침에 동의해야 가입할 수 있어요.</div>
           <button type="submit" class="btn-primary" style="width:100%;height:40px;">가입하기</button>
         </form>
       </div>
@@ -1187,6 +1241,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261223p5"></script>
+<script src="/static/app.js?v=20261223dp5"></script>
 </body>
 </html>

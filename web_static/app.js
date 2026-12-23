@@ -31,6 +31,9 @@ const STATE = {
   calMonth: kstMonth(),
   datesMap: {},
   currentGameId: null,
+  currentTeam: null,
+  teamPrevView: 'games',
+  gameFromTeam: false,
   currentPlayerData: null,
   playerStatFilter: '전체',
   adminPin: null,
@@ -278,6 +281,18 @@ const HS_ACTIONS = {
     return adminChangeAffiliation(parseInt(el.dataset.pid, 10), el.dataset.team || '', st);
   },
   recruitApply: el => openRecruitApplyModal(parseInt(el.dataset.nid, 10), el.dataset.title || '', el.dataset.cat || ''),
+  favPlayer: el => toggleFavPlayer(parseInt(el.dataset.pid, 10)),
+  favTeam: el => toggleFavTeam(el.dataset.team || '', el.dataset.cat || ''),
+  favOpenPlayer: el => openPlayerDetail(parseInt(el.dataset.pid, 10)),
+  favRemovePlayer: el => toggleFavPlayer(parseInt(el.dataset.pid, 10)),
+  favRemoveTeam: el => toggleFavTeam(el.dataset.team || '', ''),
+  teamPage: el => openTeamProfile(el.dataset.team || '', el.dataset.cat || ''),
+  teamShare: () => shareTeamPage(),
+  teamBack: () => goBackFromTeam(),
+  openPlayer: el => openPlayerDetail(parseInt(el.dataset.pid, 10)),
+  openGame: el => openGameDetail(parseInt(el.dataset.gid, 10)),
+  rankStat: el => setRankStat(el.dataset.sort || '득점순'),
+  statRankGo: el => goStatRanking(el.dataset.sort || '득점순', el.dataset.cat || ''),
 };
 document.addEventListener('click', (e) => {
   const el = e.target && e.target.closest ? e.target.closest('[data-hs-act]') : null;
@@ -304,12 +319,21 @@ function _navHash(st) {
 }
 /* D8: 직전 히스토리 상태. popstate에서 "모달만 닫힌 것인지"를 판별해 화면 전체 재로딩을 막는 데 쓴다. */
 let _NAV_CUR = null;
+/* Batch C: 팀 전용 페이지는 공유 가능한 주소(/?team=팀명&category=종별)를 쓴다. 다른 화면으로 넘어갈 때는 그 쿼리를 떼어 낸다. */
+function teamPagePath(name, cat) {
+  return `/?team=${encodeURIComponent(name)}${cat ? `&category=${encodeURIComponent(cat)}` : ''}`;
+}
+function _navUrl(st) {
+  if (st.view === 'team' && st.teamName) return teamPagePath(st.teamName, st.teamCat || '');
+  const hash = _navHash(st);
+  return /[?&]team=/.test(window.location.search) ? window.location.pathname + hash : hash;
+}
 function _navViewKey(st) {
   if (!st) return '';
-  return JSON.stringify([st.view || 'games', st.gameId || null, st.playerId || null, st.playerGameId || null, st.rankSub || 'players']);
+  return JSON.stringify([st.view || 'games', st.gameId || null, st.playerId || null, st.playerGameId || null, st.rankSub || 'players', st.teamName || null, st.teamCat || null]);
 }
 function _navKey(st) {
-  return JSON.stringify([st.view || 'games', st.gameId || null, st.playerId || null, st.playerGameId || null, st.rankSub || 'players', st.modalId || null]);
+  return JSON.stringify([st.view || 'games', st.gameId || null, st.playerId || null, st.playerGameId || null, st.rankSub || 'players', st.modalId || null, st.teamName || null, st.teamCat || null]);
 }
 function navPush(partial) {
   const cur = history.state && history.state.hoopstat ? history.state : { hoopstat: true, depth: 0, view: 'games', rankSub: 'players' };
@@ -322,9 +346,11 @@ function navPush(partial) {
     playerGameId: partial.playerGameId ?? null,
     rankSub: partial.rankSub || STATE.rankSub || 'players',
     modalId: partial.modalId ?? null,
+    teamName: partial.view === 'team' ? (partial.teamName || null) : null,
+    teamCat: partial.view === 'team' ? (partial.teamCat || null) : null,
   };
   if (_navKey(cur) === _navKey(next)) return;
-  history.pushState(next, '', _navHash(next));
+  history.pushState(next, '', _navUrl(next));
   _NAV_CUR = next;
 }
 function navReplace(partial) {
@@ -339,7 +365,10 @@ function navReplace(partial) {
     rankSub: partial.rankSub || cur.rankSub || STATE.rankSub || 'players',
     modalId: partial.modalId !== undefined ? partial.modalId : null,
   };
-  history.replaceState(next, '', _navHash(next));
+  const isTeam = next.view === 'team';
+  next.teamName = isTeam ? (partial.teamName !== undefined ? partial.teamName : (cur.teamName ?? null)) : null;
+  next.teamCat = isTeam ? (partial.teamCat !== undefined ? partial.teamCat : (cur.teamCat ?? null)) : null;
+  history.replaceState(next, '', _navUrl(next));
   _NAV_CUR = next;
 }
 function openModalEl(id) {
@@ -377,6 +406,11 @@ window.addEventListener('popstate', async (ev) => {
   }
   if (st.view === 'games' && st.gameId) {
     await openGameDetail(st.gameId, { fromPop: true });
+    return;
+  }
+  if (st.view === 'team') {
+    if (st.teamName) await openTeamProfile(st.teamName, st.teamCat || '', { fromPop: true });
+    else switchView('games', { fromPop: true });
     return;
   }
   if (st.view === 'rankings') {
@@ -525,6 +559,10 @@ async function initApp() {
     if (Array.isArray(cachedRa) && cachedRa.length) initAnalyzedRibbon(cachedRa);
   } catch (_) {}
 
+  // ⭐ 찜한 선수·팀 빠른 보기: 저장된 스냅샷으로 0ms 렌더 후, 가벼운 요약 API로 최신 스탯을 뒤에서 갱신
+  renderFavQuick();
+  favRefreshPlayers();
+
   // 홈탭 초고속 로딩: /api/overview 와 /api/games 를 순차 대기가 아닌 병렬(Promise.all)로 동시 호출!
   const gamesPromise = loadGames();
   const ov = await apiGet('/api/overview');
@@ -588,6 +626,8 @@ async function initApp() {
   const urlParams = new URLSearchParams(window.location.search);
   const qpPid = urlParams.get('player_id');
   const qpGid = urlParams.get('game_id');
+  const qpTeam = (urlParams.get('team') || '').trim();
+  const qpTeamCat = (urlParams.get('category') || '').trim();
   const hash = (window.location.hash || '').replace(/^#/, '');
   navReplace({ view: 'games', gameId: null, playerId: null, rankSub: 'players' });
   await gamesPromise;
@@ -595,6 +635,8 @@ async function initApp() {
     openPlayerDetail(parseInt(qpPid, 10));
   } else if (qpGid && /^\d+$/.test(qpGid)) {
     openGameDetail(parseInt(qpGid, 10));
+  } else if (qpTeam) {
+    openTeamProfile(qpTeam, qpTeamCat, { fromUrl: true });
   } else if (hash.startsWith('game/')) {
     const gid = parseInt(hash.split('/')[1], 10);
     if (gid) openGameDetail(gid);
@@ -1066,6 +1108,7 @@ function renderCalendar() {
 async function openGameDetail(gameId, opts = {}) {
   const seq = ++STATE._navSeq;
   STATE.currentGameId = gameId;
+  STATE.gameFromTeam = STATE.view === 'team';
   switchView('games', { silent: true });
   if (!opts.fromPop) navPush({ view: 'games', gameId });
   document.getElementById('games-list-stage').style.display = 'none';
@@ -1073,6 +1116,13 @@ async function openGameDetail(gameId, opts = {}) {
   await reloadCurrentGame(seq);
 }
 function closeGameDetail() {
+  if (STATE.gameFromTeam && STATE.currentTeam) {
+    // 팀 전용 페이지에서 연 경기는 다시 그 팀 페이지로 돌아간다
+    STATE.gameFromTeam = false;
+    STATE.currentGameId = null;
+    openTeamProfile(STATE.currentTeam.team_name, STATE.currentTeam.category_filtered ? STATE.currentTeam.category : '');
+    return;
+  }
   STATE.currentGameId = null;
   document.getElementById('game-detail-stage').style.display = 'none';
   document.getElementById('games-list-stage').style.display = 'block';
@@ -1137,8 +1187,8 @@ async function reloadCurrentGame(reqSeq = null) {
           <a class="btn-ghost btn-sm" href="${esc(g.youtube_url)}" target="_blank">유튜브 원본 ↗</a>
         </div>
       </div>
-      <div class="sb-row ${aW ? 'win' : 'lose'}"><span class="sb-team"><strong>${esc(g.team_a)}</strong></span><span class="sb-score">${g.score_a}</span></div>
-      <div class="sb-row ${bW ? 'win' : 'lose'}"><span class="sb-team"><strong>${esc(g.team_b)}</strong></span><span class="sb-score">${g.score_b}</span></div>
+      <div class="sb-row ${aW ? 'win' : 'lose'}"><span class="sb-team">${teamLinkHtml(g.team_a, g.category)}</span><span class="sb-score">${g.score_a}</span></div>
+      <div class="sb-row ${bW ? 'win' : 'lose'}"><span class="sb-team">${teamLinkHtml(g.team_b, g.category)}</span><span class="sb-score">${g.score_b}</span></div>
       ${data.videos.length > 1 ? `<div class="sec-sub" style="margin-top:8px;">멀티앵글 영상 ${data.videos.length}개 등록됨</div>` : ''}
     </div>
     ${ssHtml}
@@ -1308,6 +1358,7 @@ async function loadPlayerRankings(append = false) {
   if (!append) loadQaShowcase();
   const mode = document.getElementById('rp-mode').value;
   const sort = document.getElementById('rp-sort').value;
+  syncRankStatTabs(sort);
   const cat = document.getElementById('rp-cat').value;
   const sido = document.getElementById('rp-sido').value;
   const query = document.getElementById('rp-query').value.trim();
@@ -1335,27 +1386,70 @@ async function loadPlayerRankings(append = false) {
     document.getElementById('rp-table-wrap').innerHTML = `<div class="sec-sub" style="padding:22px; text-align:center;">${esc(hint)}</div>`;
     return;
   }
+  // 부문별 6관왕: 블록·3점슛 부문은 기본 표에 없는 열이라 순위 기준 열을 하나 더 보여 준다
+  const extraCol = { '블록순': [avg ? '평균블록' : '블록', p => (avg ? nz(p.bpg) : nz(p.blk))], '3점슛순': [avg ? '평균3점슛' : '3점슛 성공', p => (avg ? nz(p.fg3_pg) : nz(p.fg3))] }[sort] || null;
+  const hot = k => (RANK_SORT_HOT_COL[sort] === k ? ' class="rank-hot"' : '');
   document.getElementById('rp-table-wrap').innerHTML = `
     <table class="box">
-      <thead><tr><th>순위</th><th class="l">선수</th><th class="l">소속팀</th><th>종별</th><th>경기</th><th>${avg?'평균득점':'득점'}</th><th>야투</th><th>3점</th><th>FT</th><th>${avg?'평균리바':'리바'}</th><th>${avg?'평균어시':'어시'}</th><th>${avg?'평균스틸':'스틸'}</th><th>${avg?'평균공헌도':'공헌도'}</th></tr></thead>
+      <thead><tr><th>순위</th><th class="l">선수</th><th class="l">소속팀</th><th>종별</th><th>경기</th>${extraCol ? `<th class="rank-hot">${extraCol[0]}</th>` : ''}<th${hot('pts')}>${avg?'평균득점':'득점'}</th><th>야투</th><th>3점</th><th>FT</th><th${hot('reb')}>${avg?'평균리바':'리바'}</th><th${hot('ast')}>${avg?'평균어시':'어시'}</th><th${hot('stl')}>${avg?'평균스틸':'스틸'}</th><th>${avg?'평균공헌도':'공헌도'}</th></tr></thead>
       <tbody>
         ${STATE.allRankedPlayers.map((p, i) => `<tr>
           <td><strong>${i + 1}위</strong></td>
           <td class="l">
             <button class="p-link-btn" onclick="openPlayerDetail(${p.player_id})"><span class="jno">#${esc(p.jersey_no)}</span>${esc(p.name_display)}</button>${proBadgeHtml(p)}
             <button class="btn-ghost btn-sm" style="height:22px;padding:0 6px;font-size:11px;margin-left:4px;" onclick="quickAddCompare(${p.player_id})">+비교</button>
+            ${favPlayerBtnHtml(p.player_id, true)}
           </td>
           <td class="l"><strong>${esc(p.team_name)}</strong> <span style="color:var(--ink-3);font-size:11px;">${esc(p.region_full)}</span></td>
           <td><span class="${catTagClass(p.category)}">${esc(p.category)}</span></td>
           <td>${p.games_played}${p.games_played < 5 ? ' <span class="tag" style="font-size:10px;padding:1px 4px;background:#FEF3C7;color:#B45309;">잠정</span>' : ''}</td>
+          ${extraCol ? `<td class="rank-hot"><strong>${extraCol[1](p)}</strong></td>` : ''}
           <td class="pts-b">${avg ? p.ppg : p.total_pts}</td>
           <td>${esc(p.fg_str)}</td><td>${esc(p.fg3_str)}</td><td>${esc(p.ft_str)}</td>
-          <td>${avg ? p.rpg : p.reb}</td><td>${avg ? p.apg : p.ast}</td><td>${avg ? p.spg : p.stl}</td>
+          <td${hot('reb')}>${avg ? p.rpg : p.reb}</td><td${hot('ast')}>${avg ? p.apg : p.ast}</td><td${hot('stl')}>${avg ? p.spg : p.stl}</td>
           <td><strong>${avg ? p.eff_pg : p.eff}</strong></td>
         </tr>`).join('')}
       </tbody>
     </table>
     ${data.has_more ? `<div style="text-align:center; padding:12px;"><button class="btn-ghost" style="min-width:220px;" onclick="loadPlayerRankings(true)">선수 30명 더보기 (남은 ${remain.toLocaleString()}명)</button></div>` : ''}`;
+}
+
+/* Batch C: 부문별 6관왕 탭(득점·리바운드·어시스트·스틸·블록·3점슛). 정렬 셀렉트(#rp-sort)와 항상 같은 값을 가리킨다. */
+const RANK_SORT_HOT_COL = { '득점순': 'pts', '리바운드순': 'reb', '어시스트순': 'ast', '스틸순': 'stl' };
+const RANK_STAT_SORTS = { ppg: '득점순', rpg: '리바운드순', apg: '어시스트순', spg: '스틸순', bpg: '블록순', tpm: '3점슛순' };
+function syncRankStatTabs(sort) {
+  document.querySelectorAll('#rp-stat-tabs [data-hs-act="rankStat"]').forEach(b => {
+    const on = b.dataset.sort === sort;
+    b.classList.toggle('accent-active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+}
+function setRankStat(sort) {
+  const sel = document.getElementById('rp-sort');
+  if (!sel || !Array.from(sel.options).some(o => o.value === sort)) return null;
+  sel.value = sort;
+  return loadPlayerRankings();   // 첫 페이지부터 다시 조회
+}
+/* 선수 상세의 순위 뱃지 클릭 → 그 종별·부문의 역대 전체 랭킹으로 이동 */
+function goStatRanking(sortKey, cat) {
+  const sort = RANK_STAT_SORTS[sortKey] || sortKey;
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && Array.from(el.options || []).some(o => o.value === v)) el.value = v;
+  };
+  setVal('rp-sort', sort);
+  setVal('rp-mode', '평균');
+  setVal('rp-cat', cat || '전체');
+  setVal('rp-sido', '전체');
+  const q = document.getElementById('rp-query');
+  if (q) q.value = '';
+  STATE.rankPeriod = 'all';
+  renderSeasonControls();
+  const subBtn = Array.from(document.querySelectorAll('#rank-subtabs .subtab-btn')).find(b => (b.getAttribute('onclick') || '').includes("'players'"));
+  switchView('rankings', { silent: true });
+  navPush({ view: 'rankings', rankSub: 'players' });
+  if (subBtn) switchRankSub('players', subBtn);
+  else loadPlayerRankings();
 }
 
 async function loadTeamRankings(perCatLimit = 8) {
@@ -1386,7 +1480,7 @@ async function loadTeamRankings(perCatLimit = 8) {
               const pwr = t.power_win_rate != null ? t.power_win_rate : ((t.wins + 2) / (Math.max(1, t.games) + 4) * 100).toFixed(1);
               return `<tr>
               <td><strong>${i + 1}위</strong></td>
-              <td class="l"><button class="p-link-btn" data-hs-act="teamGames" data-team="${esc(t.team_name)}"><strong>${esc(t.display_team_name || t.team_name)}</strong></button></td>
+              <td class="l"><button class="p-link-btn" data-hs-act="teamPage" data-team="${esc(t.team_name)}" data-cat="${esc(grp.category)}" title="팀 전용 페이지 보기"><strong>${esc(t.display_team_name || t.team_name)}</strong></button>${favTeamBtnHtml(t.team_name, grp.category, true)}</td>
               <td class="l">${esc(t.region_full)}</td>
               <td>${tCnt}대회${isProv ? badge : ''}</td>
               <td>${t.games}</td><td>${t.wins}승 ${t.losses}패</td>
@@ -1718,6 +1812,23 @@ function peerBadgeText(pp) {
   if (pp.best && nz(pp.best.top_pct, 100) <= 50) return `${pp.category} 또래 ${pp.best.label} 상위 ${pp.best.top_pct}%`;
   return '';
 }
+/* Batch C: 같은 종별 내 부문별 전국 순위 뱃지. 상위 20위 안에 든 부문만 순위가 높은 것부터 보여 준다. */
+function statRankBadgeHtml(sr) {
+  if (!sr || !sr.qualified) return '';
+  const top = nz(sr.badge_top, 20);
+  const items = ['ppg_rank', 'rpg_rank', 'apg_rank', 'spg_rank', 'bpg_rank', 'tpm_rank']
+    .filter(k => sr[k] != null && Number(sr[k]) >= 1 && Number(sr[k]) <= top)
+    .map(k => ({ rank: Number(sr[k]), label: (sr.labels && sr.labels[k]) || k, sort: (sr.sort_keys && sr.sort_keys[k]) || 'ppg' }))
+    .sort((a, b) => a.rank - b.rank);
+  if (!items.length) return '';
+  const catShort = String(sr.category || '').replace(/^유소년\s*/, '');
+  const chips = items.map((it, i) =>
+    `<button type="button" class="srb-item ${it.rank <= 3 ? 'top3' : ''}" data-hs-act="statRankGo" data-sort="${esc(it.sort)}" data-cat="${esc(sr.category)}">${esc(it.label)}${i === 0 ? ' 전국' : ''} ${it.rank}위</button>`
+  ).join('<span class="srb-dot" aria-hidden="true">·</span>');
+  return `<div class="stat-rank-badge" title="${esc(sr.basis || '')} (${nz(sr.pool_count).toLocaleString()}명 중)">
+      <span class="srb-ico" aria-hidden="true">🏅</span><strong class="srb-cat">${esc(catShort)}</strong>${chips}
+    </div>`;
+}
 function peerPercentileHtml(pp) {
   if (!pp || !pp.reliable || !pp.top_pct) return '';
   const bars = ['ppg', 'rpg', 'apg', 'spg', 'eff'].map(k => {
@@ -1765,7 +1876,7 @@ async function openPlayerDetail(playerId, gameId = null, opts = {}) {
         ? `<span class="tag" style="opacity:0.75;">전 소속: ${esc(a.team_name)}</span>`
         : `<strong style="background:var(--surface-sub);padding:2px 8px;border-radius:6px;border:1px solid var(--line);">${esc(a.team_name)}</strong>`
       ).join(' ')
-    : `<strong>${esc(p.team_name)}</strong>`;
+    : teamLinkHtml(p.team_name, p.category);
   const playUpCnt = (p.play_up_games || []).length;
   const playUpHtml = playUpCnt > 0 ? `<span class="tag tag-accent">상위 종별 출전 ${playUpCnt}경기</span>` : '';
   document.getElementById('btn-admin-edit-player').style.display = STATE.adminPin ? 'inline-flex' : 'none';
@@ -1787,6 +1898,7 @@ async function openPlayerDetail(playerId, gameId = null, opts = {}) {
           <div class="ph-meta" style="flex-wrap:wrap;gap:6px;">${affHtml}<span class="${catTagClass(p.category)}">${esc(p.category)}</span><span>${esc(p.region_full)}</span>${proBadgeHtml(p)}${playUpHtml}${peerBadgeHtml}</div>
           <h1 class="ph-name">${esc(p.name_display)}</h1>
           ${bioHtml}
+          ${statRankBadgeHtml(data.stat_ranks)}
         </div>
       </div>
       <div class="ph-kpis">
@@ -1796,6 +1908,8 @@ async function openPlayerDetail(playerId, gameId = null, opts = {}) {
         <div class="ph-kpi"><strong>${p.eff}</strong><span>공헌도 EFF</span></div>
       </div>
     </div>${peerPercentileHtml(peerPct)}`;
+
+  favOnPlayerOpened(p);
 
   // 공식 기록 확인 배지
   const offMount = document.getElementById('player-official-mount');
@@ -1871,6 +1985,11 @@ function goBackFromPlayer() {
     document.getElementById('game-detail-stage').style.display = 'block';
     navReplace({ view: 'games', gameId: STATE.currentGameId, playerId: null, playerGameId: null });
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (STATE.prevView === 'team' && STATE.currentTeam) {
+    // 팀 전용 페이지의 로스터에서 들어온 선수 → 그 팀 페이지로 복귀
+    openTeamProfile(STATE.currentTeam.team_name, STATE.currentTeam.category_filtered ? STATE.currentTeam.category : '');
     return;
   }
   switchView(STATE.prevView || 'games');
@@ -2622,7 +2741,9 @@ function showMapTeamPanel(tm) {
       <div style="font-size:11.5px; color:var(--ink-3); font-weight:700;">진학 · 입단 문의 안내</div>
       <div style="font-size:13px; margin-top:3px;">${esc(tm.inquiry_info)}</div>
     </div>
-    <button class="btn-primary" style="width:100%;" data-hs-act="teamGamesQuery" data-team="${esc(tm.team_name)}">이 팀 경기 기록 보기 ›</button>`;
+    <button class="btn-primary" style="width:100%;" data-hs-act="teamPage" data-team="${esc(tm.team_name)}" data-cat="">팀 전용 페이지 보기 ›</button>
+    <button class="btn-ghost" style="width:100%; margin-top:8px;" data-hs-act="teamGamesQuery" data-team="${esc(tm.team_name)}">이 팀 경기 기록 검색 ›</button>
+    <div style="margin-top:8px;">${favTeamBtnHtml(tm.team_name, tm.category, false)}</div>`;
 }
 
 /* ==================== VIEW 5: 영상 · 기록지 등록 ==================== */
@@ -3028,6 +3149,7 @@ async function initAuthSession() {
   if (!tok) { _renderAuthButton(); return; }
   try {
     const r = await fetch('/api/auth/me', { headers: { 'X-HS-Token': tok, 'X-HS-Client': 'web-v4' } });
+    if (!r.ok) throw new Error('auth check failed');  // 일시 오류(429·5xx)로는 로그인 토큰을 지우지 않는다
     const d = await r.json();
     if (d.logged_in && d.user) {
       STATE.user = d.user;
@@ -3043,6 +3165,10 @@ function _renderAuthButton() {
   const btn = document.getElementById('btn-auth-top');
   if (!btn) return;
   const bpDisp = document.getElementById('bp-author-display');
+  // 전용 /signup · 비밀번호 찾기 링크는 로그인하지 않은 방문자에게만 보인다
+  const signupTop = document.getElementById('btn-signup-top');
+  if (signupTop) signupTop.style.display = STATE.user ? 'none' : '';
+  document.querySelectorAll('[data-guest-only]').forEach((a) => { a.style.display = STATE.user ? 'none' : ''; });
   if (STATE.user) {
     btn.textContent = `${STATE.user.name} (${STATE.user.role})`;
     const upSub = document.getElementById('up-submitted-by');
@@ -3118,7 +3244,7 @@ function hsClearConsentError(boxId) {
 
 async function submitRegister(e) {
   e.preventDefault();
-  if (!hsRequireConsent('reg-agree', '개인정보 수집·이용에 동의해야 가입할 수 있어요.')) return;
+  if (!hsRequireConsent('reg-agree', '이용약관과 개인정보처리방침에 동의해야 가입할 수 있어요.')) return;
   try {
     const res = await apiPostJson('/api/auth/register', {
       role: document.getElementById('reg-role').value,
@@ -3126,6 +3252,7 @@ async function submitRegister(e) {
       org_name: document.getElementById('reg-org').value,
       email: document.getElementById('reg-email').value,
       password: document.getElementById('reg-pw').value,
+      agree_terms: true,
     });
     localStorage.setItem('hs_auth_token', res.token);
     STATE.user = res.user;
@@ -3490,3 +3617,401 @@ window.addEventListener('load', () => {
   if (btn) btn.style.display = '';
   openAdminModal();
 });
+
+/* ==================== ⭐ 내 선수 · 내 팀 즐겨찾기 (localStorage 기반, 로그인 불필요) ====================
+   - 이 기기 브라우저에만 저장된다(서버 전송 없음). 저장 형식: hs_fav_v1 = { players:[...], teams:[...] }
+   - 선수 스냅샷(이름·팀·평균 스탯)은 홈 진입 때 /api/players/brief 로 다시 받아 서버의 최신 표시 규칙과 항상 맞춘다.
+   - 저장값은 화면에 넣을 때 전부 esc() 처리하고, 동작은 data-hs-act 허용 목록으로만 실행한다. */
+const FAV_KEY = 'hs_fav_v1';
+const FAV_MAX = 30;
+let _favState = null;
+let _favRefreshAt = 0;
+
+function _favNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
+}
+function favLoad() {
+  if (_favState) return _favState;
+  let raw = {};
+  try { raw = JSON.parse(localStorage.getItem(FAV_KEY) || '{}') || {}; } catch (_) { raw = {}; }
+  const players = (Array.isArray(raw.players) ? raw.players : [])
+    .filter(x => x && Number.isInteger(x.id) && x.id > 0)
+    .slice(0, FAV_MAX);
+  const teams = (Array.isArray(raw.teams) ? raw.teams : [])
+    .filter(x => x && typeof x.name === 'string' && x.name.trim())
+    .slice(0, FAV_MAX);
+  _favState = { players, teams };
+  return _favState;
+}
+function favSave() {
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(favLoad())); return true; } catch (_) { return false; }
+}
+function isFavPlayer(pid) { return favLoad().players.some(x => x.id === Number(pid)); }
+function isFavTeam(name) { return favLoad().teams.some(x => x.name === String(name)); }
+
+function favPlayerSnapshot(p) {
+  const gp = Math.max(0, parseInt(p.games_played, 10) || 0);
+  const per = (avg, total) => (avg != null ? _favNum(avg) : _favNum((Number(total) || 0) / Math.max(1, gp)));
+  return {
+    id: Number(p.player_id),
+    name: String(p.name_display || '미등록'),
+    jersey: String(p.jersey_no == null ? '' : p.jersey_no),
+    team: String(p.team_name || ''),
+    cat: String(p.category || ''),
+    gp,
+    ppg: per(p.ppg, p.total_pts),
+    rpg: per(p.rpg, p.reb),
+    apg: per(p.apg, p.ast),
+    ts: Date.now(),
+  };
+}
+function _favFindPlayer(pid) {
+  const cur = STATE.currentPlayerData && STATE.currentPlayerData.player;
+  if (cur && Number(cur.player_id) === pid) return cur;
+  const ranked = (STATE.allRankedPlayers || []).find(x => Number(x.player_id) === pid);
+  if (ranked) return ranked;
+  const t = STATE.currentTeam;
+  const row = t && (t.roster || []).find(x => Number(x.player_id) === pid);
+  return row ? { ...row, team_name: t.team_name } : null;
+}
+
+function favPlayerBtnHtml(pid, compact) {
+  const on = isFavPlayer(pid);
+  return compact
+    ? `<button type="button" class="fav-star ${on ? 'on' : ''}" data-hs-act="favPlayer" data-pid="${Number(pid)}" data-compact="1" aria-pressed="${on}" title="⭐ 내 선수 찜하기" aria-label="내 선수 찜하기">${on ? '★' : '☆'}</button>`
+    : `<button type="button" class="btn-ghost btn-sm fav-btn ${on ? 'on' : ''}" data-hs-act="favPlayer" data-pid="${Number(pid)}" aria-pressed="${on}">${on ? '⭐ 내 선수 찜 완료' : '⭐ 내 선수 찜하기'}</button>`;
+}
+function favTeamBtnHtml(name, cat, compact) {
+  const on = isFavTeam(name);
+  const data = `data-hs-act="favTeam" data-team="${esc(name)}" data-cat="${esc(cat || '')}" aria-pressed="${on}"`;
+  return compact
+    ? `<button type="button" class="fav-star ${on ? 'on' : ''}" ${data} data-compact="1" title="⭐ 내 팀 찜하기" aria-label="내 팀 찜하기">${on ? '★' : '☆'}</button>`
+    : `<button type="button" class="btn-ghost fav-btn ${on ? 'on' : ''}" style="width:100%;" ${data}>${on ? '⭐ 내 팀 찜 완료' : '⭐ 내 팀 찜하기'}</button>`;
+}
+/* 화면에 떠 있는 모든 찜 버튼의 켜짐/꺼짐 표시를 저장 상태와 맞춘다. */
+function favSyncButtons() {
+  document.querySelectorAll('[data-hs-act="favPlayer"], [data-hs-act="favTeam"]').forEach(el => {
+    const isTeam = el.dataset.hsAct === 'favTeam';
+    const on = isTeam ? isFavTeam(el.dataset.team || '') : isFavPlayer(parseInt(el.dataset.pid, 10));
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-pressed', String(on));
+    if (el.dataset.compact) el.textContent = on ? '★' : '☆';
+    else if (isTeam) el.textContent = on ? '⭐ 내 팀 찜 완료' : '⭐ 내 팀 찜하기';
+    else el.textContent = on ? '⭐ 내 선수 찜 완료' : '⭐ 내 선수 찜하기';
+  });
+}
+function _favCommit(msg) {
+  const saved = favSave();
+  favSyncButtons();
+  renderFavQuick();
+  toast(saved ? msg : `${msg} (이 브라우저는 저장이 막혀 있어 창을 닫으면 사라집니다)`);
+}
+function toggleFavPlayer(pid) {
+  pid = Number(pid);
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  const fav = favLoad();
+  const idx = fav.players.findIndex(x => x.id === pid);
+  if (idx >= 0) {
+    fav.players.splice(idx, 1);
+    _favCommit('내 선수에서 뺐습니다.');
+    return;
+  }
+  if (fav.players.length >= FAV_MAX) { toast(`내 선수는 최대 ${FAV_MAX}명까지 찜할 수 있습니다.`); return; }
+  const src = _favFindPlayer(pid);
+  fav.players.unshift(src ? favPlayerSnapshot(src) : { id: pid, name: '선수', jersey: '', team: '', cat: '', gp: 0, ppg: 0, rpg: 0, apg: 0, ts: 0 });
+  _favCommit('⭐ 내 선수로 찜했습니다. 홈 상단 빠른 보기에서 바로 확인하세요!');
+  if (!src) favRefreshPlayers(true);
+}
+function toggleFavTeam(name, cat) {
+  name = String(name || '').trim();
+  if (!name) return;
+  const fav = favLoad();
+  const idx = fav.teams.findIndex(x => x.name === name);
+  if (idx >= 0) {
+    fav.teams.splice(idx, 1);
+    _favCommit('내 팀에서 뺐습니다.');
+    return;
+  }
+  if (fav.teams.length >= FAV_MAX) { toast(`내 팀은 최대 ${FAV_MAX}팀까지 찜할 수 있습니다.`); return; }
+  fav.teams.unshift({ name, cat: String(cat || ''), ts: Date.now() });
+  _favCommit('⭐ 내 팀으로 찜했습니다. 홈 상단 빠른 보기에서 바로 확인하세요!');
+}
+/* 선수 상세를 열 때: 상단 찜 버튼을 이 선수에 연결하고, 이미 찜한 선수면 스냅샷을 방금 받은 최신 스탯으로 바꾼다. */
+function favOnPlayerOpened(p) {
+  const btn = document.getElementById('btn-fav-player');
+  if (btn) btn.dataset.pid = String(p.player_id);
+  const fav = favLoad();
+  const idx = fav.players.findIndex(x => x.id === Number(p.player_id));
+  if (idx >= 0) {
+    fav.players[idx] = favPlayerSnapshot(p);
+    favSave();
+    renderFavQuick();
+  }
+  favSyncButtons();
+}
+/* 찜한 선수 스냅샷을 초경량 요약 API(서버 메모리 캐시, DB 조회 없음)로 한 번에 갱신한다. */
+async function favRefreshPlayers(force = false) {
+  const fav = favLoad();
+  if (!fav.players.length) return;
+  if (!force && Date.now() - _favRefreshAt < 60000) return;
+  _favRefreshAt = Date.now();
+  try {
+    const data = await apiGet(`/api/players/brief?ids=${fav.players.map(x => x.id).join(',')}`);
+    const byId = new Map((data.players || []).map(p => [Number(p.player_id), p]));
+    let changed = false;
+    favLoad().players.forEach((x, i, arr) => {
+      const p = byId.get(x.id);
+      if (p) { arr[i] = favPlayerSnapshot(p); changed = true; }
+    });
+    if (changed) { favSave(); renderFavQuick(); }
+  } catch (_) { /* 오프라인·호출 제한 시에는 저장된 스냅샷을 그대로 보여 준다 */ }
+}
+/* 홈 상단 "⭐ 내 선수 · 내 팀 빠른 보기" — 찜이 1개 이상일 때만 나타난다. */
+function renderFavQuick() {
+  const box = document.getElementById('fav-quick');
+  const body = document.getElementById('fav-quick-body');
+  if (!box || !body) return;
+  const fav = favLoad();
+  if (!fav.players.length && !fav.teams.length) {
+    box.hidden = true;
+    body.innerHTML = '';
+    return;
+  }
+  const one = v => _favNum(v).toFixed(1);
+  const playersHtml = fav.players.map(x => {
+    const jersey = x.jersey && !['미상', '벤치'].includes(x.jersey) ? `#${esc(x.jersey)}` : '★';
+    const meta = [x.team, x.cat].filter(Boolean).map(esc).join(' · ');
+    const stats = x.gp > 0
+      ? `<b>${one(x.ppg)}</b>득점 · <b>${one(x.rpg)}</b>리바 · <b>${one(x.apg)}</b>어시 <i>(${parseInt(x.gp, 10)}경기 평균)</i>`
+      : '기록 불러오는 중…';
+    return `<div class="fav-card">
+      <button type="button" class="fav-card-main" data-hs-act="favOpenPlayer" data-pid="${x.id}" aria-label="${esc(x.name)} 선수 상세 보기">
+        <span class="fav-jersey">${jersey}</span>
+        <span class="fav-info"><strong>${esc(x.name)}</strong><em>${meta || '소속 정보 없음'}</em><span class="fav-stats">${stats}</span></span>
+        <span class="fav-go" aria-hidden="true">상세 ›</span>
+      </button>
+      <button type="button" class="fav-x" data-hs-act="favRemovePlayer" data-pid="${x.id}" aria-label="${esc(x.name)} 찜 해제" title="찜 해제">×</button>
+    </div>`;
+  }).join('');
+  const teamsHtml = fav.teams.map(x => `<div class="fav-card fav-card-team">
+      <button type="button" class="fav-card-main" data-hs-act="teamPage" data-team="${esc(x.name)}" data-cat="${esc(x.cat || '')}" aria-label="${esc(x.name)} 팀 전용 페이지 보기">
+        <span class="fav-jersey fav-team-ico">TEAM</span>
+        <span class="fav-info"><strong>${esc(x.name)}</strong><em>${esc(x.cat || '내 팀')}</em><span class="fav-stats">전적 · 로스터 · 최근 경기 바로가기</span></span>
+        <span class="fav-go" aria-hidden="true">팀 페이지 ›</span>
+      </button>
+      <button type="button" class="fav-x" data-hs-act="favRemoveTeam" data-team="${esc(x.name)}" aria-label="${esc(x.name)} 찜 해제" title="찜 해제">×</button>
+    </div>`).join('');
+  body.innerHTML =
+    (playersHtml ? `<div class="fav-group"><div class="fav-group-label">내 선수 ${fav.players.length}명</div><div class="fav-row">${playersHtml}</div></div>` : '') +
+    (teamsHtml ? `<div class="fav-group"><div class="fav-group-label">내 팀 ${fav.teams.length}팀</div><div class="fav-row">${teamsHtml}</div></div>` : '');
+  const sub = document.getElementById('fav-quick-sub');
+  if (sub) sub.textContent = '이 기기에만 저장됩니다 · 로그인 불필요';
+  box.hidden = false;
+}
+/* 다른 탭에서 찜을 바꾸면 이 탭도 따라 바뀐다. */
+window.addEventListener('storage', (e) => {
+  if (e.key !== FAV_KEY) return;
+  _favState = null;
+  favSyncButtons();
+  renderFavQuick();
+});
+
+/* ==================== 홈 화면 앱 설치 (PWA) ====================
+   "앱으로 설치" 버튼은 브라우저가 설치 가능하다고 알려 줄 때(beforeinstallprompt)만 나타난다.
+   이미 설치했거나 지원하지 않는 브라우저(iOS 사파리 등)에서는 버튼이 보이지 않는다. */
+let _hsInstallEvt = null;
+function hsSetInstallVisible(show) {
+  document.querySelectorAll('[data-pwa-install]').forEach(el => { el.hidden = !show; });
+}
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  _hsInstallEvt = e;
+  hsSetInstallVisible(true);
+});
+window.addEventListener('appinstalled', () => {
+  _hsInstallEvt = null;
+  hsSetInstallVisible(false);
+  toast('HoopStat 앱이 홈 화면에 설치되었습니다!');
+});
+async function hsPromptInstall() {
+  const evt = _hsInstallEvt;
+  if (!evt) return;
+  _hsInstallEvt = null;          // 설치 안내창은 이벤트 1개당 한 번만 띄울 수 있다
+  hsSetInstallVisible(false);
+  try {
+    await evt.prompt();
+    await evt.userChoice;
+  } catch (_) { /* 사용자가 닫았거나 브라우저가 거부 → 다음 beforeinstallprompt 때 버튼이 다시 나타난다 */ }
+}
+/* 서비스 워커 등록: 오프라인 셸·정적 자산만 다루고 /api/ 응답은 캐시하지 않는다(sw.js 참고). */
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => null);
+  });
+}
+
+/* ==================== Batch C: 팀 전용 페이지 (Team Profile View) ====================
+   - 주소: /?team=<팀명>&category=<종별>  (카톡·SNS 공유 시 서버가 팀 전용 제목·og:image를 넣어 준다)
+   - 진입: 팀 순위표 · 팀 지도 · 경기 상세 팀명 · 홈 즐겨찾기 팀 */
+function teamLinkHtml(name, cat) {
+  return `<button type="button" class="team-link" data-hs-act="teamPage" data-team="${esc(name)}" data-cat="${esc(cat || '')}" title="팀 전용 페이지 보기"><strong>${esc(name)}</strong></button>`;
+}
+function _teamCatParam(t) {
+  return t && t.category_filtered ? String(t.category || '') : '';
+}
+async function openTeamProfile(teamName, category = '', opts = {}) {
+  const name = String(teamName || '').trim();
+  if (!name) return;
+  let cat = String(category || '').trim();
+  if (cat === '전체') cat = '';
+  const seq = ++STATE._navSeq;
+  const fetchProfile = c => apiGet(`/api/teams/profile?team=${encodeURIComponent(name)}${c ? `&category=${encodeURIComponent(c)}` : ''}`);
+  let data = null;
+  try {
+    data = await fetchProfile(cat);
+  } catch (err) {
+    // 찜해 둔 종별 표기가 경기 종별과 다를 수 있다 → 종별 없이 한 번 더 찾는다
+    if (cat) { try { data = await fetchProfile(''); } catch (_) { data = null; } }
+  }
+  if (seq !== STATE._navSeq) return;
+  if (!data) {
+    if (opts.fromPop || opts.fromUrl) {
+      toast('팀 정보를 찾지 못했습니다. 팀명을 다시 확인해 주세요.');
+      if (opts.fromPop) switchView('games', { fromPop: true });
+      return;
+    }
+    toast('아직 팀 전용 페이지가 준비되지 않은 팀입니다. 경기 검색 결과로 이동합니다.');
+    filterByTeamGames(name);
+    return;
+  }
+  if (!['team', 'player'].includes(STATE.view) && !(STATE.view === 'games' && STATE.gameFromTeam)) {
+    STATE.teamPrevView = STATE.view;
+    // 경기 상세 화면의 팀명을 눌러 들어온 경우에만 그 경기로 되돌아간다
+    const gdStage = document.getElementById('game-detail-stage');
+    STATE.teamPrevGameId = (STATE.view === 'games' && gdStage && gdStage.style.display === 'block') ? STATE.currentGameId : null;
+  }
+  STATE.currentTeam = data;
+  switchView('team', { silent: true });
+  if (!opts.fromPop) navPush({ view: 'team', teamName: data.team_name, teamCat: _teamCatParam(data) });
+  renderTeamProfile(data);
+}
+function goBackFromTeam() {
+  const prev = STATE.teamPrevView || 'games';
+  if (prev === 'games' && STATE.teamPrevGameId) { openGameDetail(STATE.teamPrevGameId); return; }
+  switchView(prev === 'team' || prev === 'player' ? 'games' : prev);
+}
+function renderTeamProfile(t) {
+  const mount = document.getElementById('team-profile-mount');
+  if (!mount) return;
+  const rec = t.record || {};
+  const catParam = _teamCatParam(t);
+  const favBtn = document.getElementById('btn-fav-team');
+  if (favBtn) { favBtn.dataset.team = t.team_name; favBtn.dataset.cat = catParam || (t.categories && t.categories[0]) || ''; }
+  const one = v => nz(v).toFixed(1);
+  const mono = esc(String(t.team_name || '').replace(/\s/g, '').slice(0, 2));
+  const played = nz(rec.games);
+  const catChips = (t.categories || []).length > 1
+    ? `<div class="team-cat-chips" aria-label="종별 선택">
+        <button type="button" class="chip ${catParam ? '' : 'accent-active'}" data-hs-act="teamPage" data-team="${esc(t.team_name)}" data-cat="">전체 종별</button>
+        ${t.categories.map(c => `<button type="button" class="chip ${catParam === c ? 'accent-active' : ''}" data-hs-act="teamPage" data-team="${esc(t.team_name)}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+      </div>` : '';
+  const leaders = ['pts', 'reb', 'ast'].map(k => (t.leaders || {})[k]).filter(Boolean);
+  const leadersHtml = leaders.length ? `
+    <div class="team-leaders">
+      ${leaders.map(l => `<button type="button" class="team-leader" data-hs-act="openPlayer" data-pid="${Number(l.player_id)}" aria-label="${esc(l.title)} ${esc(l.name_display)} 선수 상세 보기">
+        <span class="tl-title">👑 ${esc(l.title)}</span>
+        <span class="tl-name"><span class="jno">#${esc(l.jersey_no)}</span> ${esc(l.name_display)}</span>
+        <span class="tl-val"><b>${one(l.value)}</b> /G <i>${nz(l.games_played)}경기</i></span>
+      </button>`).join('')}
+    </div>` : '';
+  const showCat = !catParam && (t.categories || []).length > 1;
+  const roster = t.roster || [];
+  const rosterHtml = roster.length ? `
+    <div class="tbl-wrap">
+      <table class="box">
+        <thead><tr><th class="l">선수</th>${showCat ? '<th>종별</th>' : ''}<th>경기</th><th>평균 득점</th><th>리바운드</th><th>어시스트</th><th>공헌도(EFF)</th></tr></thead>
+        <tbody>
+          ${roster.map(p => `<tr>
+            <td class="l"><button class="p-link-btn" data-hs-act="openPlayer" data-pid="${Number(p.player_id)}"><span class="jno">#${esc(p.jersey_no)}</span>${esc(p.name_display)}</button>${proBadgeHtml(p)}${favPlayerBtnHtml(p.player_id, true)}</td>
+            ${showCat ? `<td><span class="${catTagClass(p.category)}">${esc(p.category)}</span></td>` : ''}
+            <td>${nz(p.games_played)}</td>
+            <td class="pts-b">${one(p.ppg)}</td><td>${one(p.rpg)}</td><td>${one(p.apg)}</td><td><strong>${one(p.eff_pg)}</strong></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+    ${nz(t.roster_total) > roster.length ? `<div class="sec-sub" style="margin-top:8px;">평균 득점 상위 ${roster.length}명만 표시했습니다. (전체 ${nz(t.roster_total).toLocaleString()}명)</div>` : ''}`
+    : '<div class="sec-sub" style="padding:14px 0;">아직 등록된 선수 기록이 없습니다.</div>';
+  const gameRow = g => {
+    const cls = g.result === '승' ? 'win' : (g.result === '패' ? 'lose' : (g.result === '무' ? 'draw' : 'none'));
+    const shortDate = (g.game_date || '').length >= 10 ? `${g.game_date.slice(2, 4)}.${g.game_date.slice(5, 7)}.${g.game_date.slice(8, 10)}` : (g.game_date || '');
+    const score = g.has_score ? `<b>${nz(g.my_score)} : ${nz(g.opp_score)}</b>` : '<b class="tg-pending">기록 준비 중</b>';
+    return `<div class="team-game-row">
+      <span class="tg-result ${cls}">${esc(g.result || '예정')}</span>
+      <button type="button" class="tg-main" data-hs-act="openGame" data-gid="${Number(g.id)}" aria-label="${esc(shortDate)} ${esc(g.opponent)}전 경기 상세 보기">
+        <span class="tg-match"><span class="tg-date">${esc(shortDate)}</span> vs ${esc(g.opponent)} ${score}</span>
+        <span class="tg-tour">${esc([g.tournament, g.round_label, showCat ? g.category : ''].filter(Boolean).join(' · '))}</span>
+      </button>
+      ${g.youtube_url ? `<a class="hs-yt-pill" href="${esc(g.youtube_url)}" target="_blank" rel="noopener" aria-label="유튜브 경기 영상 새 창으로 열기">▶ 영상</a>` : ''}
+    </div>`;
+  };
+  const recent = t.recent_games || [];
+  const upcoming = t.upcoming_games || [];
+  mount.innerHTML = `
+    <div class="player-header team-hero">
+      <div class="ph-id">
+        <span class="team-emblem" style="background:${_teamShieldColor(t.team_name)};">${mono}</span>
+        <div>
+          <div class="ph-meta" style="flex-wrap:wrap;gap:6px;">${t.category && t.category !== '전체' ? `<span class="${catTagClass(t.category)}">${esc(t.category)}</span>` : '<span class="tag">전체 종별</span>'}${t.region_full ? `<span>${esc(t.region_full)}</span>` : ''}</div>
+          <h1 class="ph-name">${esc(t.team_name)}</h1>
+          <div style="margin-top:4px; font-size:12.5px; color:var(--ink-2); font-weight:600;">로스터 ${nz(t.roster_total).toLocaleString()}명 · 기록된 경기 ${nz(rec.total_games).toLocaleString()}경기</div>
+        </div>
+      </div>
+      <div class="ph-kpis">
+        <div class="ph-kpi em"><strong>${played ? esc(rec.record_str) : '-'}</strong><span>전적 (${played}경기)</span></div>
+        <div class="ph-kpi"><strong>${played ? one(rec.win_rate) + '%' : '-'}</strong><span>승률</span></div>
+        <div class="ph-kpi"><strong>${played ? one(rec.avg_pts) : '-'}</strong><span>평균 득점</span></div>
+        <div class="ph-kpi"><strong>${played ? one(rec.avg_allowed) : '-'}</strong><span>평균 실점</span></div>
+      </div>
+    </div>
+    ${catChips}
+    ${leadersHtml}
+    <div class="card">
+      <div class="sec-head"><h3 class="sec-title">팀 로스터</h3><span class="sec-sub">선수 이름을 누르면 선수 상세로 이동합니다</span></div>
+      ${rosterHtml}
+    </div>
+    ${upcoming.length ? `<div class="card">
+      <div class="sec-head"><h3 class="sec-title">다가오는 경기</h3><span class="sec-sub">${upcoming.length}경기</span></div>
+      <div class="team-games">${upcoming.map(gameRow).join('')}</div>
+    </div>` : ''}
+    <div class="card">
+      <div class="sec-head"><h3 class="sec-title">최근 경기</h3><span class="sec-sub">경기를 누르면 박스스코어 · 하이라이트로 이동합니다</span></div>
+      ${recent.length ? `<div class="team-games">${recent.map(gameRow).join('')}</div>` : '<div class="sec-sub" style="padding:14px 0;">아직 기록된 경기가 없습니다.</div>'}
+      <div style="margin-top:12px;"><button type="button" class="btn-ghost btn-sm" data-hs-act="teamGames" data-team="${esc(t.team_name)}">이 팀 전체 경기 검색 ›</button></div>
+    </div>`;
+  favSyncButtons();
+}
+function teamShareUrl(t) {
+  return `${window.location.origin}${teamPagePath(t.team_name, _teamCatParam(t))}`;
+}
+/* 📤 팀 페이지 공유: navigator.share 지원 기기는 네이티브 공유창(카톡·문자 등), 미지원·취소·실패 시 링크 클립보드 복사 */
+async function shareTeamPage() {
+  const t = STATE.currentTeam;
+  if (!t) return;
+  const url = teamShareUrl(t);
+  const rec = t.record || {};
+  const catTxt = t.category && t.category !== '전체' ? ` (${t.category})` : '';
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: `${t.team_name}${catTxt} 팀 페이지 | HoopStat`,
+        text: `🏀 ${t.team_name}${catTxt}${nz(rec.games) ? ` · ${rec.record_str} · 승률 ${rec.win_rate}%` : ''} — 로스터 · 최근 경기 보기`,
+        url,
+      });
+      return;
+    } catch (err) { /* 공유창 취소(AbortError)·실패 → 아래 클립보드 복사로 대체 */ }
+  }
+  const ok = await copyTextSafe(url);
+  toast(ok ? '팀 페이지 링크가 복사되었습니다!' : '복사하지 못했습니다. 주소창의 링크를 길게 눌러 복사해 주세요.');
+}

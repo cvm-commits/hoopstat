@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5)
+HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D)
 
 실행:  python -m unittest -v tests/test_web_qa.py
 
@@ -660,7 +660,7 @@ class TestPhase5Frontend(QABase):
         html = self._read("index.html")
         m = re.search(r'/static/app\.js\?v=([0-9A-Za-z]+)', html)
         self.assertIsNotNone(m)
-        self.assertTrue(m.group(1).endswith("p5"), m.group(1))
+        self.assertTrue(m.group(1).endswith("p5"), m.group(1))  # Batch C 이후 버전은 …cp5 (TestBatchCFrontend 에서 검증)
         self.assertIn(m.group(1), client.get("/").text)
 
     def test_app_js_wires_new_features(self):
@@ -673,6 +673,1031 @@ class TestPhase5Frontend(QABase):
         r = client.get("/static/app.js")
         self.assertEqual(r.status_code, 200)
         self.assertIn("tournamentAwardsHtml", r.text)
+
+
+class TestBatchBOgImage(QABase):
+    """Batch B: 카톡 공유 og:image PNG 자동 생성."""
+
+    def _png(self, url):
+        r = client.get(url)
+        self.assertEqual(r.status_code, 200, url)
+        self.assertEqual(r.headers["content-type"], "image/png")
+        self.assertEqual(r.content[:8], b"\x89PNG\r\n\x1a\n")
+        return r, (int.from_bytes(r.content[16:20], "big"), int.from_bytes(r.content[20:24], "big"))
+
+    def test_cards_are_1200x630_png(self):
+        default, size = self._png("/api/og/default.png")
+        self.assertEqual(size, (1200, 630))
+        self.assertIn("s-maxage=86400", default.headers["cache-control"])
+        for url in (f"/api/og/player/{IDS['scorer']}.png", f"/api/og/player/{IDS['eff']}.png", f"/api/og/game/{IDS['games'][0]}.png"):
+            r, size = self._png(url)
+            self.assertEqual(size, (1200, 630), url)
+            self.assertNotEqual(r.content, default.content, url)
+            self.assertIn("public", r.headers["cache-control"])
+            self.assertIn("s-maxage=600", r.headers["cache-control"])
+
+    def test_korean_font_available(self):
+        self._png("/api/og/default.png")
+        self.assertTrue(web_server._OG_FONT_PATHS["bold"], "한글 폰트(NanumGothic/Malgun Gothic/NotoSansCJK)를 찾지 못했습니다")
+
+    def test_unknown_and_honeypot_ids_fall_back_to_default(self):
+        default, _ = self._png("/api/og/default.png")
+        before = len(web_server._OG_CACHE)
+        for url in ("/api/og/player/99999999.png", "/api/og/player/990001.png", "/api/og/player/abc.png",
+                    "/api/og/game/99999999.png", "/api/og/game/990001.png"):
+            r, _size = self._png(url)
+            self.assertEqual(r.content, default.content, url)
+            self.assertIn("max-age=60", r.headers["cache-control"])
+        self.assertEqual(len(web_server._OG_CACHE), before, "폴백 응답이 ID별로 캐시에 쌓이면 안 된다")
+
+    def test_player_card_is_memory_cached(self):
+        url = f"/api/og/player/{IDS['scorer']}.png"
+        self._png(url)
+        with mock.patch.object(web_server, "_og_render_player", wraps=web_server._og_render_player) as render:
+            self._png(url)
+        self.assertEqual(render.call_count, 0)
+
+    def test_icons(self):
+        for n in (192, 512):
+            _r, size = self._png(f"/api/og/icon-{n}.png")
+            self.assertEqual(size, (n, n))
+
+    def test_home_injects_og_image_meta(self):
+        def head(**params):
+            return client.get("/", params=params or None).text.split("</head>")[0]
+
+        def meta(h, attr, key):
+            m = re.search(rf'<meta\s+{attr}="{re.escape(key)}"\s+content="([^"]*)"', h)
+            return m.group(1) if m else None
+
+        pid, gid = IDS["eff"], IDS["games"][0]
+        for params, want in (
+            ({}, "https://hoopstat.web.app/api/og/default.png"),
+            ({"player_id": pid}, f"https://hoopstat.web.app/api/og/player/{pid}.png"),
+            ({"game_id": gid}, f"https://hoopstat.web.app/api/og/game/{gid}.png"),
+            ({"player_id": "99999999"}, "https://hoopstat.web.app/api/og/default.png"),
+        ):
+            h = head(**params)
+            self.assertEqual(meta(h, "property", "og:image"), want, params)
+            self.assertEqual(meta(h, "name", "twitter:image"), want, params)
+            self.assertEqual(meta(h, "property", "og:image:width"), "1200")
+            self.assertEqual(meta(h, "property", "og:image:height"), "630")
+            self.assertEqual(h.count('property="og:image"'), 1)
+
+
+class TestBatchBFavoritesPwa(QABase):
+    """Batch B: 내 선수·내 팀 즐겨찾기 + PWA 앱 설치."""
+
+    def _read(self, name):
+        with open(os.path.join(ROOT, "web_static", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_players_brief_real_names_and_no_honeypot(self):
+        data = self.get_json("/api/players/brief", ids=f"{IDS['scorer']},{IDS['eff']},990001,abc,99999999")
+        got = {p["player_id"]: p for p in data["players"]}
+        self.assertEqual(set(got), {IDS["scorer"], IDS["eff"]})
+        self.assertEqual(got[IDS["scorer"]]["name_display"], "김득점")
+        self.assertEqual(got[IDS["eff"]]["name_display"], "이공헌")  # 비공개 플래그여도 실명(Phase 3)
+        self.assertEqual(got[IDS["scorer"]]["team_name"], TEAM_A)
+        self.assertEqual(self.get_json("/api/players/brief")["players"], [])
+
+    def test_players_brief_makes_no_db_query(self):
+        self.get_json("/api/players/brief", ids=str(IDS["scorer"]))  # 캐시 예열
+        with mock.patch.object(db, "get_connection", wraps=db.get_connection) as conns:
+            self.get_json("/api/players/brief", ids=f"{IDS['scorer']},{IDS['eff']}")
+        self.assertEqual(conns.call_count, 0)
+
+    def test_manifest(self):
+        r = client.get("/manifest.json")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("application/manifest+json", r.headers["content-type"])
+        m = r.json()
+        self.assertEqual(m["name"], "HoopStat 훕스탯")
+        self.assertEqual(m["display"], "standalone")
+        self.assertEqual(m["theme_color"], "#0b1220")
+        srcs = {i["src"] for i in m["icons"]}
+        self.assertLessEqual({"/api/og/icon-192.png", "/api/og/icon-512.png"}, srcs)
+        self.assertTrue(any(i["type"] == "image/svg+xml" for i in m["icons"]))
+        for src in srcs:
+            self.assertEqual(client.get(src).status_code, 200, src)
+
+    def test_service_worker_never_caches_api(self):
+        r = client.get("/sw.js")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("javascript", r.headers["content-type"])
+        self.assertIn("no-cache", r.headers["cache-control"])
+        self.assertIn("if (url.pathname.startsWith('/api/')) return;", r.text)
+        guard = r.text.index("if (url.pathname.startsWith('/api/')) return;")
+        self.assertLess(guard, r.text.index("event.respondWith("), "API 통과 검사가 respondWith 보다 먼저 와야 한다")
+        self.assertNotIn("'/api", r.text.split("self.addEventListener('fetch'")[0].split("*/", 1)[1])  # 사전 캐시 목록에 API 없음
+
+    def test_auth_api_stays_no_store(self):
+        r = client.get("/api/auth/me")
+        self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+
+    def test_frontend_wiring(self):
+        html, js = self._read("index.html"), self._read("app.js")
+        for needle in ('<link rel="manifest" href="/manifest.json">', '<meta name="theme-color" content="#0b1220">',
+                       '<meta name="apple-mobile-web-app-capable" content="yes">', 'id="fav-quick"', "⭐ 내 선수 · 내 팀 빠른 보기",
+                       "data-pwa-install", "앱으로 설치", 'id="btn-fav-player"'):
+            self.assertIn(needle, html)
+        for needle in ("hs_fav_v1", "beforeinstallprompt", "appinstalled", "serviceWorker.register('/sw.js'",
+                       "⭐ 내 선수 찜하기", "⭐ 내 팀 찜하기", "/api/players/brief"):
+            self.assertIn(needle, js)
+
+
+class TestBatchCTeamProfile(QABase):
+    """Batch C: 팀 전용 페이지 API + 팀 공유 메타/OG 이미지."""
+
+    def _png(self, **params):
+        r = client.get("/api/og/team.png", params=params or None)
+        self.assertEqual(r.status_code, 200, params)
+        self.assertEqual(r.headers["content-type"], "image/png")
+        self.assertEqual(r.content[:8], b"\x89PNG\r\n\x1a\n")
+        return r, (int.from_bytes(r.content[16:20], "big"), int.from_bytes(r.content[20:24], "big"))
+
+    def test_profile_record_and_identity(self):
+        data = self.get_json("/api/teams/profile", team=TEAM_A, category=CAT)
+        self.assertEqual(data["team_name"], TEAM_A)
+        self.assertEqual(data["category"], CAT)
+        self.assertIn(CAT, data["categories"])
+        rec = data["record"]
+        # 1~3차전 30:25, 4차전 12:8, 친선전 4:0 → 5전 전승, 106득점 83실점
+        self.assertEqual((rec["games"], rec["wins"], rec["losses"], rec["draws"]), (5, 5, 0, 0))
+        self.assertEqual(rec["win_rate"], 100.0)
+        self.assertEqual(rec["avg_pts"], 21.2)
+        self.assertEqual(rec["avg_allowed"], 16.6)
+        loser = self.get_json("/api/teams/profile", team=TEAM_B, category=CAT)["record"]
+        self.assertEqual((loser["games"], loser["wins"], loser["losses"]), (5, 0, 5))
+        self.assertEqual(loser["win_rate"], 0.0)
+
+    def test_profile_roster_real_names_and_leaders(self):
+        data = self.get_json("/api/teams/profile", team=TEAM_A, category=CAT)
+        roster = {p["player_id"]: p for p in data["roster"]}
+        self.assertEqual(data["roster_total"], 7)  # 김득점·이공헌·필러 4명·정신입 (등번호 미상 제외)
+        self.assertNotIn(IDS["unknown"], roster)
+        self.assertNotIn(IDS["fg"], roster)  # 상대 팀 선수
+        self.assertEqual(roster[IDS["scorer"]]["name_display"], "김득점")
+        self.assertEqual(roster[IDS["eff"]]["name_display"], "이공헌")  # 비공개 플래그여도 실명(Phase 3 규칙)
+        self.assertEqual(roster[IDS["scorer"]]["jersey_no"], "1")
+        self.assertEqual(roster[IDS["scorer"]]["games_played"], 4)
+        self.assertEqual(roster[IDS["scorer"]]["ppg"], 12.0)
+        self.assertEqual(roster[IDS["eff"]]["rpg"], 5.0)
+        self.assertEqual(roster[IDS["eff"]]["apg"], 4.0)
+        self.assertEqual(roster[IDS["eff"]]["eff_pg"], 17.0)
+        self.assertEqual(data["roster"][0]["player_id"], IDS["scorer"])  # 평균 득점순
+        leaders = data["leaders"]
+        self.assertEqual((leaders["pts"]["player_id"], leaders["pts"]["value"], leaders["pts"]["title"]), (IDS["scorer"], 12.0, "득점왕"))
+        self.assertEqual((leaders["reb"]["player_id"], leaders["reb"]["value"]), (IDS["eff"], 5.0))
+        self.assertEqual((leaders["ast"]["player_id"], leaders["ast"]["name_display"]), (IDS["eff"], "이공헌"))
+        self.assertNotIn("Gemini", json.dumps(data, ensure_ascii=False))
+
+    def test_profile_recent_games_with_youtube(self):
+        data = self.get_json("/api/teams/profile", team=TEAM_A, category=CAT)
+        games = data["recent_games"]
+        self.assertEqual([g["id"] for g in games], [IDS["friendly"]] + IDS["games"][::-1])  # 최신순
+        first = next(g for g in games if g["id"] == IDS["games"][0])
+        self.assertEqual(first["youtube_url"], "https://youtu.be/dQw4w9WgXcQ")
+        self.assertTrue(first["has_video"])
+        self.assertEqual((first["opponent"], first["my_score"], first["opp_score"], first["result"]), (TEAM_B, 30, 25, "승"))
+        self.assertEqual(next(g for g in games if g["id"] == IDS["games"][1])["youtube_url"], "")
+        away = self.get_json("/api/teams/profile", team=TEAM_B)["recent_games"]
+        self.assertEqual({g["result"] for g in away}, {"패"})
+        self.assertEqual(away[-1]["my_score"], 25)
+
+    def test_profile_category_optional_and_errors(self):
+        both = self.get_json("/api/teams/profile", team=TEAM_A)  # 종별 생략
+        self.assertEqual(both["record"]["games"], 5)
+        self.assertFalse(both["category_filtered"])
+        self.assertEqual(both["category"], CAT)  # 종별이 하나뿐이면 그 종별로 표시
+        self.assertEqual(self.get_json("/api/teams/profile", team=TEAM_A, category="전체")["record"]["games"], 5)
+        for params, code in (
+            ({"team": "없는 팀 FC"}, 404), ({"team": TEAM_A, "category": BULK_CAT}, 404),
+            ({"team": "26.08.29횡성한우컵-1경기"}, 404), ({}, 400), ({"team": "   "}, 400),
+        ):
+            r = client.get("/api/teams/profile", params=params)
+            self.assertEqual(r.status_code, code, params)
+            self.assertEqual(r.headers.get("cache-control"), "private, no-store", params)
+
+    def test_profile_roster_is_capped(self):
+        data = self.get_json("/api/teams/profile", team="QA 벌크", category=BULK_CAT)
+        self.assertEqual(data["roster_total"], BULK_N)
+        self.assertEqual(len(data["roster"]), 100)
+        self.assertEqual(len(data["recent_games"]), 20)
+        self.assertEqual(data["record"]["total_games"], BULK_N)
+
+    def test_profile_ten_minute_cache_and_no_db_query(self):
+        first = self.get_json("/api/teams/profile", team=TEAM_A, category=CAT)
+        key = ("team_profile", TEAM_A, CAT)
+        self.assertEqual(web_server._API_CACHE[key][2], 600.0)
+        with mock.patch.object(web_server, "_get_team_index", wraps=web_server._get_team_index) as index:
+            self.assertEqual(self.get_json("/api/teams/profile", team=TEAM_A, category=CAT), first)
+        self.assertEqual(index.call_count, 0, "10분 캐시 히트 시 다시 집계하면 안 된다")
+        with web_server._CACHE_LOCK:
+            web_server._API_CACHE.pop(key, None)
+        with mock.patch.object(db, "get_connection", wraps=db.get_connection) as conns:
+            again = self.get_json("/api/teams/profile", team=TEAM_A, category=CAT)
+        self.assertEqual(conns.call_count, 0, "팀 프로필은 캐시된 경기·선수 요약만 써야 한다")
+        self.assertEqual(again["record"], first["record"])
+        self.assertIn("public", client.get("/api/teams/profile", params={"team": TEAM_A}).headers["cache-control"])
+
+    def test_team_share_og_meta(self):
+        import html as html_mod
+        from urllib.parse import quote
+
+        def head(**params):
+            return client.get("/", params=params or None).text.split("</head>")[0]
+
+        def meta(h, attr, key):
+            m = re.search(rf'<meta\s+{attr}="{re.escape(key)}"\s+content="([^"]*)"', h)
+            return html_mod.unescape(m.group(1)) if m else None
+
+        qs = f"team={quote(TEAM_A, safe='')}&category={quote(CAT, safe='')}"
+        h = head(team=TEAM_A, category=CAT)
+        title = meta(h, "property", "og:title")
+        self.assertIn(TEAM_A, title)
+        self.assertIn(CAT, title)
+        self.assertIn("5승 0패", title)
+        self.assertIn(TEAM_A, re.search(r"<title>(.*?)</title>", h, re.S).group(1))
+        desc = meta(h, "property", "og:description")
+        self.assertIn("평균 21.2득점", desc)
+        self.assertIn("득점왕 김득점", desc)
+        self.assertEqual(meta(h, "property", "og:url"), f"https://hoopstat.web.app/?{qs}")
+        self.assertEqual(meta(h, "property", "og:image"), f"https://hoopstat.web.app/api/og/team.png?{qs}")
+        self.assertEqual(meta(h, "name", "twitter:image"), f"https://hoopstat.web.app/api/og/team.png?{qs}")
+        self.assertEqual(h.count('property="og:image"'), 1)
+        # 종별 생략 링크
+        h2 = head(team=TEAM_A)
+        self.assertEqual(meta(h2, "property", "og:image"), f"https://hoopstat.web.app/api/og/team.png?team={quote(TEAM_A, safe='')}")
+        self.assertIn(TEAM_A, meta(h2, "property", "og:title"))
+        # 없는 팀·악성 입력은 기본 메타, 선수·경기 공유 링크가 우선
+        default_title = meta(head(), "property", "og:title")
+        for params in ({"team": "없는 팀 FC"}, {"team": '"><script>alert(1)</script>'}, {"team": TEAM_A, "category": BULK_CAT}):
+            hx = head(**params)
+            self.assertEqual(meta(hx, "property", "og:title"), default_title, params)
+            self.assertEqual(meta(hx, "property", "og:image"), "https://hoopstat.web.app/api/og/default.png", params)
+            self.assertNotIn("<script>alert", hx)
+        self.assertIn("김득점", meta(head(player_id=IDS["scorer"], team=TEAM_B), "property", "og:title"))
+
+    def test_team_og_png(self):
+        default = client.get("/api/og/default.png")
+        r, size = self._png(team=TEAM_A, category=CAT)
+        self.assertEqual(size, (1200, 630))
+        self.assertNotEqual(r.content, default.content)
+        self.assertIn("s-maxage=600", r.headers["cache-control"])
+        other, _ = self._png(team=TEAM_B, category=CAT)
+        self.assertNotEqual(other.content, r.content)
+        with mock.patch.object(web_server, "_og_render_team", wraps=web_server._og_render_team) as render:
+            again, _ = self._png(team=TEAM_A, category=CAT)
+        self.assertEqual(render.call_count, 0, "팀 카드는 메모리 캐시에서 내려가야 한다")
+        self.assertEqual(again.content, r.content)
+        before = len(web_server._OG_CACHE)
+        for params in ({"team": "없는 팀 FC"}, {}, {"team": TEAM_A, "category": BULK_CAT}, {"team": "x" * 500}):
+            fb, fb_size = self._png(**params)
+            self.assertEqual(fb.content, default.content, params)
+            self.assertEqual(fb_size, (1200, 630))
+            self.assertIn("max-age=60", fb.headers["cache-control"])
+        self.assertEqual(len(web_server._OG_CACHE), before, "폴백 응답이 팀명별로 캐시에 쌓이면 안 된다")
+
+
+class TestBatchCStatRanks(QABase):
+    """Batch C: 선수 상세 stat_ranks + 부문별 6관왕 정렬."""
+
+    RANK_KEYS = ("ppg_rank", "rpg_rank", "apg_rank", "spg_rank", "bpg_rank", "tpm_rank")
+
+    def test_stat_ranks_values(self):
+        def ranks(key):
+            return self.get_json(f"/api/players/{IDS[key]}")["stat_ranks"]
+
+        scorer, eff, three, fg = ranks("scorer"), ranks("eff"), ranks("three"), ranks("fg")
+        for sr in (scorer, eff, three, fg):
+            self.assertLessEqual(set(self.RANK_KEYS), set(sr))
+            self.assertEqual(sr["category"], CAT)
+            self.assertEqual(sr["pool_count"], 12)
+            self.assertTrue(sr["qualified"])
+        self.assertEqual([scorer["ppg_rank"], three["ppg_rank"], fg["ppg_rank"], eff["ppg_rank"]], [1, 2, 3, 4])
+        self.assertEqual((eff["rpg_rank"], eff["apg_rank"], eff["spg_rank"]), (1, 1, 1))
+        self.assertEqual(three["tpm_rank"], 1)
+        # 기록이 0인 부문은 순위를 매기지 않는다
+        self.assertIsNone(eff["bpg_rank"])
+        self.assertIsNone(eff["tpm_rank"])
+        self.assertIsNone(scorer["apg_rank"])
+        self.assertEqual(scorer["labels"]["tpm_rank"], "3점슛")
+        self.assertEqual(scorer["sort_keys"]["rpg_rank"], "rpg")
+
+    def test_stat_ranks_match_ranking_table_order(self):
+        table = self.rank(sort_by="ppg", min_games=3)["players"]
+        for pos, row in enumerate(table[:4], start=1):
+            self.assertEqual(self.get_json(f"/api/players/{row['player_id']}")["stat_ranks"]["ppg_rank"], pos)
+
+    def test_small_sample_and_unknown_jersey(self):
+        rookie = self.get_json(f"/api/players/{IDS['rookie']}")["stat_ranks"]  # 1경기 출전
+        self.assertFalse(rookie["qualified"])
+        self.assertTrue(all(rookie[k] is None for k in self.RANK_KEYS))
+        self.assertIsNone(self.get_json(f"/api/players/{IDS['unknown']}")["stat_ranks"])
+
+    def test_other_category_ranked_separately(self):
+        bulk = self.get_json("/api/rankings/players", period="all", category=BULK_CAT, limit=1)["players"][0]
+        sr = self.get_json(f"/api/players/{bulk['player_id']}")["stat_ranks"]
+        self.assertEqual(sr["category"], BULK_CAT)
+        self.assertEqual(sr["pool_count"], BULK_N)
+        self.assertEqual(sr["ppg_rank"], 1)  # 520명 전원 동률 → 공동 1위
+
+    def test_no_extra_db_query(self):
+        player = self.get_json(f"/api/players/{IDS['eff']}")["player"]  # 선수 맵·순위 인덱스 예열
+        with mock.patch.object(db, "get_connection", wraps=db.get_connection) as conns:
+            sr = web_server._stat_ranks(player)
+        self.assertEqual(conns.call_count, 0, "stat_ranks 는 캐시된 랭킹 데이터만 써야 한다")
+        self.assertEqual(sr["rpg_rank"], 1)
+
+    def test_six_stat_sorts(self):
+        cases = (
+            ("ppg", "득점순", "ppg", "김득점"), ("rpg", "리바운드순", "rpg", "이공헌"), ("apg", "어시스트순", "apg", "이공헌"),
+            ("spg", "스틸순", "spg", "이공헌"), ("bpg", "블록순", "bpg", None), ("tpm", "3점슛순", "fg3_pg", "최삼점"),
+        )
+        for alias, korean, field, leader in cases:
+            by_alias = self.rank(sort_by=alias)
+            by_name = self.rank(sort_by=korean)
+            self.assertEqual(by_alias["sort_by"], korean, alias)
+            self.assertEqual(by_alias["stat"], alias)
+            self.assertEqual([p["player_id"] for p in by_alias["players"]], [p["player_id"] for p in by_name["players"]], alias)
+            vals = [p[field] for p in by_alias["players"]]
+            self.assertEqual(vals, sorted(vals, reverse=True), alias)
+            self.assertEqual(len(vals), 13, alias)  # 유소년 U10 등번호 정상 선수 전원
+            if leader:
+                self.assertEqual(by_alias["players"][0]["name_display"], leader, alias)
+                self.assertGreater(vals[0], vals[1], alias)
+        self.assertEqual(self.rank(sort_by="RPG")["sort_by"], "리바운드순")  # 대소문자 무관
+        fallback = self.rank(sort_by="없는정렬")
+        self.assertEqual(fallback["sort_by"], "득점순")
+        self.assertEqual(fallback["players"][0]["name_display"], "김득점")
+
+    def test_six_stat_sorts_total_mode(self):
+        for alias, field, leader in (("rpg", "reb", "이공헌"), ("tpm", "fg3", "최삼점"), ("spg", "stl", "이공헌")):
+            players = self.rank(sort_by=alias, rank_mode="합산")["players"]
+            vals = [p[field] for p in players]
+            self.assertEqual(vals, sorted(vals, reverse=True), alias)
+            self.assertEqual(players[0]["name_display"], leader, alias)
+
+
+class TestBatchCFrontend(QABase):
+    def _read(self, name):
+        with open(os.path.join(ROOT, "web_static", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_index_cache_version_batch_c(self):
+        html = self._read("index.html")
+        versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
+        self.assertEqual(len(versions), 1, versions)
+        self.assertIn(versions.pop()[-3:], ("cp5", "dp5"))  # Batch D 배포 버전은 …dp5 (TestBatchDPages 에서 정확한 값 검증)
+
+    def test_team_view_and_stat_tabs_markup(self):
+        html = self._read("index.html")
+        for needle in ('id="view-team"', 'id="team-profile-mount"', 'id="btn-fav-team"', "⭐ 내 팀 찜하기", "📤 팀 페이지 공유하기",
+                       'data-hs-act="teamShare"', 'id="rp-stat-tabs"', "부문별 6관왕"):
+            self.assertIn(needle, html)
+        tabs = re.findall(r'data-hs-act="rankStat" data-sort="([^"]+)" data-stat="([^"]+)">([^<]+)<', html)
+        self.assertEqual(tabs, [("득점순", "ppg", "득점"), ("리바운드순", "rpg", "리바운드"), ("어시스트순", "apg", "어시스트"),
+                                ("스틸순", "spg", "스틸"), ("블록순", "bpg", "블록"), ("3점슛순", "tpm", "3점슛")])
+        options = set(re.findall(r'<option value="([^"]+)"', html.split('id="rp-sort"')[1].split("</select>")[0]))
+        self.assertLessEqual({t[0] for t in tabs}, options)  # 탭이 가리키는 정렬 값이 셀렉트에 모두 있어야 한다
+        self.assertLessEqual({t[0] for t in tabs}, set(web_server.RANK_SORT_OPTIONS))
+
+    def test_app_js_wiring(self):
+        js, css = self._read("app.js"), self._read("styles.css")
+        for needle in ("/api/teams/profile?team=", "openTeamProfile", "renderTeamProfile", "shareTeamPage", "navigator.share",
+                       "copyTextSafe(url)", "teamPagePath", "/?team=${encodeURIComponent(name)}", "&category=${encodeURIComponent(cat)}",
+                       "urlParams.get('team')", "data.stat_ranks", "statRankBadgeHtml", "🏅", "전국", "setRankStat", "syncRankStatTabs",
+                       'data-hs-act="teamPage"', 'data-hs-act="openPlayer"', 'data-hs-act="openGame"', "st.view === 'team'"):
+            self.assertIn(needle, js)
+        self.assertNotIn('data-hs-act="teamGames" data-team="${esc(t.team_name)}"><strong>', js)  # 팀 순위표는 팀 페이지로 연결
+        for needle in (".team-leaders", ".team-game-row", ".stat-rank-badge", ".rank-stat-tabs"):
+            self.assertIn(needle, css)
+        self.assertIn("openTeamProfile", client.get("/static/app.js").text)
+
+
+class BatchDBase(QABase):
+    """Batch D 공통: 관리자 PIN 헤더, 공개 폼·PIN 실패 호출 제한 초기화, 회원 가입 도우미."""
+
+    def setUp(self):
+        super().setUp()
+        with web_server._RL_LOCK:
+            web_server._RL_FORM.clear()
+            web_server._RL_PIN_FAIL.clear()
+
+    @property
+    def admin(self):
+        return {"X-Admin-Pin": web_server.ADMIN_PIN}
+
+    def _read(self, name):
+        with open(os.path.join(ROOT, "web_static", name), encoding="utf-8") as f:
+            return f.read()
+
+    def _register(self, email, password="qa-pass-1234", name="QA회원", role="학부모", **extra):
+        body = {"email": email, "password": password, "name": name, "role": role, "agree_terms": True}
+        body.update(extra)
+        r = client.post("/api/auth/register", json=body)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        return r.json()
+
+    def _rows(self, sql, params=()):
+        conn = db.get_connection()
+        try:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+        finally:
+            conn.close()
+
+    def admin_json(self, url, **params):
+        r = client.get(url, params=params or None, headers=self.admin)
+        self.assertEqual(r.status_code, 200, f"{url} {params} → {r.status_code} {r.text[:300]}")
+        return r.json()
+
+
+class TestBatchDPages(BatchDBase):
+    PRIVATE = ("/admin", "/login", "/signup")
+    PUBLIC = ("/privacy", "/terms", "/request-removal")
+    NEW_HTML = ("admin.html", "auth.html", "privacy.html", "terms.html", "request_removal.html")
+
+    def test_all_pages_return_200_html(self):
+        markers = {
+            "/admin": "HoopStat 관리자", "/login": 'id="panel-login"', "/signup": 'id="panel-signup"',
+            "/privacy": "개인정보처리방침", "/terms": "서비스 이용약관", "/request-removal": 'id="rr-form"',
+        }
+        for path, marker in markers.items():
+            r = client.get(path)
+            self.assertEqual(r.status_code, 200, path)
+            self.assertIn("text/html", r.headers["content-type"], path)
+            self.assertIn(marker, r.text, path)
+            self.assertIn("script-src 'self'", r.headers.get("content-security-policy", ""), path)
+            self.assertIn("frame-ancestors 'none'", r.headers.get("content-security-policy", ""), path)
+
+    def test_private_pages_are_no_store_and_noindex(self):
+        for path in self.PRIVATE:
+            r = client.get(path)
+            self.assertEqual(r.headers.get("cache-control"), "private, no-store", path)
+            self.assertIn("noindex, nofollow", r.headers.get("x-robots-tag", ""), path)
+            self.assertIn('<meta name="robots" content="noindex, nofollow', r.text, path)
+
+    def test_private_pages_stay_noindex_when_site_is_indexable(self):
+        with mock.patch.object(web_server, "_ALLOW_INDEX", True):
+            for path in self.PRIVATE:
+                self.assertIn("noindex, nofollow", client.get(path).headers.get("x-robots-tag", ""), path)
+            for path in self.PUBLIC:
+                r = client.get(path)
+                self.assertNotIn("noindex", r.headers.get("x-robots-tag", ""), path)
+                self.assertIn("public", r.headers.get("cache-control", ""), path)
+
+    def test_login_and_signup_share_one_page_with_three_tabs(self):
+        login, signup = client.get("/login").text, client.get("/signup").text
+        self.assertEqual(login, signup)
+        for needle in ('data-tab="login"', 'data-tab="signup"', 'data-tab="reset"', 'id="su-pw2"', 'id="su-role"',
+                       'id="su-agree-terms"', 'id="su-agree-privacy"', 'href="/terms"', 'href="/privacy"',
+                       'id="form-reset-request"', 'id="form-reset-confirm"', "/static/auth.js?v=20261223dp5"):
+            self.assertIn(needle, login)
+        roles = re.findall(r'<option value="([^"]+)"', login.split('id="su-role"')[1].split("</select>")[0])
+        self.assertEqual(roles, ["학부모", "선수", "감독·코치", "동호인", "기타"])
+        self.assertLessEqual(set(roles), web_server._ALLOWED_ROLES)
+
+    def test_new_pages_have_no_inline_script_or_handlers(self):
+        for name in self.NEW_HTML:
+            html = self._read(name)
+            self.assertEqual(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html), [], name)
+            self.assertIsNone(re.search(r"\son[a-z]+\s*=", html), name)
+
+    def test_static_assets_served(self):
+        for path in ("/static/admin.js", "/static/auth.js", "/static/request_removal.js", "/static/pages.css"):
+            self.assertEqual(client.get(path).status_code, 200, path)
+
+    def test_admin_js_keeps_pin_out_of_url_and_local_storage(self):
+        js = self._read("admin.js")
+        for needle in ("sessionStorage.setItem(PIN_KEY", "sessionStorage.removeItem(PIN_KEY", "'X-Admin-Pin'",
+                       "/api/admin/overview", "/api/admin/cache/refresh", "/api/admin/schedules/sync", "/api/admin/players?q=",
+                       "/api/admin/removal-requests", "/api/admin/users", "/api/admin/password-resets"):
+            self.assertIn(needle, js)
+        self.assertNotIn("localStorage", js)
+        self.assertNotIn("innerHTML", js)
+        self.assertIsNone(re.search(r"[?&]pin=", js))
+        html = self._read("admin.html")
+        tabs = re.findall(r'role="tab" data-tab="([a-z]+)"', html)
+        self.assertEqual(tabs, ["overview", "players", "inbox", "removal", "users"])
+        for needle in ('id="btn-cache"', "라이브 캐시 즉시 갱신", 'id="btn-sync"', "일정 동기화", 'id="pin-input"'):
+            self.assertIn(needle, html)
+
+    def test_auth_js_wiring(self):
+        js = self._read("auth.js")
+        for needle in ("hs_auth_token", "/api/auth/login", "/api/auth/register", "agree_terms: true",
+                       "/api/auth/password-reset/request", "/api/auth/password-reset/confirm", "location.replace(nextPath())"):
+            self.assertIn(needle, js)
+
+    def test_index_links_and_cache_version_batch_d(self):
+        html = self._read("index.html")
+        versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
+        self.assertEqual(versions, {"20261223dp5"})
+        for needle in ('href="/terms"', 'href="/privacy"', 'href="/request-removal"', "이용약관", "개인정보처리방침",
+                       "정보 정정·삭제 요청", 'id="btn-signup-top" href="/signup"', 'href="/login?tab=reset"',
+                       'class="btn-ghost mobile-more-link" data-guest-only href="/signup"', 'onclick="openAuthModal()"'):
+            self.assertIn(needle, html)
+        home = client.get("/").text
+        for needle in ("20261223dp5", 'href="/request-removal"', 'href="/signup"'):
+            self.assertIn(needle, home)
+        self.assertIn("agree_terms: true", self._read("app.js"))
+
+    def test_service_worker_leaves_new_pages_alone(self):
+        sw = client.get("/sw.js").text
+        self.assertIn("if (url.pathname === '/') event.respondWith(hsNavigate(request, url));", sw)
+
+
+class TestBatchDAdminApi(BatchDBase):
+    ADMIN_GETS = ("/api/admin/overview", "/api/admin/applications", "/api/admin/inquiries",
+                  "/api/admin/removal-requests", "/api/admin/users", "/api/admin/password-resets", "/api/admin/players")
+
+    @classmethod
+    def setUpClass(cls):
+        # 등번호·실명 수정 검증용 선수 2명(기록 없음). 다른 테스트에 섞이지 않게 클래스가 끝나면 지운다.
+        conn = db.get_connection()
+        try:
+            cur = conn.cursor()
+            ids = []
+            for jersey, name in (("31", "어드민수정"), ("32", "어드민충돌")):
+                cur.execute(
+                    "INSERT INTO players (team_name, jersey_no, real_name, is_name_public, home_category) VALUES (?, ?, ?, 1, ?)",
+                    ("QA 어드민팀", jersey, name, CAT),
+                )
+                ids.append(cur.lastrowid)
+            conn.commit()
+        finally:
+            conn.close()
+        cls.edit_pid, cls.clash_pid = ids
+
+    @classmethod
+    def tearDownClass(cls):
+        conn = db.get_connection()
+        try:
+            conn.execute("DELETE FROM players WHERE team_name = 'QA 어드민팀'")
+            conn.commit()
+        finally:
+            conn.close()
+        web_server._cache_clear()
+
+    def test_admin_apis_reject_missing_or_wrong_pin(self):
+        for path in self.ADMIN_GETS:
+            r = client.get(path)
+            self.assertIn(r.status_code, (401, 403), path)
+            self.assertEqual(r.headers.get("cache-control"), "private, no-store", path)
+            self.assertIn(client.get(path, headers={"X-Admin-Pin": "wrong-pin"}).status_code, (401, 403), path)
+        posts = ("/api/admin/cache/refresh", "/api/admin/inquiries/1/reply", "/api/admin/applications/1/status",
+                 "/api/admin/removal-requests/1/status", "/api/admin/password-resets/1/issue")
+        for path in posts:
+            r = client.post(path, json={"status": "접수", "admin_reply": "x"})
+            self.assertIn(r.status_code, (401, 403), path)
+
+    def test_admin_apis_accept_valid_pin(self):
+        for path in self.ADMIN_GETS:
+            r = client.get(path, headers=self.admin)
+            self.assertEqual(r.status_code, 200, f"{path} {r.text[:200]}")
+            self.assertEqual(r.headers.get("cache-control"), "private, no-store", path)
+
+    def test_pin_in_query_string_is_not_needed_and_header_wins(self):
+        r = client.get("/api/admin/overview", headers=self.admin)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(client.get("/api/admin/overview", params={"pin": web_server.ADMIN_PIN}).status_code, 403)
+
+    def test_overview_counts(self):
+        self._register("qa-d-overview@example.com")
+        d = self.admin_json("/api/admin/overview")
+        for key in ("games", "players", "events", "users", "pending_applications", "pending_inquiries",
+                    "pending_removal_requests", "pending_password_resets"):
+            self.assertIsInstance(d[key], int, key)
+        web_server._cache_clear()
+        d = self.admin_json("/api/admin/overview")
+        self.assertEqual(d["games"], self._rows("SELECT COUNT(*) AS n FROM games")[0]["n"])
+        self.assertEqual(d["players"], self._rows("SELECT COUNT(*) AS n FROM players")[0]["n"])
+        self.assertEqual(d["events"], self._rows("SELECT COUNT(*) AS n FROM events")[0]["n"])
+        self.assertEqual(d["users"], self._rows("SELECT COUNT(*) AS n FROM users")[0]["n"])
+        self.assertGreaterEqual(d["users"], 1)
+        self.assertFalse(d["mail_configured"])
+        self.assertFalse(d["pii_locked"])
+
+    def test_cache_refresh_clears_and_rewarms(self):
+        self.get_json("/api/games")
+        self.assertGreater(len(web_server._API_CACHE), 0)
+        seen = {}
+
+        def fake_refresh():
+            seen["keys_when_called"] = len(web_server._API_CACHE)
+
+        with mock.patch.object(web_server, "_refresh_core_caches", side_effect=fake_refresh) as refresh:
+            r = client.post("/api/admin/cache/refresh", json={}, headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertTrue(r.json()["ok"])
+        self.assertTrue(r.json()["warmed"])
+        refresh.assert_called_once()
+        self.assertEqual(seen["keys_when_called"], 0, "예열 전에 캐시가 비워져야 한다")
+        # 실제 예열 함수도 임시 DB에서 오류 없이 돌고 핵심 캐시를 채운다
+        r = client.post("/api/admin/cache/refresh", json={}, headers=self.admin)
+        self.assertTrue(r.json()["warmed"], r.text[:200])
+        self.assertIn("overview", web_server._API_CACHE)
+
+    def test_schedule_sync_button_endpoint(self):
+        fake = {"mode": "full", "fetched": {"kba": 1}, "upserted": 1, "active_upcoming_total": 1}
+        with mock.patch.object(web_server.auto_schedule_sync, "sync_all", return_value=fake) as sync:
+            self.assertEqual(client.post("/api/admin/schedules/sync", json={}).status_code, 403)
+            r = client.post("/api/admin/schedules/sync", json={}, headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual(r.json()["upserted"], 1)
+        sync.assert_called_once_with(mode="full")
+
+    def test_player_search_by_name_and_team(self):
+        got = self.admin_json("/api/admin/players", q="김득점")["players"]
+        self.assertEqual([p["player_id"] for p in got], [IDS["scorer"]])
+        self.assertEqual(got[0]["team_name"], TEAM_A)
+        self.assertEqual(got[0]["jersey_no"], "1")
+        private = self.admin_json("/api/admin/players", q="이공헌")["players"]
+        self.assertEqual(private[0]["real_name"], "이공헌")
+        both = self.admin_json("/api/admin/players", q="썬더스 김")["players"]
+        self.assertEqual([p["player_id"] for p in both], [IDS["scorer"]])
+        self.assertEqual(self.admin_json("/api/admin/players", q="   ")["players"], [])
+        self.assertLessEqual(len(self.admin_json("/api/admin/players", q="QA")["players"]), 50)
+
+    def test_player_name_and_jersey_update(self):
+        pid = self.edit_pid
+        r = client.post(f"/api/admin/players/{pid}", json={"real_name": "어드민개명", "is_name_public": True, "jersey_no": "77"},
+                        headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertTrue(r.json()["jersey_changed"])
+        row = self.admin_json(f"/api/admin/players/{pid}")
+        self.assertEqual((row["real_name"], row["jersey_no"]), ("어드민개명", "77"))
+        found = self.admin_json("/api/admin/players", q="어드민개명")["players"]
+        self.assertEqual([(p["player_id"], p["jersey_no"]) for p in found], [(pid, "77")])
+        # 같은 팀·종별에서 이미 쓰는 번호로는 바꿀 수 없다
+        r = client.post(f"/api/admin/players/{pid}", json={"real_name": "어드민개명", "is_name_public": True, "jersey_no": "32"},
+                        headers=self.admin)
+        self.assertEqual(r.status_code, 409, r.text[:200])
+        r = client.post(f"/api/admin/players/{pid}", json={"real_name": "어드민개명", "is_name_public": True, "jersey_no": "7번"},
+                        headers=self.admin)
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.admin_json(f"/api/admin/players/{pid}")["jersey_no"], "77")
+        # 등번호를 보내지 않는 기존 호출(메인 화면 관리자 모달)은 그대로 동작한다
+        r = client.post(f"/api/admin/players/{pid}", json={"real_name": "어드민원복", "is_name_public": True}, headers=self.admin)
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.json()["jersey_changed"])
+        self.assertEqual(self.admin_json(f"/api/admin/players/{pid}")["jersey_no"], "77")
+        self.assertEqual(client.post(f"/api/admin/players/{pid}", json={"jersey_no": "5"}).status_code, 403)
+        self.assertEqual(client.post("/api/admin/players/99999999", json={"jersey_no": "5"}, headers=self.admin).status_code, 404)
+
+    def test_player_update_invalidates_live_cache(self):
+        before = self.get_json(f"/api/players/{IDS['rookie']}")
+        self.assertGreater(len(web_server._API_CACHE), 0)
+        r = client.post(f"/api/admin/players/{IDS['rookie']}", json={"real_name": "정신입", "is_name_public": True},
+                        headers=self.admin)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(web_server._API_CACHE), 0)
+        self.assertEqual(self.get_json(f"/api/players/{IDS['rookie']}")["player"], before["player"])
+
+    def test_applications_and_inquiries_flow(self):
+        token = self._register("qa-d-coach@example.com", name="QA코치", role="코치·감독")["token"]
+        auth = {"X-HS-Token": token}
+        notice = client.post("/api/tournaments/recruit", json={"title": "QA 어드민컵", "event_date": "2027-01-10"}, headers=auth)
+        self.assertEqual(notice.status_code, 200, notice.text[:200])
+        applied = client.post(f"/api/tournaments/recruit/{notice.json()['id']}/apply", headers=auth, json={
+            "team_name": "QA 신청팀", "category": CAT, "contact_name": "QA코치", "contact_phone": "010-1234-5678"})
+        self.assertEqual(applied.status_code, 200, applied.text[:200])
+        post = client.post("/api/board", json={"prefix": "문의", "title": "QA 어드민 문의", "content": "답변 부탁드립니다."}, headers=auth)
+        self.assertEqual(post.status_code, 200, post.text[:200])
+        post_id = post.json()["id"]
+
+        before = self.admin_json("/api/admin/overview")
+        apps = self.admin_json("/api/admin/applications")["applications"]
+        mine = next(a for a in apps if a["team_name"] == "QA 신청팀")
+        self.assertEqual((mine["notice_title"], mine["status"], mine["contact_phone"], mine["user_email"]),
+                         ("QA 어드민컵", "접수", "010-1234-5678", "qa-d-coach@example.com"))
+        r = client.post(f"/api/admin/applications/{mine['id']}/status", json={"status": "승인"}, headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual(client.post(f"/api/admin/applications/{mine['id']}/status", json={"status": "엉뚱"},
+                                     headers=self.admin).status_code, 400)
+        self.assertEqual(client.post("/api/admin/applications/99999999/status", json={"status": "승인"},
+                                     headers=self.admin).status_code, 404)
+        approved = self.admin_json("/api/admin/applications", status="승인")["applications"]
+        self.assertIn(mine["id"], [a["id"] for a in approved])
+        self.assertNotIn(mine["id"], [a["id"] for a in self.admin_json("/api/admin/applications", status="접수")["applications"]])
+
+        inquiries = self.admin_json("/api/admin/inquiries", status="미처리")["inquiries"]
+        self.assertIn(post_id, [p["id"] for p in inquiries])
+        r = client.post(f"/api/admin/inquiries/{post_id}/reply", json={"admin_reply": "확인했습니다. <b>감사합니다</b>", "status": "답변완료"},
+                        headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertNotIn(post_id, [p["id"] for p in self.admin_json("/api/admin/inquiries", status="미처리")["inquiries"]])
+        public = next(p for p in self.get_json("/api/board", q="QA 어드민 문의")["posts"] if p["id"] == post_id)
+        self.assertEqual((public["status"], public["admin_reply"]), ("답변완료", "확인했습니다. <b>감사합니다</b>"))
+        self.assertEqual(client.post("/api/admin/inquiries/99999999/reply", json={"admin_reply": "x"},
+                                     headers=self.admin).status_code, 404)
+        self.assertEqual(client.post(f"/api/admin/inquiries/{post_id}/reply", json={"admin_reply": "x", "status": "엉뚱"},
+                                     headers=self.admin).status_code, 400)
+        after = self.admin_json("/api/admin/overview")
+        self.assertEqual(after["pending_applications"], before["pending_applications"] - 1)
+        self.assertEqual(after["pending_inquiries"], before["pending_inquiries"] - 1)
+
+    def test_users_list_never_exposes_password_hash(self):
+        self._register("qa-d-list@example.com", name="QA동호인", role="동호인", org_name="QA 동호회")
+        d = self.admin_json("/api/admin/users")
+        self.assertEqual(d["total"], self._rows("SELECT COUNT(*) AS n FROM users")[0]["n"])
+        ids = [u["id"] for u in d["users"]]
+        self.assertEqual(ids, sorted(ids, reverse=True), "최근 가입 순")
+        me = next(u for u in d["users"] if u["email"] == "qa-d-list@example.com")
+        self.assertEqual((me["name"], me["role"], me["org_name"]), ("QA동호인", "동호인", "QA 동호회"))
+        self.assertTrue(me["created_at"])
+        self.assertTrue(me["terms_agreed_at"])
+        for u in d["users"]:
+            self.assertNotIn("password_hash", u)
+            self.assertNotIn("token_version", u)
+        self.assertNotIn("pbkdf2$", json.dumps(d, ensure_ascii=False))
+        only = self.admin_json("/api/admin/users", q="qa-d-list")["users"]
+        self.assertEqual([u["email"] for u in only], ["qa-d-list@example.com"])
+
+    def test_default_pin_cannot_open_personal_data_on_cloud_run(self):
+        with mock.patch.object(web_server, "_ADMIN_PIN_IS_DEFAULT", True), mock.patch.object(web_server, "_ON_CLOUD_RUN", True):
+            for path in ("/api/admin/users", "/api/admin/applications", "/api/admin/removal-requests", "/api/admin/password-resets"):
+                self.assertEqual(client.get(path, headers=self.admin).status_code, 409, path)
+            overview = client.get("/api/admin/overview", headers=self.admin)
+            self.assertEqual(overview.status_code, 200)
+            self.assertTrue(overview.json()["pii_locked"])
+
+
+class TestBatchDRemovalRequests(BatchDBase):
+    def _body(self, **over):
+        body = {
+            "requester_type": "보호자(법정대리인)", "requester_name": "QA보호자", "contact": "010-2222-3333",
+            "request_type": "비공개", "target_player": "이공헌", "target_team": TEAM_A,
+            "target_url": "https://hoopstat.web.app/?player_id=2", "reason": "아이 이름이 보이지 않게 해 주세요.", "consent": True,
+        }
+        body.update(over)
+        return body
+
+    def test_submit_then_admin_list_then_status_change(self):
+        before = self.admin_json("/api/admin/overview")["pending_removal_requests"]
+        r = client.post("/api/removal-requests", json=self._body())
+        self.assertEqual(r.status_code, 201, r.text[:200])
+        self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+        rid = r.json()["id"]
+        self.assertEqual(self.admin_json("/api/admin/overview")["pending_removal_requests"], before + 1)
+
+        self.assertIn(client.get("/api/admin/removal-requests").status_code, (401, 403))
+        self.assertEqual(client.get("/api/removal-requests").status_code, 405, "공개 조회 경로는 없어야 한다")
+        listed = self.admin_json("/api/admin/removal-requests")
+        self.assertEqual(listed["statuses"], ["접수", "처리완료", "반려"])
+        row = next(x for x in listed["requests"] if x["id"] == rid)
+        self.assertEqual((row["status"], row["requester_type"], row["contact"], row["request_type"], row["target_player"],
+                          row["target_team"]), ("접수", "보호자(법정대리인)", "010-2222-3333", "비공개", "이공헌", TEAM_A))
+
+        self.assertIn(client.post(f"/api/admin/removal-requests/{rid}/status", json={"status": "처리완료"}).status_code, (401, 403))
+        r = client.post(f"/api/admin/removal-requests/{rid}/status", json={"status": "처리완료", "admin_memo": "보호자 통화 확인"},
+                        headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        done = self.admin_json("/api/admin/removal-requests", status="처리완료")["requests"]
+        row = next(x for x in done if x["id"] == rid)
+        self.assertEqual((row["status"], row["admin_memo"]), ("처리완료", "보호자 통화 확인"))
+        self.assertNotIn(rid, [x["id"] for x in self.admin_json("/api/admin/removal-requests", status="접수")["requests"]])
+        self.assertEqual(self.admin_json("/api/admin/overview")["pending_removal_requests"], before)
+
+        r = client.post(f"/api/admin/removal-requests/{rid}/status", json={"status": "반려"}, headers=self.admin)
+        self.assertEqual(r.status_code, 200)
+        row = next(x for x in self.admin_json("/api/admin/removal-requests")["requests"] if x["id"] == rid)
+        self.assertEqual((row["status"], row["admin_memo"]), ("반려", "보호자 통화 확인"), "메모를 안 보내면 기존 메모 유지")
+        self.assertEqual(client.post(f"/api/admin/removal-requests/{rid}/status", json={"status": "삭제함"},
+                                     headers=self.admin).status_code, 400)
+        self.assertEqual(client.post("/api/admin/removal-requests/99999999/status", json={"status": "반려"},
+                                     headers=self.admin).status_code, 404)
+
+    def test_validation(self):
+        bad = (
+            {"consent": False}, {"requester_type": "지나가던 사람"}, {"request_type": "폭파"}, {"contact": "12"},
+            {"target_player": "", "target_team": ""}, {"reason": "ㅇ"},
+        )
+        n_before = self._rows("SELECT COUNT(*) AS n FROM removal_requests")[0]["n"] if self._table_exists() else 0
+        for over in bad:
+            r = client.post("/api/removal-requests", json=self._body(**over))
+            self.assertEqual(r.status_code, 400, f"{over} → {r.status_code}")
+        self.assertEqual(client.post("/api/removal-requests", json=self._body(target_player="")).status_code, 201)
+        self.assertEqual(self._rows("SELECT COUNT(*) AS n FROM removal_requests")[0]["n"], n_before + 1)
+
+    def _table_exists(self):
+        return bool(self._rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'removal_requests'"))
+
+    def test_honeypot_is_accepted_but_not_stored(self):
+        client.post("/api/removal-requests", json=self._body())
+        n_before = self._rows("SELECT COUNT(*) AS n FROM removal_requests")[0]["n"]
+        r = client.post("/api/removal-requests", json=self._body(website="http://spam.example", target_player="허니팟"))
+        self.assertEqual(r.status_code, 201)
+        self.assertNotIn("id", r.json())
+        self.assertEqual(self._rows("SELECT COUNT(*) AS n FROM removal_requests")[0]["n"], n_before)
+
+    def test_rate_limit_per_ip(self):
+        for i in range(5):
+            self.assertEqual(client.post("/api/removal-requests", json=self._body(target_player=f"제한{i}")).status_code, 201, i)
+        r = client.post("/api/removal-requests", json=self._body(target_player="제한초과"))
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(self._rows("SELECT COUNT(*) AS n FROM removal_requests WHERE target_player = '제한초과'")[0]["n"], 0)
+
+    def test_long_input_is_clipped(self):
+        r = client.post("/api/removal-requests", json=self._body(reason="가" * 5000, target_player="나" * 500))
+        self.assertEqual(r.status_code, 201)
+        row = self._rows("SELECT reason, target_player FROM removal_requests WHERE id = ?", (r.json()["id"],))[0]
+        self.assertEqual((len(row["reason"]), len(row["target_player"])), (2000, 60))
+
+    def test_form_page_wiring(self):
+        html = client.get("/request-removal").text
+        for needle in ('id="rr-who"', 'id="rr-contact"', 'id="rr-player"', 'id="rr-team"', 'id="rr-reason"', 'id="rr-agree"',
+                       'value="보호자(법정대리인)"', "/static/request_removal.js?v=20261223dp5", 'href="/privacy"'):
+            self.assertIn(needle, html)
+        who = set(re.findall(r'<option value="([^"]+)"', html.split('id="rr-who"')[1].split("</select>")[0]))
+        self.assertEqual(who, set(web_server._REMOVAL_REQUESTER_TYPES))
+        kinds = set(re.findall(r'<option value="([^"]+)"', html.split('id="rr-type"')[1].split("</select>")[0]))
+        self.assertEqual(kinds, set(web_server._REMOVAL_REQUEST_TYPES))
+        self.assertIn("/api/removal-requests", self._read("request_removal.js"))
+        for path in ("/privacy", "/terms"):
+            self.assertIn('href="/request-removal"', client.get(path).text, path)
+
+
+class TestBatchDSignupAndPasswordReset(BatchDBase):
+    GENERIC_FAIL = web_server._PW_RESET_FAIL_MSG
+
+    def _reset_rows(self, email):
+        return self._rows("SELECT * FROM password_reset_codes WHERE email = ? ORDER BY id", (email,))
+
+    def _request(self, email):
+        r = client.post("/api/auth/password-reset/request", json={"email": email})
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+        return r.json()
+
+    def _issue(self, email):
+        """메일 서버가 없을 때의 흐름: 요청 → 관리자가 /admin 에서 코드 발급."""
+        self._request(email)
+        pending = [x for x in self.admin_json("/api/admin/password-resets")["requests"] if x["email"] == email]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["state"], "발급 대기")
+        r = client.post(f"/api/admin/password-resets/{pending[0]['id']}/issue", json={}, headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertRegex(r.json()["code"], r"^\d{6}$")
+        return pending[0]["id"], r.json()["code"]
+
+    def _confirm(self, email, code, new_password="new-pass-5678"):
+        return client.post("/api/auth/password-reset/confirm", json={"email": email, "code": code, "new_password": new_password})
+
+    def _wrong(self, code):
+        return f"{(int(code) + 1) % 1000000:06d}"
+
+    def test_signup_roles_and_terms_consent(self):
+        for role, saved in (("학부모", "학부모"), ("선수", "선수"), ("코치·감독", "감독·코치"), ("동호인", "동호인"), ("기타", "기타")):
+            email = f"qa-d-role-{saved}@example.com".replace("·", "")
+            res = self._register(email, role=role)
+            self.assertEqual(res["user"]["role"], saved, role)
+            me = client.get("/api/auth/me", headers={"X-HS-Token": res["token"]}).json()
+            self.assertTrue(me["logged_in"])
+            self.assertEqual(me["user"]["role"], saved)
+            self.assertNotIn("token_version", me["user"])
+            row = self._rows("SELECT role, terms_agreed_at, terms_version, token_version FROM users WHERE email = ?", (email,))[0]
+            self.assertEqual(row["role"], saved)
+            self.assertTrue(row["terms_agreed_at"])
+            self.assertEqual(row["terms_version"], web_server._TERMS_VERSION)
+            self.assertEqual(row["token_version"], 0)
+        r = client.post("/api/auth/register", json={
+            "email": "qa-d-noagree@example.com", "password": "qa-pass-1234", "name": "QA미동의", "role": "학부모", "agree_terms": False})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self._rows("SELECT COUNT(*) AS n FROM users WHERE email = 'qa-d-noagree@example.com'")[0]["n"], 0)
+        for bad_email in ("not-an-email", "a@b", "two words@example.com", "pipe|x@example.com"):
+            r = client.post("/api/auth/register", json={"email": bad_email, "password": "qa-pass-1234", "name": "QA", "agree_terms": True})
+            self.assertEqual(r.status_code, 400, bad_email)
+        r = client.post("/api/auth/register", json={"email": "qa-d-short@example.com", "password": "12345", "name": "QA짧음", "agree_terms": True})
+        self.assertEqual(r.status_code, 400)
+
+    def test_old_token_format_still_works(self):
+        token = web_server._make_auth_token(7, "legacy@example.com", "선수")
+        import base64
+        raw = base64.urlsafe_b64decode(token.split(".")[0]).decode("utf-8")
+        self.assertEqual(len(raw.split("|")), 4, "버전 0 토큰은 Batch D 이전 형식 그대로여야 한다")
+        self.assertEqual(web_server._parse_auth_token(token)["token_version"], 0)
+        self.assertEqual(web_server._parse_auth_token(web_server._make_auth_token(7, "legacy@example.com", "선수", 3))["token_version"], 3)
+        self.assertIsNone(web_server._parse_auth_token(token[:-1] + ("0" if token[-1] != "0" else "1")))
+
+    def test_request_gives_same_answer_for_unknown_email(self):
+        self._register("qa-d-known@example.com")
+        known = self._request("qa-d-known@example.com")
+        unknown = self._request("qa-d-nobody@example.com")
+        self.assertEqual(known, unknown)
+        self.assertFalse(known["mail_configured"])
+        self.assertIn("운영팀", known["message"])
+        self.assertEqual(len(self._reset_rows("qa-d-known@example.com")), 1)
+        self.assertEqual(self._reset_rows("qa-d-nobody@example.com"), [])
+        self.assertEqual(client.post("/api/auth/password-reset/request", json={"email": "엉망"}).status_code, 400)
+
+    def test_full_reset_flow_with_admin_issued_code(self):
+        email = "qa-d-reset@example.com"
+        old_token = self._register(email, password="old-pass-1234")["token"]
+        self.assertTrue(client.get("/api/auth/me", headers={"X-HS-Token": old_token}).json()["logged_in"])
+        self._request(email)
+        # 코드가 발급되기 전에는 어떤 코드도 통하지 않는다
+        r = self._confirm(email, "000000")
+        self.assertEqual((r.status_code, r.json()["detail"]), (400, self.GENERIC_FAIL))
+        self.assertGreaterEqual(self.admin_json("/api/admin/overview")["pending_password_resets"], 1)
+        with web_server._RL_LOCK:
+            web_server._RL_FORM.clear()
+        rid, code = self._issue(email)
+
+        # DB에는 평문 코드가 남지 않는다(해시만 저장)
+        row = self._rows("SELECT * FROM password_reset_codes WHERE id = ?", (rid,))[0]
+        self.assertEqual(len(row["code_hash"]), 64)
+        self.assertNotIn(code, [str(v) for v in row.values()])
+        self.assertEqual(row["issued_by"], "admin")
+        listed = next(x for x in self.admin_json("/api/admin/password-resets")["requests"] if x["id"] == rid)
+        self.assertNotIn("code_hash", listed)
+        self.assertNotIn("code", listed)
+
+        r = self._confirm(email, self._wrong(code))
+        self.assertEqual((r.status_code, r.json()["detail"]), (400, self.GENERIC_FAIL))
+        self.assertEqual(self._confirm(email, code, new_password="12345").status_code, 400)
+        self.assertEqual(self._confirm("qa-d-other@example.com", code).status_code, 400)
+        self.assertEqual(client.post("/api/auth/login", json={"email": email, "password": "old-pass-1234"}).status_code, 200)
+
+        r = self._confirm(email, code)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+        # 기존 로그인 토큰·기존 비밀번호는 더 이상 통하지 않고, 새 비밀번호로만 로그인된다
+        self.assertFalse(client.get("/api/auth/me", headers={"X-HS-Token": old_token}).json()["logged_in"])
+        self.assertEqual(client.post("/api/auth/login", json={"email": email, "password": "old-pass-1234"}).status_code, 401)
+        login = client.post("/api/auth/login", json={"email": email, "password": "new-pass-5678"})
+        self.assertEqual(login.status_code, 200, login.text[:200])
+        me = client.get("/api/auth/me", headers={"X-HS-Token": login.json()["token"]}).json()
+        self.assertTrue(me["logged_in"])
+        self.assertEqual(me["user"]["email"], email)
+        # 한 번 쓴 코드는 다시 쓸 수 없다
+        r = self._confirm(email, code, new_password="again-pass-9999")
+        self.assertEqual((r.status_code, r.json()["detail"]), (400, self.GENERIC_FAIL))
+        self.assertEqual(client.post("/api/auth/login", json={"email": email, "password": "new-pass-5678"}).status_code, 200)
+        self.assertEqual(client.post(f"/api/admin/password-resets/{rid}/issue", json={}, headers=self.admin).status_code, 404)
+
+    def test_code_locks_after_five_wrong_attempts(self):
+        email = "qa-d-brute@example.com"
+        self._register(email, password="old-pass-1234")
+        rid, code = self._issue(email)
+        for i in range(web_server._PW_RESET_MAX_ATTEMPTS):
+            self.assertEqual(self._confirm(email, self._wrong(code)).status_code, 400, i)
+        self.assertEqual(self._rows("SELECT attempts FROM password_reset_codes WHERE id = ?", (rid,))[0]["attempts"], 5)
+        r = self._confirm(email, code)
+        self.assertEqual((r.status_code, r.json()["detail"]), (400, self.GENERIC_FAIL), "5번 틀리면 맞는 코드도 통하지 않아야 한다")
+        self.assertEqual(client.post("/api/auth/login", json={"email": email, "password": "old-pass-1234"}).status_code, 200)
+        self.assertEqual(client.post(f"/api/admin/password-resets/{rid}/issue", json={}, headers=self.admin).status_code, 409)
+
+    def test_confirm_failures_are_rate_limited_per_ip(self):
+        for i in range(10):
+            self.assertEqual(self._confirm("qa-d-nobody2@example.com", "123456").status_code, 400, i)
+        self.assertEqual(self._confirm("qa-d-nobody2@example.com", "123456").status_code, 429)
+
+    def test_request_rate_limits(self):
+        email = "qa-d-flood@example.com"
+        self._register(email)
+        for _ in range(4):
+            self._request(email)
+        self.assertEqual(len(self._reset_rows(email)), web_server._PW_RESET_MAX_REQUESTS_HOUR, "회원당 1시간 3건까지만 기록")
+        active = [x for x in self._reset_rows(email) if x["expires_at"] > 0]
+        self.assertEqual(len(active), 1, "새 요청이 오면 이전 요청은 폐기")
+        self._request(email)
+        self.assertEqual(client.post("/api/auth/password-reset/request", json={"email": email}).status_code, 429)
+
+    def test_new_request_invalidates_previous_code(self):
+        email = "qa-d-supersede@example.com"
+        self._register(email, password="old-pass-1234")
+        _rid, old_code = self._issue(email)
+        self._request(email)
+        self.assertEqual(self._confirm(email, old_code).status_code, 400)
+        self.assertEqual(client.post("/api/auth/login", json={"email": email, "password": "old-pass-1234"}).status_code, 200)
+
+    def test_mail_flow_sends_code_and_blocks_admin_issue(self):
+        email = "qa-d-mail@example.com"
+        self._register(email, password="old-pass-1234")
+        cfg = {"host": "smtp.example.com", "port": 587, "user": "u", "password": "p", "sender": "no-reply@example.com"}
+        with mock.patch.object(web_server, "_smtp_config", return_value=cfg), \
+                mock.patch.object(web_server, "_send_reset_mail_async") as send:
+            res = self._request(email)
+            self.assertTrue(res["mail_configured"])
+            self.assertEqual(self._request("qa-d-nobody3@example.com"), res)
+            send.assert_called_once()
+            _cfg, to, code, rid = send.call_args[0]
+            self.assertEqual(to, email)
+            self.assertRegex(code, r"^\d{6}$")
+            self.assertEqual(self._reset_rows(email)[-1]["issued_by"], "mail")
+            self.assertEqual(client.post(f"/api/admin/password-resets/{rid}/issue", json={}, headers=self.admin).status_code, 409)
+            self.assertEqual(self._confirm(email, code).status_code, 200)
+        self.assertEqual(client.post("/api/auth/login", json={"email": email, "password": "new-pass-5678"}).status_code, 200)
+
+    def test_reset_code_issue_requires_admin(self):
+        email = "qa-d-noadmin@example.com"
+        self._register(email)
+        self._request(email)
+        rid = self._reset_rows(email)[-1]["id"]
+        self.assertIn(client.post(f"/api/admin/password-resets/{rid}/issue", json={}).status_code, (401, 403))
+        self.assertIn(client.get("/api/admin/password-resets").status_code, (401, 403))
+        self.assertEqual(self._reset_rows(email)[-1]["code_hash"], "")
 
 
 if __name__ == "__main__":

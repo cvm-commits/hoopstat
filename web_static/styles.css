@@ -1615,3 +1615,153 @@ table.box thead th {
 .consent-row strong { color:var(--ink); font-size:12.5px; }
 .consent-row.invalid { border-color:#DC2626; }
 .consent-err { margin:-4px 0 10px; font-size:12px; font-weight:700; color:#DC2626; }
+
+/* ==================== Batch B: ⭐ 내 선수 · 내 팀 즐겨찾기 + 앱 설치(PWA) ==================== */
+.fav-quick[hidden], [data-pwa-install][hidden] { display: none !important; }
+.pwa-install-btn { border-color: var(--accent) !important; color: var(--accent) !important; font-weight: 800; white-space: nowrap; }
+.fav-btn.on { border-color: var(--accent) !important; color: var(--accent) !important; font-weight: 800; }
+.fav-star {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 22px; margin-left: 4px; padding: 0;
+  border: 1px solid var(--line-strong); border-radius: 6px; background: transparent;
+  color: var(--ink-3); font-size: 13px; line-height: 1; cursor: pointer; vertical-align: middle;
+}
+.fav-star:hover { color: var(--accent); border-color: var(--accent); }
+.fav-star.on { color: #F5B301; border-color: #F5B301; background: rgba(245, 179, 1, 0.12); }
+.fav-quick {
+  margin-bottom: 14px; padding: 14px 16px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.fav-quick-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.fav-quick-head strong { font-size: 15.5px; font-weight: 900; }
+.fav-quick-sub { font-size: 11.5px; color: var(--ink-3); }
+.fav-group + .fav-group { margin-top: 12px; }
+.fav-group-label { font-size: 11.5px; font-weight: 800; color: var(--ink-3); margin-bottom: 6px; }
+.fav-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 8px; }
+.fav-card {
+  display: flex; align-items: stretch; min-width: 0;
+  background: var(--surface-sub); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+}
+.fav-card:hover { border-color: var(--accent); }
+.fav-card-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+  padding: 10px 6px 10px 12px; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.fav-jersey {
+  flex-shrink: 0; min-width: 46px; height: 46px; padding: 0 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 10px; background: var(--accent-soft); color: var(--accent);
+  font-size: 16px; font-weight: 900;
+}
+.fav-team-ico { font-size: 10.5px; letter-spacing: 0.04em; }
+.fav-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.fav-info strong { font-size: 14.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fav-info em { font-style: normal; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fav-stats { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fav-stats b { color: var(--ink); font-weight: 800; }
+.fav-stats i { font-style: normal; color: var(--ink-3); font-size: 11px; }
+.fav-go { flex-shrink: 0; font-size: 11.5px; font-weight: 800; color: var(--accent); }
+.fav-x {
+  flex-shrink: 0; width: 34px; border: 0; border-left: 1px solid var(--line);
+  background: transparent; color: var(--ink-3); font-size: 17px; cursor: pointer;
+}
+.fav-x:hover { color: #EF4444; background: rgba(239, 68, 68, 0.08); }
+@media (max-width: 640px) {
+  .fav-quick { padding: 12px; }
+  .fav-row { grid-template-columns: 1fr; }
+  .fav-x { width: 44px; }
+  .top-actions .pwa-install-btn { display: none !important; }  /* 모바일은 '더보기' 메뉴 안의 설치 버튼을 쓴다 */
+}
+@media print { .fav-quick, .pwa-install-btn, .fav-star, .fav-btn { display: none !important; } }
+
+/* ==================== Batch C: 팀 전용 페이지 · 스탯별 순위 뱃지 · 부문별 6관왕 탭 ==================== */
+.team-link {
+  padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer;
+  text-align: left; min-width: 0; overflow-wrap: anywhere;
+}
+.team-link:hover strong, .team-link:focus-visible strong { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.team-emblem {
+  flex-shrink: 0; width: 58px; height: 62px; display: grid; place-items: center;
+  color: #fff; font-size: 18px; font-weight: 900; letter-spacing: -0.02em;
+  clip-path: polygon(50% 0, 100% 12%, 94% 72%, 50% 100%, 6% 72%, 0 12%);
+}
+.team-hero .ph-name { overflow-wrap: anywhere; }
+.team-hero .ph-kpi { min-width: 96px; }
+.team-cat-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.team-leaders { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.team-leader {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 14px 16px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.team-leader:hover, .team-leader:focus-visible { border-color: var(--accent); }
+.team-leader .tl-title { font-size: 12px; font-weight: 800; color: var(--accent); }
+.team-leader .tl-name { font-size: 16px; font-weight: 900; overflow-wrap: anywhere; }
+.team-leader .tl-name .jno { color: var(--ink-3); font-weight: 800; }
+.team-leader .tl-val { font-size: 12.5px; color: var(--ink-2); }
+.team-leader .tl-val b { font-size: 20px; font-weight: 900; color: var(--ink); }
+.team-leader .tl-val i { font-style: normal; color: var(--ink-3); margin-left: 6px; font-size: 11.5px; }
+.team-games { display: flex; flex-direction: column; gap: 6px; }
+.team-game-row {
+  display: flex; align-items: center; gap: 10px; min-width: 0; padding: 4px 10px 4px 8px;
+  background: var(--surface-sub); border: 1px solid var(--line); border-radius: 10px;
+}
+.team-game-row:hover { border-color: var(--accent); }
+.tg-result {
+  flex-shrink: 0; min-width: 34px; height: 26px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 7px; font-size: 12px; font-weight: 900; background: rgba(138, 145, 158, 0.16); color: var(--ink-3);
+}
+.tg-result.win { background: rgba(52, 211, 153, 0.16); color: #34D399; }
+.tg-result.lose { background: rgba(239, 68, 68, 0.14); color: #F87171; }
+.tg-result.draw { background: rgba(59, 130, 246, 0.16); color: #93C5FD; }
+.tg-main {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 0;
+  border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.tg-match { font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.tg-match b { margin-left: 6px; font-weight: 900; color: var(--accent); white-space: nowrap; }
+.tg-match b.tg-pending { color: var(--ink-3); font-weight: 700; font-size: 12px; }
+.tg-date { color: var(--ink-3); font-weight: 700; font-size: 12px; margin-right: 6px; }
+.tg-tour { font-size: 11.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-game-row .hs-yt-pill { flex-shrink: 0; }
+
+.stat-rank-badge {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; margin-top: 8px; padding: 5px 12px 5px 10px;
+  border-radius: 999px; background: linear-gradient(90deg, rgba(245, 179, 1, 0.18), var(--accent-soft));
+  border: 1px solid rgba(245, 179, 1, 0.45); font-size: 12.5px; font-weight: 800; color: var(--ink);
+}
+.stat-rank-badge .srb-ico { font-size: 14px; }
+.stat-rank-badge .srb-cat { color: #F5B301; font-weight: 900; }
+.stat-rank-badge .srb-dot { color: var(--ink-3); }
+.srb-item { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 800; cursor: pointer; white-space: nowrap; }
+.srb-item.top3 { color: #F5B301; }
+.srb-item:hover, .srb-item:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+
+.rank-stat-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.rank-stat-tabs .rst-label { font-size: 12.5px; font-weight: 900; color: var(--ink-2); margin-right: 4px; white-space: nowrap; }
+.rank-stat-tabs .chip { font-weight: 800; }
+table.box th.rank-hot, table.box td.rank-hot { color: var(--accent); font-weight: 900; }
+@media (max-width: 640px) {
+  .team-emblem { width: 46px; height: 50px; font-size: 15px; }
+  .team-hero .ph-kpis { width: 100%; }
+  .team-hero .ph-kpi { flex: 1 1 40%; }
+  .team-leaders { grid-template-columns: 1fr; }
+  .rank-stat-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+  .rank-stat-tabs .chip { flex: none; }
+  .tg-main { padding: 8px 0; }
+}
+@media print { #view-team [data-hs-act="teamShare"], #view-team [data-hs-act="teamBack"], .rank-stat-tabs { display: none !important; } }
+
+
+/* ==================== Batch D: 전용 로그인·회원가입 페이지 링크 · 약관/정책 링크 ==================== */
+a.btn-ghost { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; white-space: nowrap; }
+.mobile-more-grid a.mobile-more-link { min-height: 48px; font-weight: 800; }
+.legal-links { margin-top: 10px; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; font-size: 12.5px; }
+.legal-links a { color: var(--ink-2); text-decoration: none; padding: 4px 2px; }
+.legal-links a:hover { color: var(--accent); text-decoration: underline; }
+.auth-modal-links { margin-top: 12px; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 8px; font-size: 12.5px; color: var(--ink-3); }
+.auth-modal-links a { color: var(--accent); font-weight: 700; text-decoration: none; }
+.auth-modal-links a:hover { text-decoration: underline; }
+.consent-row a { color: var(--accent); }
+@media (max-width: 900px) { .top-actions .top-signup-link { display: none !important; } }
