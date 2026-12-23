@@ -392,6 +392,134 @@ def _get_player_stats_map_base() -> dict[int, dict]:
     return _cache_set("__base_player_map__", pmap)
 
 
+def _fetch_player_summary_live(player_id: int) -> Optional[dict]:
+    """player_summary_cache에 아직 반영되지 않은 신규 분석 선수 1명의 누적 스탯을 DB에서 실시간 계산한다."""
+    conn = db.get_connection()
+    try:
+        prow = conn.execute(
+            """
+            SELECT p.id, p.team_name, p.jersey_no, p.real_name, p.is_name_public,
+                   COALESCE(t.category, '') AS team_cat,
+                   COALESCE(t.region_sido, '') AS sido,
+                   COALESCE(t.region_sigungu, '') AS sigungu
+            FROM players p
+            LEFT JOIN teams t ON t.team_name = p.team_name
+            WHERE p.id = ?
+            """,
+            (player_id,),
+        ).fetchone()
+        if not prow:
+            return None
+        evs = conn.execute(
+            """
+            SELECT e.game_id, e.event_type, e.points, e.timestamp_sec, g.category
+            FROM events e
+            JOIN games g ON g.id = e.game_id
+            WHERE e.player_id = ?
+            """,
+            (player_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    gids = set()
+    fg2 = fg2_m = fg3 = fg3_m = ft = ft_m = 0
+    reb = oreb = dreb = ast = stl = blk = tov = pf = fd = total_pts = 0
+    has_vid = False
+    game_cat = ""
+    for e in evs:
+        gids.add(e["game_id"])
+        if not game_cat and e["category"]:
+            game_cat = e["category"]
+        if int(e["timestamp_sec"] or 0) > 0:
+            has_vid = True
+        et = str(e["event_type"] or "")
+        pts = int(e["points"] or 0)
+        total_pts += pts
+        if et in ("2점", "2점성공", "1점"):
+            fg2 += 1
+        elif et in ("2점실패", "1점실패"):
+            fg2_m += 1
+        elif et in ("3점", "3점성공"):
+            fg3 += 1
+        elif et == "3점실패":
+            fg3_m += 1
+        elif et in ("자유투", "자유투성공"):
+            ft += 1
+        elif et == "자유투실패":
+            ft_m += 1
+        elif et == "공격리바운드":
+            reb += 1
+            oreb += 1
+        elif et == "수비리바운드":
+            reb += 1
+            dreb += 1
+        elif et == "리바운드":
+            reb += 1
+            dreb += 1
+        elif et == "어시스트":
+            ast += 1
+        elif et == "스틸":
+            stl += 1
+        elif et == "블록":
+            blk += 1
+        elif et == "턴오버":
+            tov += 1
+        elif et == "파울":
+            pf += 1
+        elif et == "파울유도":
+            fd += 1
+
+    gp = max(len(gids), 1)
+    fg_made = fg2 + fg3
+    fg_att = fg_made + fg2_m + fg3_m
+    fg3_att = fg3 + fg3_m
+    ft_att = ft + ft_m
+    fg_pct = round(fg_made / fg_att * 100, 1) if fg_att else 0.0
+    fg3_pct = round(fg3 / fg3_att * 100, 1) if fg3_att else 0.0
+    ft_pct = round(ft / ft_att * 100, 1) if ft_att else 0.0
+    eff = total_pts + reb + ast + stl + blk - (fg_att - fg_made) - (ft_att - ft) - tov
+    rname = str(prow["real_name"] or "").strip()
+    is_pub = int(prow["is_name_public"] or 0)
+    name_disp = rname if (rname and is_pub) else "미등록"
+    region_full = f"{prow['sido']} {prow['sigungu']}".strip() or "전국"
+    return _attach_pro_badge({
+        "player_id": int(prow["id"]),
+        "team_name": prow["team_name"],
+        "jersey_no": str(prow["jersey_no"] or ""),
+        "real_name": rname,
+        "name_display": name_disp,
+        "category": prow["team_cat"] or game_cat or "유소년 U12",
+        "region_full": region_full,
+        "games_played": len(gids),
+        "total_pts": total_pts,
+        "ppg": round(total_pts / gp, 1),
+        "fg_made": fg_made,
+        "fg_att": fg_att,
+        "fg2": fg2,
+        "fg2_att": fg2 + fg2_m,
+        "fg3": fg3,
+        "fg3_att": fg3_att,
+        "ft": ft,
+        "ft_att": ft_att,
+        "fg_str": f"{fg_made}/{fg_att} ({fg_pct}%)" if fg_att else f"{fg_made}성공",
+        "fg3_str": f"{fg3}/{fg3_att} ({fg3_pct}%)" if fg3_att else f"{fg3}성공",
+        "ft_str": f"{ft}/{ft_att} ({ft_pct}%)" if ft_att else f"{ft}성공",
+        "reb": reb,
+        "oreb": oreb,
+        "dreb": dreb,
+        "ast": ast,
+        "stl": stl,
+        "blk": blk,
+        "tov": tov,
+        "pf": pf,
+        "fd": fd,
+        "eff": eff,
+        "eff_pg": round(eff / gp, 1),
+        "has_video_stats": has_vid,
+    })
+
+
 @app.on_event("startup")
 def _warm_cache_on_startup():
     """서버 기동 직후 및 12분마다 백그라운드에서 핵심 캐시를 미리 갱신해 사용자 요청 시 0ms 캐시 히트를 유지한다."""
@@ -829,6 +957,11 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
         }
     pmap = _get_player_stats_map_base()
     base_p = pmap.get(player_id)
+    if not base_p:
+        # player_summary_cache 갱신 전 신규 분석 선수도 즉시 열리도록 실시간 DB 단건 조회 폴백
+        base_p = _fetch_player_summary_live(player_id)
+        if base_p:
+            pmap[player_id] = base_p
     if not base_p:
         raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
     player = dict(base_p)
