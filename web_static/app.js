@@ -371,11 +371,12 @@ async function initApp() {
   const ticker = document.getElementById('ticker-inner');
   ticker.innerHTML = `<div class="ticker-label"><strong>SCORES</strong><span>${ov.kpi.games}경기</span></div>` +
     ov.ticker.map(g => {
-      const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
+      const isUnscored = !g.score_a && !g.score_b;
+      const aW = !isUnscored && g.score_a > g.score_b, bW = !isUnscored && g.score_b > g.score_a;
       return `<div class="ticker-card" onclick="openGameDetail(${g.id})">
-        <div class="ticker-meta"><span>${esc(g.category)}</span><span class="live-tag">${g.analysis_status === '완료' ? '하이라이트' : '분석중'}</span></div>
-        <div class="ticker-row ${aW ? 'w' : 'l'}"><span>${esc(g.team_a)}</span><span>${g.score_a}</span></div>
-        <div class="ticker-row ${bW ? 'w' : 'l'}"><span>${esc(g.team_b)}</span><span>${g.score_b}</span></div>
+        <div class="ticker-meta"><span>${esc(g.category)}</span><span class="live-tag">${(!isUnscored && g.analysis_status === '완료') ? '하이라이트' : '분석중'}</span></div>
+        <div class="ticker-row ${aW ? 'w' : 'l'}"><span>${esc(g.team_a)}</span><span>${isUnscored ? '-' : g.score_a}</span></div>
+        <div class="ticker-row ${bW ? 'w' : 'l'}"><span>${esc(g.team_b)}</span><span>${isUnscored ? '-' : g.score_b}</span></div>
       </div>`;
     }).join('');
 
@@ -488,9 +489,9 @@ function _renderGameCardHtml(g) {
         <span class="shield-emblem" style="background:${colA};">${monoA}</span>
       </div>
       <div class="cgc-score-box">
-        <span class="cgc-num ${aW ? 'win' : ''}">${g.score_a}</span>
-        <span class="cgc-status">종료</span>
-        <span class="cgc-num ${bW ? 'win' : ''}">${g.score_b}</span>
+        ${(!g.score_a && !g.score_b)
+          ? `<span class="cgc-status" style="background:rgba(249,115,22,0.14);color:#ea580c;border:1px solid rgba(249,115,22,0.35);padding:3px 10px;border-radius:999px;font-weight:800;">분석중</span>`
+          : `<span class="cgc-num ${aW ? 'win' : ''}">${g.score_a}</span><span class="cgc-status">종료</span><span class="cgc-num ${bW ? 'win' : ''}">${g.score_b}</span>`}
       </div>
       <div class="cgc-team right ${bW ? 'win' : (aW ? 'lose' : '')}">
         <span class="shield-emblem" style="background:${colB};">${monoB}</span>
@@ -757,10 +758,11 @@ async function openTournamentBracket(name) {
           <div style="min-width:230px; flex:0 0 230px; background:var(--surface-sub); border:1px solid var(--line); border-radius:10px; padding:10px;">
             <div style="font-size:12px; font-weight:800; color:var(--accent); margin-bottom:8px;">${esc(rd.label)} (${rd.games.length})</div>
             ${rd.games.slice(0, 6).map(g => {
-              const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
+              const isUnscored = !g.score_a && !g.score_b;
+              const aW = !isUnscored && g.score_a > g.score_b, bW = !isUnscored && g.score_b > g.score_a;
               return `<div onclick="openGameDetail(${g.id})" style="background:var(--surface); border:1px solid var(--line); border-radius:7px; padding:7px 9px; margin-bottom:6px; cursor:pointer; font-size:12px;">
-                <div style="display:flex; justify-content:space-between; font-weight:${aW?'800':'500'}; color:${aW?'var(--ink)':'var(--ink-2)'};"><span>${esc(g.team_a)}</span><span>${g.score_a}</span></div>
-                <div style="display:flex; justify-content:space-between; font-weight:${bW?'800':'500'}; color:${bW?'var(--ink)':'var(--ink-2)'}; margin-top:2px;"><span>${esc(g.team_b)}</span><span>${g.score_b}</span></div>
+                <div style="display:flex; justify-content:space-between; font-weight:${aW?'800':'500'}; color:${aW?'var(--ink)':'var(--ink-2)'};"><span>${esc(g.team_a)}</span><span>${isUnscored ? '분석중' : g.score_a}</span></div>
+                <div style="display:flex; justify-content:space-between; font-weight:${bW?'800':'500'}; color:${bW?'var(--ink)':'var(--ink-2)'}; margin-top:2px;"><span>${esc(g.team_b)}</span><span>${isUnscored ? '-' : g.score_b}</span></div>
               </div>`;
             }).join('')}
           </div>
