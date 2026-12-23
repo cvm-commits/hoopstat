@@ -114,6 +114,8 @@ def _infer_cat(title: str) -> str:
 def _clean_side(s: str) -> str:
     s = re.sub(r"\[[^\]]*\]|\([^)]*\)|【[^】]*】", " ", s)
     s = re.sub(r"202\d[./\-]\d{1,2}[./\-]\d{1,2}", " ", s)
+    s = re.sub(r"(?:^|\s)202\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s|$)", " ", s)
+    s = re.sub(r"(?:^|\s)2[0-9](?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s|$)", " ", s)
     s = re.sub(r"\bU[-_]?\d{1,2}\b|\bW_?U\d{1,2}\b", " ", s, flags=re.I)
     s = re.sub(r"[|#🔥🏀▶★☆※/_]+", " ", s)
     toks = [t.strip(".,-:") for t in s.split() if t.strip(".,-:")]
