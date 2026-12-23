@@ -814,6 +814,18 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
     conn.commit()
     conn.close()
     shutil.rmtree(work_dir, ignore_errors=True)
+    # 분석 커밋 직후 실서비스 Cloud Run 캐시 자동 무효화 (라이브 즉시 반영)
+    try:
+        import urllib.request as _ureq
+        _req = _ureq.Request(
+            "https://hoopstat.web.app/api/admin/schedules/sync",
+            data=json.dumps({"pin": os.environ.get("HOOPSTAT_ADMIN_PIN", "2026")}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-HS-Client": "web-v4"},
+            method="POST",
+        )
+        _ureq.urlopen(_req, timeout=8).read()
+    except Exception:
+        pass
     print(json.dumps({
         "status": "COMMITTED",
         "game_id": gid,

@@ -614,12 +614,42 @@ def run_hybrid_analysis(args):
     res_path = out_dir / "hybrid_summary.json"
     res_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    # 풀 박스스코어 강제 교차검수 프롬프트 자동 생성 (득점만 넣는 누락 방지 + 실명 추출 포함)
+    prompt_path = out_dir / "llm_crosscheck_prompt.txt"
+    prompt_path.write_text(
+        f"""# HoopStat 풀 박스스코어 교차검수 지침 (game_id={game_info['game_id']})
+대상: [{game_info['game_date']}] {game_info['tournament']} ({game_info['category']})
+대진: {game_info['team_a']} vs {game_info['team_b']}
+
+## 필수 규칙 (위반 시 자동 적재 차단됨!)
+1. **득점만 뽑지 말고 풀 박스스코어 전 항목**을 빠짐없이 추출할 것:
+   - 득점: `2점`, `3점`, `자유투`
+   - 실패슛: `2점실패`, `3점실패`, `자유투실패` (야투율 계산 필수!)
+   - 수비·연계·기타: `리바운드`, `어시스트`, `스틸`, `블록`, `턴오버`, `파울`
+2. 로스터 시트({roster_sheets})에서 읽은 **한글 실명**을 `roster_names`에 반드시 함께 기록할 것.
+3. 출력 JSON 형식 (`final_events.json`):
+```json
+{{
+  "roster_names": [
+    {{"team": "{game_info['team_a']}", "jersey_no": "11", "real_name": "이준서"}}
+  ],
+  "events": [
+    {{"timestamp_sec": 185, "team": "{game_info['team_a']}", "jersey_no": "11", "event_type": "2점", "memo": "돌파 레이업"}},
+    {{"timestamp_sec": 192, "team": "{game_info['team_b']}", "jersey_no": "12", "event_type": "리바운드", "memo": "수비 리바운드"}}
+  ]
+}}
+```
+""",
+        encoding="utf-8",
+    )
+
     print("\n=== 4종 GPU 통합 파이프라인 완료 ===")
     print(f"- 총 소요 시간: {summary['elapsed_sec']}초 ({summary['elapsed_sec']/60:.1f}분)")
     print(f"- 트랙 병합: {summary['raw_tracks']} -> 유효 {summary['valid_player_tracks']} -> 병합 {summary['merged_player_groups']}그룹 (OCR 식별 {summary['ocr_identified_groups']}그룹)")
     print(f"- 슛/득점 후보: {summary['event_candidates_count']}건")
     print(f"- 로스터 시트: {roster_sheets}")
     print(f"- 이벤트 시트: {len(event_sheets)}장")
+    print(f"- 교차검수 프롬프트: {prompt_path}")
     print(f"- 요약 JSON: {res_path}")
 
 
@@ -647,7 +677,21 @@ def run_commit_events(args):
             pts_by_team[tm] += 3
         elif et in ("FT_MAKE", "자유투", "자유투성공", "자유투 성공", "1점"):
             pts_by_team[tm] += 1
-    print(f"[검증] 총 {len(raw_evs)}건 이벤트 | 미상 {unk}건 ({(unk/max(len(raw_evs),1)*100):.1f}%) | 집계득점: {dict(pts_by_team)}")
+    # 풀 박스스코어 품질 검증 게이트 (득점만 달랑 올라가는 사고 원천 차단)
+    non_score_types = {"2점실패", "3점실패", "자유투실패", "리바운드", "어시스트", "스틸", "블록", "턴오버", "파울",
+                       "2PT_MISS", "3PT_MISS", "FT_MISS", "REBOUND", "ASSIST", "STEAL", "BLOCK", "TURNOVER", "FOUL"}
+    non_score_cnt = sum(1 for e in raw_evs if str(e.get("event_type") or "").strip() in non_score_types)
+    ev_kinds = {str(e.get("event_type") or "").strip() for e in raw_evs if e.get("event_type")}
+    print(
+        f"[검증] 총 {len(raw_evs)}건 이벤트 (유형 {len(ev_kinds)}종, 비득점 {non_score_cnt}건) | "
+        f"미상 {unk}건 ({(unk/max(len(raw_evs),1)*100):.1f}%) | 집계득점: {dict(pts_by_team)}"
+    )
+
+    if non_score_cnt == 0 and not args.allow_score_only:
+        raise SystemExit(
+            "[차단] 득점 이벤트만 있고 리바운드·어시스트·실패슛 등 비득점 스탯이 0건입니다! "
+            "풀 박스스코어를 추출한 뒤 다시 적재하세요 (득점만 강제 적재 시 --allow-score-only 사용)."
+        )
 
     if args.dry_run:
         print("[DRY-RUN] DB에는 적재하지 않았습니다. 실제 적재하려면 --dry-run 을 빼고 실행하세요.")
@@ -680,7 +724,50 @@ def run_commit_events(args):
     ]
     print("[DB 적재 실행]", " ".join(cmd))
     subprocess.run(cmd, check=True)
-    print(f"[라이브 반영 완료] https://hoopstat.web.app/#game/{args.game_id}")
+
+    # 로스터 실명(roster_names)이 포함되어 있으면 Cloud SQL players.real_name 자동 업데이트
+    roster_names = ev_data.get("roster_names", []) if isinstance(ev_data, dict) else []
+    if roster_names:
+        import psycopg2
+        from prototype_pose_track import DEFAULT_DSN
+        conn = psycopg2.connect(DEFAULT_DSN)
+        c = conn.cursor()
+        updated_names = 0
+        for rn in roster_names:
+            tm = str(rn.get("team") or "").strip()
+            jno = str(rn.get("jersey_no") or "").strip()
+            rname = str(rn.get("real_name") or "").strip()
+            if tm and jno and rname:
+                c.execute(
+                    """
+                    INSERT INTO players (team_name, jersey_no, real_name, is_name_public)
+                    VALUES (%s, %s, %s, 1)
+                    ON CONFLICT (team_name, jersey_no)
+                    DO UPDATE SET real_name = EXCLUDED.real_name, is_name_public = 1
+                    WHERE COALESCE(players.real_name, '') = ''
+                    """,
+                    (tm, jno, rname),
+                )
+                updated_names += 1
+        conn.commit()
+        conn.close()
+        print(f"[실명 반영] players.real_name {updated_names}명 자동 업데이트 완료")
+
+    # 실서비스 Cloud Run 메모리 캐시 즉시 무효화 (분석 직후 라이브 사이트 자동 노출!)
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            "https://hoopstat.web.app/api/admin/schedules/sync",
+            data=json.dumps({"pin": os.environ.get("HOOPSTAT_ADMIN_PIN", "2026")}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-HS-Client": "web-v4"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=15).read()
+        print("[라이브 캐시 갱신] 실서버 캐시 무효화 완료 (30초 내 라이브 반영)")
+    except Exception as e:
+        print(f"[라이브 캐시 경고] 자동 무효화 실패(무시 가능): {e}")
+
+    print(f"[라이브 반영 완료] https://hoopstat.web.app/?game_id={args.game_id}")
 
 
 def main():
@@ -694,6 +781,7 @@ def main():
     parser.add_argument("--skip-rfdetr", action="store_true", help="HF-2 RF-DETR 생략")
     parser.add_argument("--commit-events", type=str, default=None, help="최종 events.json을 Cloud SQL에 적재")
     parser.add_argument("--replace-existing", action="store_true", help="기존 AI 분석 이벤트를 백업·삭제 후 깔끔하게 교체 적재")
+    parser.add_argument("--allow-score-only", action="store_true", help="비득점 스탯이 0건이어도 강제 적재 허용")
     parser.add_argument("--dry-run", action="store_true", help="DB 적재 전 모의 검증만 수행")
     args = parser.parse_args()
 
