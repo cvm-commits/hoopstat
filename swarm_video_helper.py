@@ -34,6 +34,110 @@ import claude_sprint_analyzer as csa
 CLAIM_LOCK_PATH = os.path.join(REPO, "swarm_claimed_ids.json")
 BROADCAST_CACHE_PATH = os.path.join(REPO, "broadcast_chapters_cache.json")
 TMP_ROOT = r"D:\hoopstat_tmp_sprint" if os.path.exists("D:\\") else os.path.join(REPO, "tmp_sprint")
+VIDEO_DENYLIST_PATH = os.path.join(REPO, "swarm_video_denylist.json")
+
+# ==================== 데이터 재발 방지 가드 (ep6) ====================
+# (1) 비농구(배구·족구) 영상 차단  (2) 팀명 공백 표기 정규화  (3) 공식기록 경기에 AI 이벤트 중복 적재 차단
+_NON_BASKETBALL_RE = re.compile(r"(배구|(?<!가)족구|발리볼|volleyball|V-?리그)", re.IGNORECASE)
+_BASKETBALL_WORD_RE = re.compile(r"(농구|바스켓|basketball)", re.IGNORECASE)
+_NON_BASKETBALL_EVENT_RE = re.compile(r"(랠리|배구|족구|서브\s*득점|스파이크)")
+_OFFICIAL_SOURCE_RE = re.compile(r"(공식|기록지)")
+_AI_SOURCE_RE = re.compile(r"(AI|풀스캔|영상분석)", re.IGNORECASE)
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
+# 큐 SQL용: 공식기록(공식·기록지 계열, AI/풀스캔 제외) 이벤트가 이미 있는 경기는 AI 분석 대상에서 뺀다
+_SQL_NO_OFFICIAL_EVENTS = """
+          AND NOT EXISTS (
+              SELECT 1 FROM events eo WHERE eo.game_id = g.id
+                AND (eo.source LIKE '%공식%' OR eo.source LIKE '%기록지%')
+                AND eo.source NOT LIKE '%AI%' AND eo.source NOT LIKE '%풀스캔%' AND eo.source NOT LIKE '%영상분석%'
+          )"""
+
+
+def is_non_basketball_text(*texts) -> bool:
+    """대회명·제목·팀명에 배구/족구 표기가 있고 '농구' 표기는 없으면 True (예: '협회장배구리시농구대회'는 농구라 False)."""
+    joined = " ".join(str(t or "") for t in texts)
+    return bool(_NON_BASKETBALL_RE.search(joined)) and not _BASKETBALL_WORD_RE.search(joined)
+
+
+def is_official_source(source) -> bool:
+    """events.source 가 공식기록 계열(KBA 공식기록지 · KSSBF 공식기록지 · KBA i-리그 공식 등)이면 True. AI/풀스캔 계열은 False."""
+    src = str(source or "")
+    return bool(_OFFICIAL_SOURCE_RE.search(src)) and not _AI_SOURCE_RE.search(src)
+
+
+def load_video_denylist() -> set[str]:
+    """농구가 아닌 것으로 확인돼 DB에서 지운 유튜브 영상 ID 목록(재수집·재적재 방지)."""
+    try:
+        with open(VIDEO_DENYLIST_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("youtube_ids", []) if isinstance(data, dict) else data
+        return {str(x.get("youtube_id") if isinstance(x, dict) else x).strip() for x in items if x}
+    except Exception:
+        return set()
+
+
+def normalize_team_name(name) -> str:
+    """팀명 표기 정리: 유니코드 NFKC(전각 공백 등) + 제로폭 문자 제거 + 앞뒤 공백 제거 + 연속 공백 1칸."""
+    import unicodedata
+    txt = unicodedata.normalize("NFKC", str(name or ""))
+    txt = _ZERO_WIDTH_RE.sub("", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def team_name_key(name) -> str:
+    """공백을 모두 지운 비교용 키 ('QA 썬더스' == 'QA썬더스')."""
+    return re.sub(r"\s+", "", normalize_team_name(name)).casefold()
+
+
+def resolve_canonical_team(conn, team_name, category) -> tuple[str, str]:
+    """(표준 팀명, 사유)를 돌려준다. 같은 종별 안에 공백만 다른 기존 팀명이 있으면 그 표기를 쓴다.
+    - exact: 정리한 표기가 이미 DB에 있음 / matched: 공백만 다른 기존 표기 1개(또는 경기 수가 가장 많은 표기)로 맞춤
+    - new: 기존 팀 없음 / ambiguous: 후보가 여럿이고 경기 수가 같아 자동 치환 보류(정리한 표기 그대로 사용)"""
+    norm = normalize_team_name(team_name)
+    cat = str(category or "").strip()
+    key = team_name_key(norm)
+    if not norm or not cat or not key:
+        return norm, "new"
+    rows = conn.execute(
+        """
+        SELECT t.team_name AS team_name, SUM(t.n) AS n FROM (
+            SELECT team_a AS team_name, COUNT(*) AS n FROM games WHERE category = ? GROUP BY team_a
+            UNION ALL
+            SELECT team_b AS team_name, COUNT(*) AS n FROM games WHERE category = ? GROUP BY team_b
+            UNION ALL
+            SELECT team_name AS team_name, 0 AS n FROM teams WHERE category = ?
+        ) t GROUP BY t.team_name
+        """,
+        (cat, cat, cat),
+    ).fetchall()
+    cands: dict[str, int] = {}
+    for r in rows:
+        existing = str(r[0] or "")
+        if existing and team_name_key(existing) == key and not db.is_malformed_tournament_team(existing):
+            cands[existing] = cands.get(existing, 0) + int(r[1] or 0)
+    if not cands:
+        return norm, "new"
+    if norm in cands:
+        return norm, "exact"
+    ranked = sorted(cands.items(), key=lambda kv: (-kv[1], kv[0]))
+    if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+        return norm, "ambiguous"
+    return ranked[0][0], "matched"
+
+
+def find_official_event_sources(conn, game_id: int) -> dict[str, int]:
+    """해당 경기에 이미 들어 있는 공식기록 계열 이벤트의 {source: 건수}."""
+    rows = conn.execute(
+        "SELECT COALESCE(source, '') AS source, COUNT(*) AS n FROM events WHERE game_id = ? GROUP BY COALESCE(source, '')",
+        (int(game_id),),
+    ).fetchall()
+    return {str(r[0]): int(r[1] or 0) for r in rows if is_official_source(r[0])}
+
+
+def _is_blocked_video(meta: dict, denylist: set[str]) -> bool:
+    return str(meta.get("youtube_id") or "") in denylist or is_non_basketball_text(
+        meta.get("tournament"), meta.get("title"), meta.get("team_a"), meta.get("team_b")
+    )
 
 _CLUB_TEAM_HINTS = (
     "삼성", "썬더스", "SK", "LG", "세이커스", "KCC", "DB", "모비스", "소노",
@@ -383,7 +487,8 @@ def build_db_reverse_queue(claimed: set[str]) -> list[dict]:
     (단경기 + 5~9시간 합본 중계 챕터 모두 지원, 매일 신규 수집되는 오늘 이후 경기 자동 최우선 배정!)
     """
     conn = db.get_connection()
-    rows = conn.execute(
+    try:
+        rows = conn.execute(
         """
         SELECT g.id, g.tournament, g.game_date, g.category, g.team_a, g.team_b,
                g.youtube_url, g.youtube_id, COALESCE(g.video_start_sec, 0) AS start_sec
@@ -391,11 +496,12 @@ def build_db_reverse_queue(claimed: set[str]) -> list[dict]:
         WHERE COALESCE(g.youtube_id, '') != ''
           AND NOT EXISTS (
               SELECT 1 FROM events e WHERE e.game_id = g.id AND COALESCE(e.timestamp_sec, 0) > 0
-          )
+          )""" + _SQL_NO_OFFICIAL_EVENTS + """
         ORDER BY g.game_date DESC, g.id DESC
         """
-    ).fetchall()
-    conn.close()
+        ).fetchall()
+    finally:
+        conn.close()
 
     # 캐시된 챕터 종료 시각 맵
     cache_ends: dict[tuple[str, int], int] = {}
@@ -503,7 +609,8 @@ def build_db_reverse_queue(claimed: set[str]) -> list[dict]:
 def build_chapter_queue(claimed: set[str]) -> list[dict]:
     """Cloud SQL에서 video_start_sec > 0 이고 타임스탬프 이벤트가 없는 합본 중계 경기 목록을 구성한다."""
     conn = db.get_connection()
-    rows = conn.execute(
+    try:
+        rows = conn.execute(
         """
         SELECT g.id, g.tournament, g.game_date, g.category, g.team_a, g.team_b,
                g.youtube_url, g.youtube_id, COALESCE(g.video_start_sec, 0) AS start_sec
@@ -512,11 +619,12 @@ def build_chapter_queue(claimed: set[str]) -> list[dict]:
           AND COALESCE(g.youtube_id, '') != ''
           AND NOT EXISTS (
               SELECT 1 FROM events e WHERE e.game_id = g.id AND COALESCE(e.timestamp_sec, 0) > 0
-          )
+          )""" + _SQL_NO_OFFICIAL_EVENTS + """
         ORDER BY g.youtube_id, g.video_start_sec, g.id
         """
-    ).fetchall()
-    conn.close()
+        ).fetchall()
+    finally:
+        conn.close()
 
     # 캐시된 챕터 종료 시각 맵 구성
     cache_ends: dict[tuple[str, int], int] = {}
@@ -579,15 +687,18 @@ def build_chapter_queue(claimed: set[str]) -> list[dict]:
 
 def cmd_claim(worker_name: str, mode: str = "db_newest"):
     conn = db.get_connection()
-    db_done = {r[0] for r in conn.execute("SELECT youtube_id FROM games WHERE COALESCE(youtube_id,'') != ''").fetchall()}
-    conn.close()
+    try:
+        db_done = {r[0] for r in conn.execute("SELECT youtube_id FROM games WHERE COALESCE(youtube_id,'') != ''").fetchall()}
+    finally:
+        conn.close()
+    denylist = load_video_denylist()
 
     os.makedirs(TMP_ROOT, exist_ok=True)
     for attempt in range(15):
         lock_path = _acquire_claim_lock()
         try:
             claimed = _load_claimed()
-            skip = db_done | claimed
+            skip = db_done | claimed | denylist
             if mode == "chapter":
                 queue = build_chapter_queue(claimed)
             elif mode == "single":
@@ -599,6 +710,8 @@ def cmd_claim(worker_name: str, mode: str = "db_newest"):
                 if not queue:
                     queue = sorted(csa.build_interleaved_queue(skip), key=lambda x: x.get("game_date", ""), reverse=True)
 
+            # 가드: 배구·족구 등 비농구 영상과 삭제 처리된 영상 ID는 분석 대상에서 뺀다
+            queue = [q for q in queue if not _is_blocked_video(q, denylist)]
             if not queue:
                 print(json.dumps({"status": "EMPTY", "message": "남은 미분석 경기가 없습니다."}, ensure_ascii=False))
                 return
@@ -687,7 +800,7 @@ def cmd_skip(meta_path: str, reason: str = "unreadable"):
     print(json.dumps({"status": "SKIPPED", "reason": reason}, ensure_ascii=False))
 
 
-def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영상분석"):
+def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영상분석", force_official: bool = False):
     # 외부 AI 벤더/모델명 노출 금지: 항상 'HoopStat AI 영상분석'으로 통일 저장
     source = "HoopStat AI 영상분석"
     with open(meta_path, encoding="utf-8") as f:
@@ -696,6 +809,18 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
     work_dir = info["work_dir"]
     start_sec = int(meta.get("start_sec") or 0)
     existing_gid = meta.get("existing_game_id")
+
+    # 가드 1: 배구·족구 등 비농구 영상 / 삭제 처리된 영상 ID는 적재하지 않는다
+    if _is_blocked_video(meta, load_video_denylist()):
+        shutil.rmtree(work_dir, ignore_errors=True)
+        print(json.dumps({"status": "SKIPPED_NON_BASKETBALL", "reason": "배구·족구 등 비농구 영상 또는 차단 목록 영상",
+                          "youtube_id": meta.get("youtube_id", "")}, ensure_ascii=False))
+        return
+
+    # 가드 2-a: 팀명 앞뒤 공백·연속 공백 정리 (이벤트의 팀 표기는 공백 제거 키로 비교)
+    meta["team_a"] = normalize_team_name(meta.get("team_a"))
+    meta["team_b"] = normalize_team_name(meta.get("team_b"))
+    key_b = team_name_key(meta["team_b"])
 
     # DB 적재 직전 종별 자동 보정!
     corrected_cat = classify_category(
@@ -710,9 +835,14 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
     with open(events_path, encoding="utf-8") as f:
         ev_data = json.load(f)
     raw_evs = ev_data.get("events", ev_data) if isinstance(ev_data, dict) else ev_data
+    if isinstance(ev_data, dict) and ev_data.get("non_basketball"):
+        shutil.rmtree(work_dir, ignore_errors=True)
+        print(json.dumps({"status": "SKIPPED_NON_BASKETBALL", "reason": "분석 결과 non_basketball 표시"}, ensure_ascii=False))
+        return
 
-    merged = []
+    merged = []   # (side 'a'|'b', 등번호, 이벤트 종류, 초, 메모)
     seen = set()
+    non_bb_events = 0
     for ev in raw_evs:
         if not isinstance(ev, dict):
             continue
@@ -720,12 +850,13 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
         # 합본 중계: 로컬초가 들어온 경우 반드시 start_sec + 로컬초(원본 영상 실제 초)로 보정!
         if start_sec > 0 and ts < start_sec:
             ts = start_sec + ts
-        tm = ev.get("team") or meta["team_a"]
-        if tm not in (meta["team_a"], meta["team_b"]):
-            tm = meta["team_a"]
+        side = "b" if (key_b and team_name_key(ev.get("team")) == key_b) else "a"
         jno = str(ev.get("jersey_no") or "미상").strip()
         et = str(ev.get("event_type") or "").strip()
         if not et:
+            continue
+        if _NON_BASKETBALL_EVENT_RE.search(et):
+            non_bb_events += 1
             continue
         et_norm = {
             "2PT_MAKE": "2점", "2점성공": "2점", "2점 성공": "2점", "2점슛 성공": "2점",
@@ -739,11 +870,17 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
             "BLK": "블록", "TOV": "턴오버", "PF": "파울",
         }.get(et, et)
         et = et_norm
-        key = (ts // 4, tm, jno, et)
+        key = (ts // 4, side, jno, et)
         if key in seen:
             continue
         seen.add(key)
-        merged.append((tm, jno, et, ts, str(ev.get("memo") or "")[:80]))
+        merged.append((side, jno, et, ts, str(ev.get("memo") or "")[:80]))
+
+    # 가드 1-b: 배구 랠리포인트 같은 비농구 이벤트가 섞여 있으면(3건 이상) 경기 전체를 적재하지 않는다
+    if non_bb_events >= 3:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        print(json.dumps({"status": "SKIPPED_NON_BASKETBALL", "reason": "배구·족구 이벤트 감지", "non_basketball_events": non_bb_events}, ensure_ascii=False))
+        return
 
     if len(merged) < 6:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -751,71 +888,110 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
         return
 
     pts_map = {"1점": 1, "2점": 2, "3점": 3, "자유투": 1}
+    score_a = sum(pts_map.get(et, 0) for sd, _, et, _, _ in merged if sd == "a")
+    score_b = sum(pts_map.get(et, 0) for sd, _, et, _, _ in merged if sd == "b")
+    team_fixes = []
+    official_override = {}
+    early = None   # 조기 종료 시 출력할 결과(연결은 finally 에서 반납)
+
     conn = db.get_connection()
-    cur = conn.cursor()
+    try:
+        cur = conn.cursor()
 
-    score_a = sum(pts_map.get(et, 0) for tm, _, et, _, _ in merged if tm == meta["team_a"])
-    score_b = sum(pts_map.get(et, 0) for tm, _, et, _, _ in merged if tm == meta["team_b"])
+        def _insert_events(gid: int, names: dict, hcat: str):
+            for sd, jno, et, ts, memo in merged:
+                tm = names[sd]
+                cur.execute(
+                    "INSERT OR IGNORE INTO players (team_name, home_category, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, '', 1)",
+                    (tm, hcat, jno),
+                )
+                pid = cur.execute("SELECT id FROM players WHERE team_name=? AND home_category=? AND jersey_no=?", (tm, hcat, jno)).fetchone()[0]
+                cur.execute(
+                    "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (gid, pid, et, pts_map.get(et, 0), ts, memo, source),
+                )
 
-    if existing_gid:
-        gid = int(existing_gid)
-        # 기존 합본 중계 games 행이 있으면 중복 생성 없이 이벤트 추가 + analysis_status='완료' 업데이트
-        for tm, jno, et, ts, memo in merged:
-            hcat = meta["category"] or ""
-            cur.execute(
-                "INSERT OR IGNORE INTO players (team_name, home_category, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, '', 1)",
-                (tm, hcat, jno),
-            )
-            pid = cur.execute("SELECT id FROM players WHERE team_name=? AND home_category=? AND jersey_no=?", (tm, hcat, jno)).fetchone()[0]
-            cur.execute(
-                "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (gid, pid, et, pts_map.get(et, 0), ts, memo, source),
-            )
-        cur.execute(
-            """UPDATE games
-               SET analysis_status='완료',
-                   score_a_official = CASE WHEN COALESCE(score_a_official, 0) = 0 THEN ? ELSE score_a_official END,
-                   score_b_official = CASE WHEN COALESCE(score_b_official, 0) = 0 THEN ? ELSE score_b_official END
-               WHERE id=?""",
-            (score_a, score_b, gid),
-        )
-    else:
-        if cur.execute("SELECT id FROM games WHERE youtube_id=?", (meta["youtube_id"],)).fetchone():
-            conn.close()
-            shutil.rmtree(work_dir, ignore_errors=True)
-            print(json.dumps({"status": "DUPLICATE"}, ensure_ascii=False))
-            return
+        if existing_gid:
+            gid = int(existing_gid)
+            grow = cur.execute("SELECT team_a, team_b FROM games WHERE id=?", (gid,)).fetchone()
+            if not grow:
+                early = {"status": "MISSING_GAME", "game_id": gid, "reason": "games 행이 없어 적재하지 않았습니다(삭제된 경기)."}
+            else:
+                # 가드 2-b: 공식기록 이벤트가 이미 있는 경기에는 AI 영상분석 이벤트를 넣지 않는다(득점·박스스코어 이중 집계 방지)
+                official = find_official_event_sources(conn, gid)
+                if official and not force_official:
+                    early = {
+                        "status": "BLOCKED_OFFICIAL", "game_id": gid, "official_sources": official, "events": len(merged),
+                        "reason": "공식기록 이벤트가 이미 있는 경기입니다. AI 영상분석 이벤트를 추가하면 득점이 이중 집계되어 적재를 차단했습니다. (--force-official 로만 우회)",
+                    }
+                else:
+                    official_override = official
+                    # 기존 games 행의 팀명이 정본이다(공백만 다른 표기는 정본에 맞춘다. A/B가 뒤바뀌어 들어와도 이름으로 맞춘다)
+                    db_a, db_b = str(grow[0] or ""), str(grow[1] or "")
+                    names = {"a": db_a, "b": db_b}
+                    if team_name_key(meta["team_a"]) == team_name_key(db_b) and team_name_key(meta["team_b"]) == team_name_key(db_a):
+                        names = {"a": db_b, "b": db_a}
+                    for sd in ("a", "b"):
+                        if names[sd] != meta[f"team_{sd}"]:
+                            team_fixes.append({"from": meta[f"team_{sd}"], "to": names[sd], "reason": "existing_game"})
+                    meta["team_a"], meta["team_b"] = names["a"], names["b"]
+                    # 기존 합본 중계 games 행이 있으면 중복 생성 없이 이벤트 추가 + analysis_status='완료' 업데이트
+                    _insert_events(gid, names, meta["category"] or "")
+                    sc_db_a, sc_db_b = (score_a, score_b) if names["a"] == db_a else (score_b, score_a)
+                    cur.execute(
+                        """UPDATE games
+                           SET analysis_status='완료',
+                               score_a_official = CASE WHEN COALESCE(score_a_official, 0) = 0 THEN ? ELSE score_a_official END,
+                               score_b_official = CASE WHEN COALESCE(score_b_official, 0) = 0 THEN ? ELSE score_b_official END
+                           WHERE id=?""",
+                        (sc_db_a, sc_db_b, gid),
+                    )
+        else:
+            if cur.execute("SELECT id FROM games WHERE youtube_id=?", (meta["youtube_id"],)).fetchone():
+                early = {"status": "DUPLICATE"}
+            else:
+                # 가드 2-a: 같은 종별에 공백만 다른 기존 팀명이 있으면 기존 표준 표기로 자동 매칭
+                names = {}
+                for sd in ("a", "b"):
+                    canon, why = resolve_canonical_team(conn, meta[f"team_{sd}"], meta["category"])
+                    names[sd] = canon or meta[f"team_{sd}"]
+                    if why in ("matched", "ambiguous"):
+                        team_fixes.append({"from": meta[f"team_{sd}"], "to": names[sd], "reason": why})
+                if team_name_key(names["a"]) == team_name_key(names["b"]):
+                    early = {"status": "SKIPPED_SAME_TEAM", "reason": "양 팀 이름이 같아 적재하지 않았습니다.", "team": names["a"]}
+                else:
+                    meta["team_a"], meta["team_b"] = names["a"], names["b"]
+                    for tname in (meta["team_a"], meta["team_b"]):
+                        cur.execute(
+                            "INSERT OR IGNORE INTO teams (team_name, category, region_sido, region_sigungu) VALUES (?, ?, '전국', '미지정')",
+                            (tname, meta["category"]),
+                        )
+                    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    cur.execute(
+                        """INSERT INTO games (tournament, game_date, category, team_a, team_b, youtube_url, youtube_id,
+                           created_at, host_region, score_a_official, score_b_official, analysis_status, video_start_sec)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, '전국', ?, ?, '완료', ?)""",
+                        (meta["tournament"], meta["game_date"], meta["category"], meta["team_a"], meta["team_b"],
+                         meta["youtube_url"], meta["youtube_id"], now, score_a, score_b, start_sec),
+                    )
+                    gid = cur.lastrowid
+                    _insert_events(gid, names, meta["category"] or "")
 
-        for tname in (meta["team_a"], meta["team_b"]):
-            cur.execute(
-                "INSERT OR IGNORE INTO teams (team_name, category, region_sido, region_sigungu) VALUES (?, ?, '전국', '미지정')",
-                (tname, meta["category"]),
-            )
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        cur.execute(
-            """INSERT INTO games (tournament, game_date, category, team_a, team_b, youtube_url, youtube_id,
-               created_at, host_region, score_a_official, score_b_official, analysis_status, video_start_sec)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, '전국', ?, ?, '완료', ?)""",
-            (meta["tournament"], meta["game_date"], meta["category"], meta["team_a"], meta["team_b"],
-             meta["youtube_url"], meta["youtube_id"], now, score_a, score_b, start_sec),
-        )
-        gid = cur.lastrowid
+        if early is None:
+            conn.commit()
+    finally:
+        conn.close()   # 예외·조기 종료 시에도 반드시 반납(미커밋 쓰기는 rollback 된다)
 
-        for tm, jno, et, ts, memo in merged:
-            hcat = meta["category"] or ""
-            cur.execute(
-                "INSERT OR IGNORE INTO players (team_name, home_category, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, '', 1)",
-                (tm, hcat, jno),
-            )
-            pid = cur.execute("SELECT id FROM players WHERE team_name=? AND home_category=? AND jersey_no=?", (tm, hcat, jno)).fetchone()[0]
-            cur.execute(
-                "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (gid, pid, et, pts_map.get(et, 0), ts, memo, source),
-            )
-
-    conn.commit()
-    conn.close()
     shutil.rmtree(work_dir, ignore_errors=True)
+    if early is not None:
+        if early.get("status") == "BLOCKED_OFFICIAL":
+            print(f"[경고] game_id={early['game_id']} 공식기록 경기 → AI 이벤트 {early['events']}건 적재 차단: {early['official_sources']}", file=sys.stderr)
+        print(json.dumps(early, ensure_ascii=False))
+        return
+    if official_override:
+        print(f"[경고] --force-official: game_id={gid} 공식기록({official_override}) 위에 AI 이벤트 {len(merged)}건을 추가했습니다.", file=sys.stderr)
+    for fx in team_fixes:
+        print(f"[팀명 정규화] '{fx['from']}' → '{fx['to']}' ({fx['reason']})", file=sys.stderr)
     # 분석 커밋 직후 실서비스 Cloud Run 캐시 자동 무효화 (라이브 즉시 반영)
     try:
         import urllib.request as _ureq
@@ -828,7 +1004,7 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
         _ureq.urlopen(_req, timeout=8).read()
     except Exception:
         pass
-    print(json.dumps({
+    out = {
         "status": "COMMITTED",
         "game_id": gid,
         "chapter_mode": bool(existing_gid),
@@ -837,7 +1013,14 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
         "category": meta["category"],
         "score": f"{score_a}:{score_b}",
         "events": len(merged),
-    }, ensure_ascii=False))
+    }
+    if team_fixes:
+        out["team_name_fixes"] = team_fixes
+    if official_override:
+        out["forced_over_official"] = official_override
+    if non_bb_events:
+        out["dropped_non_basketball_events"] = non_bb_events
+    print(json.dumps(out, ensure_ascii=False))
 
 
 def cmd_zoom_pass2(meta_path: str, events_path: str):
@@ -958,6 +1141,7 @@ def main():
     p2.add_argument("--meta", required=True)
     p2.add_argument("--events", required=True)
     p2.add_argument("--source", default="HoopStat AI 영상분석")
+    p2.add_argument("--force-official", action="store_true", help="공식기록 이벤트가 있는 경기에도 AI 이벤트를 강제로 추가(이중 집계 위험, 기본 차단)")
     p3 = sub.add_parser("skip")
     p3.add_argument("--meta", required=True)
     p3.add_argument("--reason", default="unreadable")
@@ -968,7 +1152,7 @@ def main():
     if args.cmd == "claim":
         cmd_claim(args.worker, args.mode)
     elif args.cmd == "commit":
-        cmd_commit(args.meta, args.events, args.source)
+        cmd_commit(args.meta, args.events, args.source, force_official=args.force_official)
     elif args.cmd == "skip":
         cmd_skip(args.meta, args.reason)
     elif args.cmd == "zoom_pass2":

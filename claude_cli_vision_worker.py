@@ -55,7 +55,7 @@ def _analyze_batch_claude(meta: dict, sheet_paths: list[dict]) -> tuple[bool, li
         f"- 대회: {meta['tournament']} | 종별: {meta['category']} | {rule_note}\n"
         f"- 팀 A: {meta['team_a']} / 팀 B: {meta['team_b']}\n"
         f"- 시트 목록:\n{paths_txt}\n"
-        f"- 만약 농구 경기가 아닌 영상(배구/축구/풋살/피구/인터뷰 등)이면 {{\"non_basketball\": true, \"events\": []}} 만 출력.\n"
+        f"- 만약 농구 경기가 아닌 영상(배구/족구/축구/풋살/피구/인터뷰 등)이면 {{\"non_basketball\": true, \"events\": []}} 만 출력.\n"
         f"- 중요: 전광판·방송 점수판 오버레이가 없는 일반 캠코더 촬영 농구 경기라도 절대 스킵하지 말고, 코트 위 실제 슛·득점·리바운드·어시스트·스틸·블록·파울 장면을 직접 판독해 빠짐없이 기록할 것.\n"
         f"- team은 반드시 \"{meta['team_a']}\" 또는 \"{meta['team_b']}\"만 사용, jersey_no는 숫자 문자열(안 보이면 \"미상\"), timestamp_sec는 타일 좌상단의 정수 초.\n"
         f"- event_type: 2점, 2점실패, 3점, 3점실패, 자유투, 자유투실패, 리바운드, 어시스트, 스틸, 블록, 턴오버, 파울 (3x3는 1점, 2점, 자유투).\n"

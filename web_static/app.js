@@ -1134,6 +1134,7 @@ async function reloadCurrentGame(reqSeq = null) {
   const incUnk = document.getElementById('gd-inc-unk').checked;
   const data = await apiGet(`/api/games/${STATE.currentGameId}?sort_by=${encodeURIComponent(sort)}&include_unknown=${incUnk}`);
   if (reqSeq !== null && reqSeq !== STATE._navSeq) return;
+  STATE.currentGameData = data;
   const g = data.game;
   document.getElementById('gd-breadcrumb').textContent = `${g.tournament} › ${g.team_a} vs ${g.team_b}`;
   const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
@@ -2320,6 +2321,7 @@ function saveTacticalPng() {
 
 function renderPlayerGameLog() {
   const gl = STATE.currentPlayerData.game_log || [];
+  renderPlayerTrendChart();
   const fmtStart = (sec) => {
     const s = parseInt(sec || 0, 10);
     if (!s || s <= 0) return '';
@@ -3153,6 +3155,7 @@ async function initAuthSession() {
     const d = await r.json();
     if (d.logged_in && d.user) {
       STATE.user = d.user;
+      favSyncOnLogin();
     } else {
       localStorage.removeItem('hs_auth_token');
       STATE.user = null;
@@ -3217,6 +3220,7 @@ async function submitLogin(e) {
     _renderAuthButton();
     closeModalEl('modal-auth');
     toast(res.message);
+    favSyncOnLogin();
   } catch (err) { toast(err.message || '로그인 실패'); }
 }
 
@@ -3259,13 +3263,16 @@ async function submitRegister(e) {
     _renderAuthButton();
     closeModalEl('modal-auth');
     toast(res.message);
+    favSyncOnLogin();
   } catch (err) { toast(err.message || '회원가입 실패'); }
 }
 
 function logoutUser() {
+  favOnLogout();
   localStorage.removeItem('hs_auth_token');
   STATE.user = null;
   _renderAuthButton();
+  renderFavQuick();
   closeModalEl('modal-auth');
   toast('로그아웃되었습니다.');
 }
@@ -3619,7 +3626,7 @@ window.addEventListener('load', () => {
 });
 
 /* ==================== ⭐ 내 선수 · 내 팀 즐겨찾기 (localStorage 기반, 로그인 불필요) ====================
-   - 이 기기 브라우저에만 저장된다(서버 전송 없음). 저장 형식: hs_fav_v1 = { players:[...], teams:[...] }
+   - 비로그인 방문자는 이 기기 브라우저에만 저장된다. 로그인 회원은 서버와 동기화된다(아래 ep6-C 참고). 저장 형식: hs_fav_v1 = { players:[...], teams:[...] }
    - 선수 스냅샷(이름·팀·평균 스탯)은 홈 진입 때 /api/players/brief 로 다시 받아 서버의 최신 표시 규칙과 항상 맞춘다.
    - 저장값은 화면에 넣을 때 전부 esc() 처리하고, 동작은 data-hs-act 허용 목록으로만 실행한다. */
 const FAV_KEY = 'hs_fav_v1';
@@ -3703,6 +3710,7 @@ function favSyncButtons() {
 }
 function _favCommit(msg) {
   const saved = favSave();
+  favMarkDirty();
   favSyncButtons();
   renderFavQuick();
   toast(saved ? msg : `${msg} (이 브라우저는 저장이 막혀 있어 창을 닫으면 사라집니다)`);
@@ -3806,7 +3814,7 @@ function renderFavQuick() {
     (playersHtml ? `<div class="fav-group"><div class="fav-group-label">내 선수 ${fav.players.length}명</div><div class="fav-row">${playersHtml}</div></div>` : '') +
     (teamsHtml ? `<div class="fav-group"><div class="fav-group-label">내 팀 ${fav.teams.length}팀</div><div class="fav-row">${teamsHtml}</div></div>` : '');
   const sub = document.getElementById('fav-quick-sub');
-  if (sub) sub.textContent = '이 기기에만 저장됩니다 · 로그인 불필요';
+  if (sub) sub.textContent = favSyncLabel();
   box.hidden = false;
 }
 /* 다른 탭에서 찜을 바꾸면 이 탭도 따라 바뀐다. */
@@ -3943,19 +3951,7 @@ function renderTeamProfile(t) {
     </div>
     ${nz(t.roster_total) > roster.length ? `<div class="sec-sub" style="margin-top:8px;">평균 득점 상위 ${roster.length}명만 표시했습니다. (전체 ${nz(t.roster_total).toLocaleString()}명)</div>` : ''}`
     : '<div class="sec-sub" style="padding:14px 0;">아직 등록된 선수 기록이 없습니다.</div>';
-  const gameRow = g => {
-    const cls = g.result === '승' ? 'win' : (g.result === '패' ? 'lose' : (g.result === '무' ? 'draw' : 'none'));
-    const shortDate = (g.game_date || '').length >= 10 ? `${g.game_date.slice(2, 4)}.${g.game_date.slice(5, 7)}.${g.game_date.slice(8, 10)}` : (g.game_date || '');
-    const score = g.has_score ? `<b>${nz(g.my_score)} : ${nz(g.opp_score)}</b>` : '<b class="tg-pending">기록 준비 중</b>';
-    return `<div class="team-game-row">
-      <span class="tg-result ${cls}">${esc(g.result || '예정')}</span>
-      <button type="button" class="tg-main" data-hs-act="openGame" data-gid="${Number(g.id)}" aria-label="${esc(shortDate)} ${esc(g.opponent)}전 경기 상세 보기">
-        <span class="tg-match"><span class="tg-date">${esc(shortDate)}</span> vs ${esc(g.opponent)} ${score}</span>
-        <span class="tg-tour">${esc([g.tournament, g.round_label, showCat ? g.category : ''].filter(Boolean).join(' · '))}</span>
-      </button>
-      ${g.youtube_url ? `<a class="hs-yt-pill" href="${esc(g.youtube_url)}" target="_blank" rel="noopener" aria-label="유튜브 경기 영상 새 창으로 열기">▶ 영상</a>` : ''}
-    </div>`;
-  };
+  const gameRow = g => teamGameRowHtml(g, showCat);
   const recent = t.recent_games || [];
   const upcoming = t.upcoming_games || [];
   mount.innerHTML = `
@@ -3977,6 +3973,7 @@ function renderTeamProfile(t) {
     </div>
     ${catChips}
     ${leadersHtml}
+    ${teamH2hCardHtml(t)}
     <div class="card">
       <div class="sec-head"><h3 class="sec-title">팀 로스터</h3><span class="sec-sub">선수 이름을 누르면 선수 상세로 이동합니다</span></div>
       ${rosterHtml}
@@ -4014,4 +4011,476 @@ async function shareTeamPage() {
   }
   const ok = await copyTextSafe(url);
   toast(ok ? '팀 페이지 링크가 복사되었습니다!' : '복사하지 못했습니다. 주소창의 링크를 길게 눌러 복사해 주세요.');
+}
+
+/* ==================== ep6-A: 📋 단톡방 요약 복사 (경기 상세 · 선수 상세) ====================
+   학부모 단톡방에 그대로 붙여 넣는 순수 텍스트 요약. 화면에 넣는 HTML이 아니므로 esc()를 쓰지 않는다(&amp; 가 그대로 복사되지 않게).
+   링크는 스테이징·로컬에서 복사해도 항상 실서비스 주소(hoopstat.web.app)를 쓴다. */
+function _kakaoLine(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
+function _kakaoPlayerStat(p) {
+  const jno = _kakaoLine(p.jersey_no);
+  const bits = [`${nz(p.total_pts)}점`];
+  if (nz(p.reb) > 0) bits.push(`${nz(p.reb)}리바`);
+  if (nz(p.ast) > 0) bits.push(`${nz(p.ast)}어시`);
+  if (nz(p.stl) > 0) bits.push(`${nz(p.stl)}스틸`);
+  return `${jno && !['미상', '벤치'].includes(jno) ? `#${jno} ` : ''}${_kakaoLine(p.name_display) || '미등록'} ${bits.join(' ')}`;
+}
+function buildGameKakaoSummary(data) {
+  const g = (data && data.game) || {};
+  const sa = nz(g.score_a), sb = nz(g.score_b);
+  const head = [_kakaoLine(g.tournament), _kakaoLine(g.category)].filter(Boolean).join(' ');
+  const lines = [`🏀 [${head || 'HoopStat 경기 기록'}]`];
+  lines.push(sa || sb
+    ? `${_kakaoLine(g.team_a)} ${sa} : ${sb} ${_kakaoLine(g.team_b)}`
+    : `${_kakaoLine(g.team_a)} vs ${_kakaoLine(g.team_b)} (점수 미등록)`);
+  const when = [_kakaoLine(g.game_date), _kakaoLine(g.round_label)].filter(Boolean).join(' · ');
+  if (when) lines.push(`📅 ${when}`);
+  const top = (list) => (list || [])
+    .filter(p => !['미상', '벤치', '팀'].includes(String(p.jersey_no)) && nz(p.total_pts) > 0)
+    .slice().sort((x, y) => nz(y.total_pts) - nz(x.total_pts)).slice(0, 2);
+  const stars = [[g.team_a, top(data.team_a_players)], [g.team_b, top(data.team_b_players)]].filter(x => x[1].length);
+  if (stars.length) {
+    lines.push('⭐ 주요 선수');
+    stars.forEach(([tname, ps]) => lines.push(`· ${_kakaoLine(tname)}: ${ps.map(_kakaoPlayerStat).join(' / ')}`));
+  }
+  lines.push(`▶ 영상 보기: https://${SHARE_SITE_HOST}/?game_id=${Number(g.id)}`);
+  return lines.join('\n');
+}
+function buildPlayerKakaoSummary(data) {
+  const p = (data && data.player) || {};
+  const gp = Math.max(0, parseInt(p.games_played, 10) || (data.game_log || []).length || 0);
+  const per = (avg, total) => (avg != null && avg !== '' ? _favNum(avg) : _favNum(nz(total) / Math.max(1, gp))).toFixed(1);
+  const jno = _kakaoLine(p.jersey_no);
+  const who = [_kakaoLine(p.team_name), jno && !['미상', '벤치'].includes(jno) ? `#${jno}` : '', _kakaoLine(p.name_display)].filter(Boolean).join(' ');
+  const lines = [`🏀 [HoopStat 선수 기록] ${who}${p.category ? ` (${_kakaoLine(p.category)})` : ''}`];
+  lines.push(`📊 ${gp}경기 평균 ${per(p.ppg, p.total_pts)}득점 · ${per(p.rpg, p.reb)}리바운드 · ${per(p.apg, p.ast)}어시스트${p.fg_str ? ` · 야투 ${_kakaoLine(p.fg_str)}` : ''}`);
+  const last = (data.game_log || [])[0];
+  if (last) {
+    const d = String(last.game_date || '');
+    const md = d.length >= 10 ? `${d.slice(5, 7)}.${d.slice(8, 10)}` : d;
+    lines.push(`🔥 최근 경기 ${md} vs ${_kakaoLine(last.opponent)} ${_kakaoLine(last.result_str)} — ${nz(last.total_pts)}점 ${nz(last.reb)}리바 ${nz(last.ast)}어시`);
+  }
+  lines.push(`▶ 영상 보기: https://${SHARE_SITE_HOST}/?player_id=${Number(p.player_id)}`);
+  return lines.join('\n');
+}
+async function _copyKakaoSummary(text) {
+  const ok = await copyTextSafe(text);
+  toast(ok ? '📋 단톡방 요약이 복사되었습니다! 카톡 대화창에 붙여넣기 하세요.' : '복사하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+  return ok;
+}
+async function copyGameKakaoSummary() {
+  const data = STATE.currentGameData;
+  if (!data || !data.game || String(data.game.id) !== String(STATE.currentGameId)) { toast('경기 정보를 불러오는 중입니다. 잠시 후 다시 눌러 주세요.'); return; }
+  await _copyKakaoSummary(buildGameKakaoSummary(data));
+}
+async function copyPlayerKakaoSummary() {
+  const data = STATE.currentPlayerData;
+  if (!data || !data.player) return;
+  await _copyKakaoSummary(buildPlayerKakaoSummary(data));
+}
+HS_ACTIONS.copyGameSummary = () => copyGameKakaoSummary();
+HS_ACTIONS.copyPlayerSummary = () => copyPlayerKakaoSummary();
+
+/* ==================== ep6-B: 📲 iOS 홈 화면에 추가 안내 배너 ====================
+   iOS 사파리는 beforeinstallprompt 가 없어 "앱으로 설치" 버튼이 뜨지 않는다 → 직접 안내한다.
+   - 대상: iPhone/iPad(iPadOS 데스크톱 UA 포함) + 홈 화면 앱(standalone)으로 연 상태가 아님
+   - × 닫기: 이번 방문 동안만 숨김 / "다시 보지 않기": localStorage(hs_ios_a2hs_hide)에 저장해 계속 숨김
+   - 카카오톡·네이버 등 앱 안 브라우저는 홈 화면 추가가 안 되므로 "Safari로 열기"부터 안내한다. */
+const IOS_A2HS_KEY = 'hs_ios_a2hs_hide';
+function hsIsIosDevice() {
+  const ua = navigator.userAgent || '';
+  return /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+}
+function hsIsStandalone() {
+  const standalone = window.navigator.standalone === true;
+  return standalone || Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+}
+function hsIosA2hsHidden() {
+  try { if (localStorage.getItem(IOS_A2HS_KEY) === '1') return true; } catch (_) { /* 저장소 차단 → 세션 값만 본다 */ }
+  try { return sessionStorage.getItem(IOS_A2HS_KEY) === '1'; } catch (_) { return false; }
+}
+function initIosA2hsBanner() {
+  const box = document.getElementById('ios-a2hs-banner');
+  if (!box) return;
+  if (!hsIsIosDevice() || hsIsStandalone() || hsIosA2hsHidden()) { box.hidden = true; return; }
+  const inApp = /KAKAOTALK|NAVER|Instagram|FBAN|FBAV|Line\//i.test(navigator.userAgent || '');
+  const msg = document.getElementById('ios-a2hs-msg');
+  if (msg) {
+    msg.textContent = inApp
+      ? "먼저 화면 아래 ⋯(더보기) → 'Safari로 열기'를 누른 뒤, 공유 버튼(□↑) → '홈 화면에 추가'를 눌러 주세요."
+      : "공유 버튼(□↑) → '홈 화면에 추가'를 누르면 앱처럼 바로 열 수 있어요.";
+  }
+  box.hidden = false;
+}
+function closeIosA2hsBanner(forever) {
+  const box = document.getElementById('ios-a2hs-banner');
+  if (box) box.hidden = true;
+  try { sessionStorage.setItem(IOS_A2HS_KEY, '1'); } catch (_) { /* 무시 */ }
+  if (forever) {
+    try { localStorage.setItem(IOS_A2HS_KEY, '1'); } catch (_) { /* 무시 */ }
+  }
+}
+HS_ACTIONS.iosA2hsClose = () => closeIosA2hsBanner(false);
+HS_ACTIONS.iosA2hsNever = () => closeIosA2hsBanner(true);
+window.addEventListener('load', () => setTimeout(initIosA2hsBanner, 1200));
+
+/* ==================== ep6-C: 로그인 회원 즐겨찾기 서버 동기화 ====================
+   - 비로그인: 지금처럼 이 기기(hs_fav_v1)에만 저장.
+   - 로그인: GET /api/user/favorites 로 서버 목록을 받아 로컬과 맞춘 뒤, 찜을 바꿀 때마다 PUT 으로 전체 목록을 올린다.
+   - hs_fav_owner = 이 기기 목록을 마지막으로 맞춘 회원 ID.
+       · 없음(비회원이 모은 찜)   → 서버 목록과 합쳐서(최초 1회 병합) 올린다
+       · 같은 회원 + 미전송 변경   → 로컬을 올린다(서버가 먼저 바뀌었으면 409 → 합친 뒤 다시 올림)
+       · 같은 회원 + 변경 없음     → 서버 목록을 그대로 따른다(다른 기기에서 뺀 찜이 되살아나지 않게)
+       · 다른 회원                → 섞지 않고 서버 목록으로 바꾼다(같은 기기를 쓰는 가족 계정끼리 찜이 넘어가지 않게)
+   - 서버에는 선수 ID·팀명만 간다. 이름·스탯 스냅샷은 /api/players/brief 로 다시 받는다. */
+const FAV_OWNER_KEY = 'hs_fav_owner';
+const FAV_DIRTY_KEY = 'hs_fav_dirty';
+const FAV_REV_KEY = 'hs_fav_rev';
+const FAV_SYNC_DEBOUNCE_MS = 1500;
+let _favSyncTimer = null;
+let _favSyncedUid = '';
+
+function _favLsGet(k) { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } }
+function _favLsSet(k, v) { try { if (v === '' || v == null) localStorage.removeItem(k); else localStorage.setItem(k, String(v)); } catch (_) { /* 무시 */ } }
+function _favAuth() {
+  const tok = _favLsGet('hs_auth_token');
+  const uid = STATE.user && STATE.user.id != null ? String(STATE.user.id) : '';
+  return tok && uid ? { tok, uid } : null;
+}
+function _favBlankPlayer(id, ts) {
+  return { id, name: '선수', jersey: '', team: '', cat: '', gp: 0, ppg: 0, rpg: 0, apg: 0, ts: Number(ts) || 0 };
+}
+/* 서버 목록(ID·팀명)을 화면용 로컬 형식으로 바꾼다. 이미 갖고 있는 선수 스냅샷은 그대로 살린다. */
+function _favFromServer(server, local) {
+  const known = new Map(((local && local.players) || []).map(x => [x.id, x]));
+  const players = ((server && server.players) || [])
+    .map(x => ({ id: Number(x && x.id), ts: x && x.ts }))
+    .filter(x => Number.isInteger(x.id) && x.id > 0)
+    .map(x => known.get(x.id) || _favBlankPlayer(x.id, x.ts));
+  const teams = ((server && server.teams) || [])
+    .filter(x => x && typeof x.name === 'string' && x.name.trim())
+    .map(x => ({ name: x.name.trim(), cat: String(x.cat || ''), ts: Number(x.ts) || 0 }));
+  return { players: players.slice(0, FAV_MAX), teams: teams.slice(0, FAV_MAX) };
+}
+/* 합집합 병합: 이 기기 목록을 앞에 두고, 서버에만 있는 항목을 뒤에 붙인다. 30개를 넘으면 뒤쪽을 자른다. */
+function favMergeLists(local, server) {
+  const remote = _favFromServer(server, local);
+  const pids = new Set(local.players.map(x => x.id));
+  const tnames = new Set(local.teams.map(x => x.name));
+  return {
+    players: local.players.concat(remote.players.filter(x => !pids.has(x.id))).slice(0, FAV_MAX),
+    teams: local.teams.concat(remote.teams.filter(x => !tnames.has(x.name))).slice(0, FAV_MAX),
+  };
+}
+function _favSameAsServer(local, server) {
+  const sp = ((server && server.players) || []).map(x => Number(x.id)).join(',');
+  const st = ((server && server.teams) || []).map(x => `${x.name}|${x.cat || ''}`).join('\n');
+  return sp === local.players.map(x => x.id).join(',') && st === local.teams.map(x => `${x.name}|${x.cat || ''}`).join('\n');
+}
+function _favApply(next) {
+  _favState = next;
+  favSave();
+  favSyncButtons();
+  renderFavQuick();
+}
+function favSyncLabel() {
+  const a = _favAuth();
+  return a && _favSyncedUid === a.uid ? '로그인 계정에 자동 저장 · 다른 기기에서도 그대로 보입니다' : '이 기기에만 저장됩니다 · 로그인하면 다른 기기와 동기화';
+}
+/* 찜이 바뀔 때마다 호출: 미전송 표시를 남기고, 로그인 상태면 잠시 모았다가 서버에 올린다. */
+function favMarkDirty() {
+  _favLsSet(FAV_DIRTY_KEY, '1');
+  if (!_favAuth()) return;
+  clearTimeout(_favSyncTimer);
+  _favSyncTimer = setTimeout(() => { _favSyncTimer = null; favPushNow(); }, FAV_SYNC_DEBOUNCE_MS);
+}
+/* 로컬 전체 목록을 서버에 올린다. fetch 호출까지는 동기적으로 실행되므로 로그아웃·탭 닫기 직전에도 쓸 수 있다(keepalive). */
+function favPushNow(opts = {}) {
+  const a = _favAuth();
+  if (!a || _favSyncedUid !== a.uid || _favLsGet(FAV_OWNER_KEY) !== a.uid) return Promise.resolve(false);
+  const fav = favLoad();
+  const body = {
+    players: fav.players.map(x => ({ id: x.id, ts: Number(x.ts) || 0 })),
+    teams: fav.teams.map(x => ({ name: x.name, cat: x.cat || '', ts: Number(x.ts) || 0 })),
+    base_rev: parseInt(_favLsGet(FAV_REV_KEY), 10) || 0,
+  };
+  const sentKey = JSON.stringify([body.players.map(x => x.id), body.teams.map(x => x.name)]);
+  return fetch('/api/user/favorites', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-HS-Client': 'web-v4', 'X-HS-Token': a.tok },
+    body: JSON.stringify(body),
+    keepalive: Boolean(opts.keepalive),
+  }).then(async (r) => {
+    const d = await r.json().catch(() => ({}));
+    const now = _favAuth();
+    if (!now || now.uid !== a.uid) return false;           // 응답을 기다리는 사이 로그아웃·계정 전환 → 버린다
+    if (r.status === 409 && d.favorites) {
+      // 다른 기기에서 먼저 바뀜 → 서버 목록과 합친 뒤 한 번만 다시 올린다
+      _favLsSet(FAV_REV_KEY, d.rev || 0);
+      _favApply(favMergeLists(favLoad(), d.favorites));
+      favRefreshPlayers(true);
+      return opts.retried ? false : favPushNow({ retried: true });
+    }
+    if (!r.ok) return false;                                // 일시 오류 → 미전송 표시를 남겨 두고 다음 기회에 다시 올린다
+    _favLsSet(FAV_REV_KEY, d.rev || 0);
+    const cur = favLoad();
+    if (JSON.stringify([cur.players.map(x => x.id), cur.teams.map(x => x.name)]) === sentKey && !_favSyncTimer) _favLsSet(FAV_DIRTY_KEY, '');
+    return true;
+  }).catch(() => false);
+}
+/* 로그인·세션 복원 직후 1회: 서버 목록을 받아 로컬과 맞춘다. GET 이 실패하면 아무것도 올리지 않는다. */
+async function favSyncOnLogin() {
+  const a = _favAuth();
+  if (!a) return;
+  let d = null;
+  try {
+    const r = await fetch('/api/user/favorites', { headers: { 'X-HS-Client': 'web-v4', 'X-HS-Token': a.tok } });
+    if (!r.ok) return;
+    d = await r.json();
+  } catch (_) { return; }
+  const now = _favAuth();
+  if (!now || now.uid !== a.uid || !d || !d.favorites) return;
+  const owner = _favLsGet(FAV_OWNER_KEY);
+  const dirty = _favLsGet(FAV_DIRTY_KEY) === '1';
+  _favState = null;                                          // 다른 탭에서 바뀐 값까지 다시 읽는다
+  const local = favLoad();
+  let next;
+  if (owner && owner !== a.uid) next = _favFromServer(d.favorites, { players: [], teams: [] });
+  else if (!owner) next = favMergeLists(local, d.favorites);
+  else if (dirty) next = local;
+  else next = _favFromServer(d.favorites, local);
+  const needPush = !_favSameAsServer(next, d.favorites);
+  _favLsSet(FAV_OWNER_KEY, a.uid);
+  _favLsSet(FAV_REV_KEY, d.rev || 0);
+  _favLsSet(FAV_DIRTY_KEY, needPush ? '1' : '');
+  _favSyncedUid = a.uid;
+  _favApply(next);
+  favRefreshPlayers(true);
+  if (needPush) await favPushNow();
+}
+/* 로그아웃 직전: 예약된 전송을 취소하고, 미전송 변경이 있으면 토큰이 지워지기 전에 마지막으로 올린다. */
+function favOnLogout() {
+  const pending = Boolean(_favSyncTimer);
+  clearTimeout(_favSyncTimer);
+  _favSyncTimer = null;
+  if (pending || _favLsGet(FAV_DIRTY_KEY) === '1') favPushNow({ keepalive: true });
+  _favSyncedUid = '';
+}
+/* 탭을 닫거나 다른 앱으로 넘어갈 때: 디바운스 대기 중인 변경을 바로 올린다. */
+window.addEventListener('pagehide', () => {
+  if (!_favSyncTimer) return;
+  clearTimeout(_favSyncTimer);
+  _favSyncTimer = null;
+  favPushNow({ keepalive: true });
+});
+
+/* ==================== ep6-D: ⚔️ 상대팀 맞대결 전적 비교 (팀 전용 페이지) ==================== */
+function teamGameRowHtml(g, showCat) {
+  const cls = g.result === '승' ? 'win' : (g.result === '패' ? 'lose' : (g.result === '무' ? 'draw' : 'none'));
+  const shortDate = (g.game_date || '').length >= 10 ? `${g.game_date.slice(2, 4)}.${g.game_date.slice(5, 7)}.${g.game_date.slice(8, 10)}` : (g.game_date || '');
+  const score = g.has_score ? `<b>${nz(g.my_score)} : ${nz(g.opp_score)}</b>` : '<b class="tg-pending">기록 준비 중</b>';
+  return `<div class="team-game-row">
+      <span class="tg-result ${cls}">${esc(g.result || '예정')}</span>
+      <button type="button" class="tg-main" data-hs-act="openGame" data-gid="${Number(g.id)}" aria-label="${esc(shortDate)} ${esc(g.opponent)}전 경기 상세 보기">
+        <span class="tg-match"><span class="tg-date">${esc(shortDate)}</span> vs ${esc(g.opponent)} ${score}</span>
+        <span class="tg-tour">${esc([g.tournament, g.round_label, showCat ? g.category : ''].filter(Boolean).join(' · '))}</span>
+      </button>
+      ${g.youtube_url ? `<a class="hs-yt-pill" href="${esc(g.youtube_url)}" target="_blank" rel="noopener" aria-label="유튜브 경기 영상 새 창으로 열기">▶ 영상</a>` : ''}
+    </div>`;
+}
+function teamH2hCardHtml(t) {
+  const opps = t.opponents || [];
+  const options = opps.map(o => `<option value="${esc(o.name)}">${esc(o.name)} (${nz(o.games)}경기)</option>`).join('');
+  return `<div class="card h2h-card" id="team-h2h-card">
+      <div class="sec-head"><h3 class="sec-title">⚔️ 상대팀 맞대결 전적 비교</h3><span class="sec-sub">상대팀을 고르면 역대 전적과 최근 경기 기록이 바로 표시됩니다</span></div>
+      <div class="h2h-controls">
+        <select id="h2h-select" aria-label="맞붙은 상대팀 선택" ${opps.length ? '' : 'disabled'}>
+          <option value="">${opps.length ? `맞붙은 상대팀 선택 (${opps.length}팀)` : '아직 맞붙은 상대팀 기록이 없습니다'}</option>
+          ${options}
+        </select>
+        <div class="h2h-search">
+          <input id="h2h-search" type="search" list="h2h-datalist" placeholder="상대팀 이름으로 검색" autocomplete="off" maxlength="80" aria-label="상대팀 이름으로 검색">
+          <datalist id="h2h-datalist">${opps.map(o => `<option value="${esc(o.name)}"></option>`).join('')}</datalist>
+          <button type="button" class="btn-primary btn-sm" data-hs-act="h2hSearch">전적 보기</button>
+        </div>
+      </div>
+      <div id="h2h-result" aria-live="polite"></div>
+    </div>`;
+}
+function renderTeamH2h(d) {
+  const box = document.getElementById('h2h-result');
+  if (!box) return;
+  const rec = d.record || {};
+  const one = v => nz(v).toFixed(1);
+  const played = nz(rec.games);
+  const diff = nz(rec.pt_diff);
+  const scorerCol = (tname, list) => `<div class="h2h-scorers">
+      <div class="h2h-scorers-title">👑 ${esc(tname)} 맞대결 최다 득점</div>
+      ${(list || []).length ? list.map((s, i) => `<button type="button" class="h2h-scorer" data-hs-act="openPlayer" data-pid="${Number(s.player_id)}" aria-label="${esc(s.name_display)} 선수 상세 보기">
+          <span class="h2h-rank">${i + 1}</span>
+          <span class="h2h-sname"><span class="jno">#${esc(s.jersey_no)}</span> ${esc(s.name_display)}</span>
+          <span class="h2h-spts"><b>${nz(s.pts)}</b>점 <i>${nz(s.games)}경기</i></span>
+        </button>`).join('') : '<div class="sec-sub" style="padding:8px 0;">선수별 득점 기록이 아직 없습니다.</div>'}
+    </div>`;
+  const recent = d.recent_games || [];
+  const ts = d.top_scorers || {};
+  box.innerHTML = `
+    <div class="h2h-head">
+      <span class="h2h-team">${esc(d.team_a)}</span>
+      <span class="h2h-record">${played ? esc(rec.record_str) : '기록 없음'}</span>
+      <button type="button" class="h2h-team h2h-opp" data-hs-act="teamPage" data-team="${esc(d.team_b)}" data-cat="${esc(d.category && d.category !== '전체' ? d.category : '')}" title="상대팀 페이지 보기">${esc(d.team_b)} ›</button>
+    </div>
+    ${played ? `<div class="ph-kpis h2h-kpis">
+      <div class="ph-kpi em"><strong>${one(rec.win_rate)}%</strong><span>맞대결 승률 (${played}경기)</span></div>
+      <div class="ph-kpi"><strong>${one(rec.avg_pts)}</strong><span>평균 득점</span></div>
+      <div class="ph-kpi"><strong>${one(rec.avg_allowed)}</strong><span>평균 실점</span></div>
+      <div class="ph-kpi"><strong>${diff > 0 ? '+' : ''}${one(diff)}</strong><span>평균 득실차</span></div>
+    </div>
+    <div class="h2h-scorer-grid">${scorerCol(d.team_a, ts.team_a)}${scorerCol(d.team_b, ts.team_b)}</div>
+    ${nz(rec.games) > nz(d.scorer_games) ? `<div class="sec-sub" style="margin-top:6px;">최다 득점자는 최근 ${nz(d.scorer_games)}경기 기준입니다.</div>` : ''}` : ''}
+    ${recent.length
+      ? `<div class="h2h-sub">최근 맞대결 ${recent.length}경기${nz(rec.total_games) > recent.length ? ` (전체 ${nz(rec.total_games)}경기)` : ''}</div><div class="team-games">${recent.map(g => teamGameRowHtml(g, d.category === '전체')).join('')}</div>`
+      : `<div class="sec-sub" style="padding:14px 0;">${esc(d.team_a)} · ${esc(d.team_b)} 두 팀이 맞붙은 기록이 아직 없습니다.</div>`}`;
+}
+async function loadTeamH2H(oppName) {
+  const t = STATE.currentTeam;
+  const box = document.getElementById('h2h-result');
+  const opp = String(oppName || '').trim();
+  if (!t || !box) return;
+  if (!opp) { box.innerHTML = ''; return; }
+  if (opp === t.team_name) { toast('서로 다른 팀을 골라 주세요.'); return; }
+  const seq = (STATE._h2hSeq = (STATE._h2hSeq || 0) + 1);
+  const cat = _teamCatParam(t);
+  box.innerHTML = '<div class="sec-sub" style="padding:14px 0;">맞대결 전적을 불러오는 중…</div>';
+  let d = null;
+  try {
+    d = await apiGet(`/api/teams/h2h?team_a=${encodeURIComponent(t.team_name)}&team_b=${encodeURIComponent(opp)}${cat ? `&category=${encodeURIComponent(cat)}` : ''}`);
+  } catch (_) { d = null; }
+  if (seq !== STATE._h2hSeq || STATE.currentTeam !== t) return;
+  if (!d) {
+    box.innerHTML = '<div class="sec-sub" style="padding:14px 0;">상대팀을 찾지 못했습니다. 팀 이름을 다시 확인해 주세요.</div>';
+    return;
+  }
+  renderTeamH2h(d);
+}
+function submitTeamH2hSearch() {
+  const input = document.getElementById('h2h-search');
+  const sel = document.getElementById('h2h-select');
+  const name = String((input && input.value) || '').trim();
+  if (!name) { toast('상대팀 이름을 입력해 주세요.'); if (input) input.focus(); return; }
+  if (sel) sel.value = Array.from(sel.options).some(o => o.value === name) ? name : '';
+  loadTeamH2H(name);
+}
+HS_ACTIONS.h2hSearch = () => submitTeamH2hSearch();
+document.addEventListener('change', (e) => {
+  if (!e.target || e.target.id !== 'h2h-select') return;
+  const input = document.getElementById('h2h-search');
+  if (input) input.value = e.target.value || '';
+  loadTeamH2H(e.target.value);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target && e.target.id === 'h2h-search') { e.preventDefault(); submitTeamH2hSearch(); }
+});
+
+/* ==================== ep6-E: 📈 최근 10경기 득점 · 공헌도(EFF) 성장 추이 (선수 상세) ====================
+   이미 받아 둔 경기별 기록지(game_log)만으로 그린다(추가 API·DB 조회 0회). viewBox 기반 반응형 SVG.
+   - y축은 하나(득점·EFF 모두 같은 눈금), 득점=실선+원, EFF=점선+사각형(색만으로 구분하지 않는다)
+   - 점에 마우스를 올리거나 누르면 그 경기의 득점·EFF·상대팀이 툴팁으로 나온다. 화면낭독기용 요약표도 함께 넣는다. */
+const TREND_MAX_GAMES = 10;
+const TREND_COLORS = { pts: '#E86C2C', eff: '#338ced' };
+function _trendNum(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+function playerTrendSeries(gameLog) {
+  return (gameLog || []).slice(0, TREND_MAX_GAMES).reverse().map(g => {
+    const d = String(g.game_date || '');
+    return {
+      label: d.length >= 10 ? `${d.slice(5, 7)}.${d.slice(8, 10)}` : d,
+      date: d,
+      opponent: String(g.opponent || ''),
+      result: String(g.result_str || ''),
+      pts: _trendNum(g.total_pts),
+      eff: _trendNum(g.eff),
+    };
+  });
+}
+function renderPlayerTrendChart() {
+  const card = document.getElementById('player-trend-card');
+  const mount = document.getElementById('player-trend-mount');
+  if (!card || !mount) return;
+  const rows = playerTrendSeries((STATE.currentPlayerData && STATE.currentPlayerData.game_log) || []);
+  if (rows.length < 2) { card.hidden = true; mount.innerHTML = ''; return; }
+  // 좁은 화면(휴대폰)은 작은 viewBox 로 그려 축·라벨 글자가 줄어들지 않게 한다
+  const narrow = window.innerWidth < 560;
+  const W = narrow ? 360 : 640, H = narrow ? 240 : 260, L = narrow ? 30 : 38, R = narrow ? 40 : 46, T = 18, B = 40;
+  const vals = rows.flatMap(r => [r.pts, r.eff]);
+  const minV = Math.min(...vals);
+  const hi = niceCeil(Math.max(1, ...vals));
+  const lo = minV < 0 ? -niceCeil(Math.abs(minV)) : 0;
+  const span = (hi - lo) || 1;
+  const x = i => L + (i * (W - L - R)) / (rows.length - 1);
+  const y = v => T + (H - T - B) * (1 - (v - lo) / span);
+  const f = n => (Math.round(n * 10) / 10).toFixed(1);
+  const ticks = [0, 1, 2, 3, 4].map(k => lo + (span * k) / 4);
+  const grid = ticks.map(v => `<line x1="${L}" y1="${f(y(v))}" x2="${W - R}" y2="${f(y(v))}" class="trend-grid${Math.abs(v) < 1e-9 ? ' zero' : ''}"/><text x="${L - 8}" y="${f(y(v) + 4)}" text-anchor="end" class="trend-axis">${Number.isInteger(v) ? v : v.toFixed(1)}</text>`).join('');
+  const step = rows.length > (narrow ? 5 : 6) ? 2 : 1;
+  const xLabels = rows.map((r, i) => ((rows.length - 1 - i) % step === 0)
+    ? `<text x="${f(x(i))}" y="${H - B + 18}" text-anchor="middle" class="trend-axis">${esc(r.label)}</text>` : '').join('');
+  const path = key => rows.map((r, i) => `${i ? 'L' : 'M'}${f(x(i))},${f(y(r[key]))}`).join(' ');
+  const last = rows[rows.length - 1];
+  // 오른쪽 끝 직접 라벨: 두 값이 붙어 있으면 위아래로 벌린다
+  let yPts = y(last.pts), yEff = y(last.eff);
+  if (Math.abs(yPts - yEff) < 14) { const mid = (yPts + yEff) / 2, up = last.pts >= last.eff ? -7 : 7; yPts = mid + up; yEff = mid - up; }
+  const dots = rows.map((r, i) => `
+    <circle cx="${f(x(i))}" cy="${f(y(r.pts))}" r="4.5" fill="${TREND_COLORS.pts}" class="trend-dot"/>
+    <rect x="${f(x(i) - 4)}" y="${f(y(r.eff) - 4)}" width="8" height="8" rx="1.5" fill="${TREND_COLORS.eff}" class="trend-dot"/>`).join('');
+  const band = (W - L - R) / (rows.length - 1);
+  const hits = rows.map((r, i) => `<rect x="${f(x(i) - band / 2)}" y="${T}" width="${f(band)}" height="${H - T - B}" fill="transparent" class="trend-hit" data-i="${i}" tabindex="0" role="img" aria-label="${esc(`${r.date} ${r.opponent}전 ${r.pts}득점, 공헌도 ${r.eff}`)}"/>`).join('');
+  const avg = k => rows.reduce((s, r) => s + r[k], 0) / rows.length;
+  const half = Math.floor(rows.length / 2);
+  const mean = (arr, k) => arr.reduce((s, r) => s + r[k], 0) / Math.max(1, arr.length);
+  const delta = k => mean(rows.slice(rows.length - half), k) - mean(rows.slice(0, half), k);
+  const arrow = v => (v > 0.05 ? `▲ ${v.toFixed(1)}` : (v < -0.05 ? `▼ ${Math.abs(v).toFixed(1)}` : '― 변동 없음'));
+  mount.innerHTML = `
+    <div class="trend-legend">
+      <span><i class="trend-key pts"></i>득점 <b>평균 ${avg('pts').toFixed(1)}</b> <em title="최근 절반 경기 평균 − 이전 절반 경기 평균">${arrow(delta('pts'))}</em></span>
+      <span><i class="trend-key eff"></i>공헌도(EFF) <b>평균 ${avg('eff').toFixed(1)}</b> <em title="최근 절반 경기 평균 − 이전 절반 경기 평균">${arrow(delta('eff'))}</em></span>
+    </div>
+    <div class="trend-wrap">
+      <svg class="trend-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="최근 ${rows.length}경기 득점·공헌도 성장 추이 그래프">
+        ${grid}${xLabels}
+        <line x1="0" y1="${T}" x2="0" y2="${H - B}" class="trend-cross" id="trend-cross" visibility="hidden"/>
+        <path d="${path('eff')}" fill="none" stroke="${TREND_COLORS.eff}" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round" stroke-linecap="round"/>
+        <path d="${path('pts')}" fill="none" stroke="${TREND_COLORS.pts}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+        ${dots}
+        <text x="${W - R + 8}" y="${f(yPts + 4)}" class="trend-end">${last.pts}점</text>
+        <text x="${W - R + 8}" y="${f(yEff + 4)}" class="trend-end">${last.eff}</text>
+        ${hits}
+      </svg>
+      <div class="trend-tip" id="trend-tip" hidden></div>
+    </div>
+    <table class="sr-only"><caption>최근 ${rows.length}경기 득점·공헌도</caption>
+      <thead><tr><th>날짜</th><th>상대팀</th><th>득점</th><th>공헌도</th></tr></thead>
+      <tbody>${rows.map(r => `<tr><td>${esc(r.date)}</td><td>${esc(r.opponent)}</td><td>${r.pts}</td><td>${r.eff}</td></tr>`).join('')}</tbody>
+    </table>`;
+  card.hidden = false;
+  const sub = document.getElementById('player-trend-sub');
+  if (sub) sub.textContent = `최근 ${rows.length}경기 · 왼쪽이 오래된 경기, 오른쪽이 가장 최근 경기`;
+  const svg = mount.querySelector('svg');
+  const tip = document.getElementById('trend-tip');
+  const cross = document.getElementById('trend-cross');
+  const show = (i) => {
+    const r = rows[i];
+    if (!r) return;
+    cross.setAttribute('x1', f(x(i))); cross.setAttribute('x2', f(x(i))); cross.setAttribute('visibility', 'visible');
+    tip.innerHTML = `<strong>${esc(r.label)} vs ${esc(r.opponent || '-')}</strong>${r.result ? `<span>${esc(r.result)}</span>` : ''}
+      <span><i class="trend-key pts"></i>득점 <b>${r.pts}</b></span><span><i class="trend-key eff"></i>공헌도 <b>${r.eff}</b></span>`;
+    tip.hidden = false;
+    tip.style.left = `${Math.min(78, Math.max(22, (x(i) / W) * 100))}%`;
+  };
+  const hide = () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); };
+  const hitOf = e => (e.target && e.target.closest ? e.target.closest('.trend-hit') : null);
+  svg.addEventListener('pointermove', (e) => { const el = hitOf(e); if (el) show(Number(el.dataset.i)); });
+  svg.addEventListener('pointerdown', (e) => { const el = hitOf(e); if (el) show(Number(el.dataset.i)); });
+  svg.addEventListener('focusin', (e) => { const el = hitOf(e); if (el) show(Number(el.dataset.i)); });
+  svg.addEventListener('pointerleave', hide);
+  svg.addEventListener('focusout', hide);
 }

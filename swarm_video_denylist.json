@@ -1,0 +1,6 @@
+{
+  "_comment": "농구가 아닌 것으로 확인되어 DB에서 지운 유튜브 영상 ID. swarm_video_helper 의 claim/commit 이 이 목록의 영상을 다시 분석·적재하지 않는다.",
+  "youtube_ids": [
+    {"youtube_id": "YfSn3TMQU8A", "reason": "배구 경기(2025 제주특별자치도 협회장배 여중부 결승전 신엄중 vs 오름중) — 구 game_id 6723, 2026-12-24 삭제"}
+  ]
+}

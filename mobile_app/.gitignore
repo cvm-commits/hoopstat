@@ -1,0 +1,42 @@
+# 의존성
+node_modules/
+
+# Android 빌드 산출물
+android/build/
+android/app/build/
+android/.gradle/
+android/.idea/
+android/local.properties
+android/captures/
+android/app/release/
+android/capacitor-cordova-android-plugins/build/
+*.apk
+*.aab
+
+# iOS 빌드 산출물
+ios/App/Pods/
+ios/App/build/
+ios/App/output/
+ios/DerivedData/
+ios/App/App.xcworkspace/xcuserdata/
+ios/App/App.xcodeproj/xcuserdata/
+ios/App/App.xcodeproj/project.xcworkspace/xcuserdata/
+xcuserdata/
+*.ipa
+*.dSYM.zip
+
+# 서명키·비밀값 (절대 커밋 금지)
+*.keystore
+*.jks
+keystore.properties
+*.p12
+*.p8
+*.mobileprovision
+
+# 기타
+.DS_Store
+*.log
+
+# 저장소 루트 .gitignore 가 *.png / *.jpg 를 무시하므로, 앱 아이콘·스플래시는 예외로 커밋한다
+!*.png
+!*.jpg

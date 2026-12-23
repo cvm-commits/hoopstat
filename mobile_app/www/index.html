@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="color-scheme" content="dark">
+<title>HoopStat 훕스탯</title>
+<style>
+  :root { --bg:#0b1220; --card:#131c2e; --line:#22304a; --ink:#f1f5f9; --muted:#94a3b8; --orange:#ff7a1a; --orange-d:#e56508; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; margin:0; }
+  body {
+    background:radial-gradient(120% 80% at 50% 35%, #18263f 0%, var(--bg) 62%);
+    color:var(--ink);
+    font-family:-apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", Roboto, sans-serif;
+    display:flex; align-items:center; justify-content:center;
+    padding:calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+    -webkit-user-select:none; user-select:none;
+  }
+  main { width:100%; max-width:380px; text-align:center; }
+  .logo { width:96px; height:96px; margin:0 auto 18px; display:block; filter:drop-shadow(0 10px 24px rgba(0,0,0,.45)); }
+  .brand { font-size:26px; font-weight:800; letter-spacing:-.4px; margin:0 0 26px; }
+  .brand span { color:var(--orange); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:20px; padding:26px 22px 22px; }
+  .wifi { width:44px; height:44px; margin:0 auto 12px; display:block; color:var(--muted); }
+  h1 { font-size:19px; font-weight:800; margin:0 0 8px; letter-spacing:-.3px; }
+  p { font-size:14.5px; line-height:1.6; color:var(--muted); margin:0; word-break:keep-all; }
+  button {
+    margin-top:22px; width:100%; height:52px; border:0; border-radius:14px;
+    background:var(--orange); color:#fff; font:inherit; font-size:16px; font-weight:800;
+    display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;
+    transition:background .15s ease, transform .08s ease;
+  }
+  button:active { background:var(--orange-d); transform:scale(.985); }
+  button[disabled] { opacity:.75; }
+  .spin { width:18px; height:18px; border:2.5px solid rgba(255,255,255,.35); border-top-color:#fff; border-radius:50%; display:none; animation:spin .8s linear infinite; }
+  button.busy .spin { display:block; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .status { min-height:20px; margin-top:14px; font-size:13px; color:var(--muted); }
+  .status.err { color:#fca5a5; }
+  .status.ok { color:#86efac; }
+  .tips { margin:22px 4px 0; padding:0; list-style:none; text-align:left; font-size:13px; color:var(--muted); line-height:1.9; }
+  .tips li::before { content:"·"; color:var(--orange); font-weight:900; margin-right:8px; }
+</style>
+</head>
+<body>
+<main>
+  <svg class="logo" viewBox="0 0 100 100" aria-hidden="true">
+    <defs>
+      <radialGradient id="g" cx="35%" cy="30%" r="75%">
+        <stop offset="0" stop-color="#ffaa54"/><stop offset=".55" stop-color="#ff7a1a"/><stop offset="1" stop-color="#d65406"/>
+      </radialGradient>
+      <clipPath id="c"><circle cx="50" cy="50" r="46"/></clipPath>
+    </defs>
+    <circle cx="50" cy="50" r="46" fill="url(#g)"/>
+    <g clip-path="url(#c)" fill="none" stroke="#0b1220" stroke-width="2.6">
+      <path d="M50 0v100M0 50h100"/><ellipse cx="-16" cy="50" rx="42" ry="46"/><ellipse cx="116" cy="50" rx="42" ry="46"/>
+    </g>
+    <text x="50" y="50" text-anchor="middle" dominant-baseline="central" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="40" fill="#fff" stroke="#0b1220" stroke-width="5" paint-order="stroke" stroke-linejoin="round">HS</text>
+  </svg>
+  <div class="brand">Hoop<span>Stat</span> 훕스탯</div>
+
+  <section class="card" aria-live="polite">
+    <svg class="wifi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2 8.5a15 15 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 15.5a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1" fill="currentColor"/><path d="M3 3l18 18" stroke="#ff7a1a"/>
+    </svg>
+    <h1>인터넷에 연결되어 있지 않아요</h1>
+    <p>훕스탯의 경기 기록과 선수 스탯을 불러오려면 인터넷 연결이 필요합니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.</p>
+    <button id="retry" type="button"><span class="spin" aria-hidden="true"></span><span id="retry-label">다시 연결</span></button>
+    <div id="status" class="status"></div>
+  </section>
+
+  <ul class="tips">
+    <li>Wi-Fi 또는 모바일 데이터가 켜져 있는지 확인해 주세요</li>
+    <li>비행기 모드가 켜져 있다면 꺼 주세요</li>
+    <li>연결이 돌아오면 자동으로 훕스탯을 다시 엽니다</li>
+  </ul>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var SITE = 'https://hoopstat.web.app';
+  var btn = document.getElementById('retry');
+  var label = document.getElementById('retry-label');
+  var statusEl = document.getElementById('status');
+  var busy = false;
+
+  function setStatus(msg, cls) { statusEl.textContent = msg || ''; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
+  function setBusy(on) {
+    busy = on;
+    btn.disabled = on;
+    btn.classList.toggle('busy', on);
+    label.textContent = on ? '연결 확인 중…' : '다시 연결';
+  }
+  /** 서버에 실제로 닿는지 확인한다(8초 제한). navigator.onLine 은 Wi-Fi만 잡혀도 true 라 믿지 않는다. */
+  function probe() {
+    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 8000);
+    return fetch(SITE + '/manifest.json?_=' + Date.now(), { mode: 'no-cors', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+      .then(function () { clearTimeout(timer); return true; })
+      .catch(function () { clearTimeout(timer); return false; });
+  }
+  function reconnect(auto) {
+    if (busy) return;
+    setBusy(true);
+    setStatus(auto ? '연결이 감지되어 다시 여는 중입니다…' : '');
+    probe().then(function (ok) {
+      if (ok) {
+        setStatus('연결되었습니다. 훕스탯을 여는 중…', 'ok');
+        window.location.replace(SITE + '/');
+        // 이동이 막힌 경우를 대비해 버튼을 되살린다
+        setTimeout(function () { setBusy(false); }, 6000);
+      } else {
+        setBusy(false);
+        setStatus('아직 연결되지 않았어요. 잠시 후 다시 시도해 주세요.', 'err');
+      }
+    });
+  }
+  btn.addEventListener('click', function () { reconnect(false); });
+  // 연결이 돌아오면 자동 복귀 (이벤트가 올 때만 시도하므로 서버 장애 시 무한 반복하지 않는다)
+  window.addEventListener('online', function () { setTimeout(function () { reconnect(true); }, 800); });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && navigator.onLine) setStatus('연결되었다면 “다시 연결”을 눌러 주세요.');
+  });
+})();
+</script>
+<!-- 뒤로가기(두 번 눌러 종료) 등 네이티브 연동. 일반 브라우저에서는 아무 동작도 하지 않는다. -->
+<script src="native-bridge.js"></script>
+</body>
+</html>

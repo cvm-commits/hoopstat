@@ -73,7 +73,7 @@ def _infer_category(title: str, ta: str, tb: str, default_cat: str) -> str:
 def parse_match_meta_clean(item: dict) -> dict | None:
     """유튜브 제목에서 양팀명·대회명·날짜·종별을 오분류 없이 정밀 추출한다."""
     title = item["title"]
-    if any(k in title for k in ("하이라이트", "Highlight", "HIGHLIGHT", "쇼츠", "Shorts", "예고", "배구", "Volleyball", "축구", "Soccer", "풋살", "피구", "킨볼", "졸업식", "드래프트")):
+    if any(k in title for k in ("하이라이트", "Highlight", "HIGHLIGHT", "쇼츠", "Shorts", "예고", "배구", "족구", "발리볼", "Volleyball", "축구", "Soccer", "풋살", "피구", "킨볼", "졸업식", "드래프트")):
         return None
 
     up = item.get("upload_date") or ""
@@ -420,9 +420,16 @@ def analyze_one_game(meta: dict, shared_log: dict, deadline: datetime) -> dict |
 def build_interleaved_queue(done_ids: set[str]) -> list[dict]:
     with open(QUEUE_PATH, encoding="utf-8") as f:
         q = json.load(f)
+    # 농구가 아닌 것으로 확인돼 DB에서 지운 영상(swarm_video_denylist.json)은 다시 큐에 올리지 않는다
+    deny = set()
+    try:
+        with open(os.path.join(REPO, "swarm_video_denylist.json"), encoding="utf-8") as f:
+            deny = {str(d.get("youtube_id") if isinstance(d, dict) else d) for d in (json.load(f).get("youtube_ids") or [])}
+    except Exception:
+        deny = set()
     by_cat = defaultdict(list)
     for x in q:
-        if x["youtube_id"] in done_ids:
+        if x["youtube_id"] in done_ids or x["youtube_id"] in deny:
             continue
         m = parse_match_meta_clean(x)
         if m and 300 <= m["duration"] <= 3600:

@@ -49,236 +49,238 @@ def init_db():
     if os.environ.get("DATABASE_URL", "").strip():
         return
     conn = get_connection()
-    cur = conn.cursor()
+    try:
+        cur = conn.cursor()
 
-    # 1. 팀 정보 테이블 (지역·종별 랭킹용)
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS teams (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            team_name TEXT NOT NULL UNIQUE,
-            region_sido TEXT NOT NULL DEFAULT '경기도',
-            region_sigungu TEXT NOT NULL DEFAULT '미지정',
-            category TEXT NOT NULL DEFAULT '유소년 U11'
-        )
-        """
-    )
-
-    # 2. 경기 정보 테이블
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS games (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tournament TEXT NOT NULL,
-            game_date TEXT NOT NULL,
-            category TEXT NOT NULL,
-            team_a TEXT NOT NULL,
-            team_b TEXT NOT NULL,
-            youtube_url TEXT NOT NULL,
-            youtube_id TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-
-    # 3. 선수 테이블
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS players (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            team_name TEXT NOT NULL,
-            jersey_no TEXT NOT NULL,
-            real_name TEXT DEFAULT '',
-            is_name_public INTEGER DEFAULT 1,
-            UNIQUE(team_name, jersey_no)
-        )
-        """
-    )
-
-    # 4. 스탯 이벤트 테이블
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            game_id INTEGER NOT NULL,
-            player_id INTEGER NOT NULL,
-            event_type TEXT NOT NULL,
-            points INTEGER DEFAULT 0,
-            timestamp_sec INTEGER NOT NULL,
-            memo TEXT DEFAULT '',
-            source TEXT DEFAULT 'AI 자동분석',
-            FOREIGN KEY (game_id) REFERENCES games(id),
-            FOREIGN KEY (player_id) REFERENCES players(id)
-        )
-        """
-    )
-
-    # 5. 학부모·코치 수정 제안 테이블
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS corrections (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_id INTEGER NOT NULL,
-            suggested_jersey_no TEXT NOT NULL,
-            reason TEXT DEFAULT '',
-            status TEXT DEFAULT '대기',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (event_id) REFERENCES events(id)
-        )
-        """
-    )
-
-    # 6. 협회 공식 기록 비교 테이블 (KBA i-리그 등)
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS official_records (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source TEXT NOT NULL,
-            league_name TEXT NOT NULL,
-            stage TEXT NOT NULL,
-            category TEXT NOT NULL,
-            team_name TEXT NOT NULL,
-            jersey_no TEXT NOT NULL,
-            player_name TEXT NOT NULL,
-            games INTEGER DEFAULT 0,
-            pts INTEGER DEFAULT 0,
-            reb INTEGER DEFAULT 0,
-            ast INTEGER DEFAULT 0,
-            stl INTEGER DEFAULT 0,
-            blk INTEGER DEFAULT 0,
-            note TEXT DEFAULT '',
-            source_url TEXT DEFAULT ''
-        )
-        """
-    )
-
-    # 7. 감독·코치 1:1 영상 장면 피드백 테이블
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS coach_feedbacks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_id INTEGER NOT NULL,
-            coach_name TEXT DEFAULT '감독',
-            tag TEXT DEFAULT '👍 굿플레이',
-            comment TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (event_id) REFERENCES events(id)
-        )
-        """
-    )
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS player_affiliations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            player_id INTEGER NOT NULL REFERENCES players(id),
-            team_name TEXT NOT NULL,
-            category TEXT DEFAULT '',
-            status TEXT DEFAULT 'active' CHECK (status IN ('active', 'former', 'hidden')),
-            is_primary INTEGER DEFAULT 0,
-            updated_at TEXT,
-            UNIQUE(player_id, team_name)
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS player_merge_requests (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            primary_player_id INTEGER NOT NULL REFERENCES players(id),
-            secondary_player_id INTEGER NOT NULL REFERENCES players(id),
-            action_type TEXT DEFAULT 'merge' CHECK (action_type IN ('merge', 'transfer')),
-            requester_note TEXT DEFAULT '',
-            status TEXT DEFAULT '대기' CHECK (status IN ('대기', '승인', '거절', '되돌림')),
-            backup_event_ids TEXT DEFAULT '[]',
-            created_at TEXT,
-            processed_at TEXT,
-            backup_affiliations TEXT DEFAULT '{}'
-        )
-    """)
-
-    # games/players/teams 테이블 확장 컬럼 마이그레이션
-    for col_sql in [
-        "ALTER TABLE games ADD COLUMN analysis_status TEXT DEFAULT '완료'",
-        "ALTER TABLE games ADD COLUMN score_a_official INTEGER DEFAULT NULL",
-        "ALTER TABLE games ADD COLUMN score_b_official INTEGER DEFAULT NULL",
-        "ALTER TABLE games ADD COLUMN round_label TEXT DEFAULT ''",
-        "ALTER TABLE games ADD COLUMN host_region TEXT DEFAULT ''",
-        "ALTER TABLE games ADD COLUMN scoresheet_path TEXT DEFAULT ''",
-        "ALTER TABLE games ADD COLUMN scoresheet_memo TEXT DEFAULT ''",
-        "ALTER TABLE games ADD COLUMN submitted_by TEXT DEFAULT ''",
-        "ALTER TABLE players ADD COLUMN birth_year INTEGER DEFAULT NULL",
-        "ALTER TABLE events ADD COLUMN original_player_id INTEGER REFERENCES players(id)",
-        "ALTER TABLE teams ADD COLUMN team_type TEXT DEFAULT '유소년클럽'",
-        "ALTER TABLE teams ADD COLUMN gender TEXT DEFAULT '혼성'",
-        "ALTER TABLE teams ADD COLUMN address TEXT DEFAULT ''",
-        "ALTER TABLE teams ADD COLUMN lat REAL DEFAULT NULL",
-        "ALTER TABLE teams ADD COLUMN lng REAL DEFAULT NULL",
-        "ALTER TABLE teams ADD COLUMN inquiry_info TEXT DEFAULT ''",
-        # 운영(PostgreSQL) 스키마·개별 수집 스크립트에만 있던 컬럼: 새로 만든 로컬/테스트 SQLite에서도
-        # 선수 요약·경기 일지 쿼리가 그대로 돌도록 맞춘다(이미 있으면 아래 except로 건너뜀).
-        "ALTER TABLE players ADD COLUMN home_category TEXT DEFAULT ''",
-        "ALTER TABLE players ADD COLUMN age_confidence TEXT DEFAULT ''",
-        "ALTER TABLE players ADD COLUMN kbl_player_no INTEGER DEFAULT NULL",
-        "ALTER TABLE players ADD COLUMN height_cm INTEGER DEFAULT NULL",
-        "ALTER TABLE players ADD COLUMN position_name TEXT DEFAULT ''",
-        "ALTER TABLE players ADD COLUMN profile_source TEXT DEFAULT ''",
-        "ALTER TABLE games ADD COLUMN video_link_type TEXT DEFAULT ''",
-        "ALTER TABLE games ADD COLUMN video_start_sec INTEGER DEFAULT 0",
-    ]:
-        try:
-            cur.execute(col_sql)
-        except sqlite3.OperationalError:
-            pass
-
-    # 기본 팀 지역/종별 시드 (없으면 자동 등록)
-    default_teams = [
-        ("양주 삼성", "경기도", "양주시", "유소년 U10"),
-        ("부산 더그릿", "부산광역시", "해운대구", "유소년 U10"),
-    ]
-    for tname, sido, sigungu, cat in default_teams:
+        # 1. 팀 정보 테이블 (지역·종별 랭킹용)
         cur.execute(
-            "INSERT OR IGNORE INTO teams (team_name, region_sido, region_sigungu, category) VALUES (?, ?, ?, ?)",
-            (tname, sido, sigungu, cat),
+            """
+            CREATE TABLE IF NOT EXISTS teams (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                team_name TEXT NOT NULL UNIQUE,
+                region_sido TEXT NOT NULL DEFAULT '경기도',
+                region_sigungu TEXT NOT NULL DEFAULT '미지정',
+                category TEXT NOT NULL DEFAULT '유소년 U11'
+            )
+            """
         )
 
-    # 8. 1경기 다중 영상 (멀티앵글 & 화질 업그레이드 백업 보존) 테이블
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS game_videos (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            game_id INTEGER NOT NULL,
-            youtube_url TEXT NOT NULL,
-            youtube_id TEXT NOT NULL,
-            camera_angle TEXT NOT NULL DEFAULT '중앙 풀코트',
-            quality_score INTEGER NOT NULL DEFAULT 720,
-            time_offset_sec INTEGER NOT NULL DEFAULT 0,
-            best_for_team TEXT DEFAULT '전체',
-            best_for_half TEXT DEFAULT '전체',
-            is_primary INTEGER NOT NULL DEFAULT 1,
-            source_type TEXT DEFAULT '유튜브링크',
-            uploader_name TEXT DEFAULT '',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (game_id) REFERENCES games(id)
+        # 2. 경기 정보 테이블
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS games (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tournament TEXT NOT NULL,
+                game_date TEXT NOT NULL,
+                category TEXT NOT NULL,
+                team_a TEXT NOT NULL,
+                team_b TEXT NOT NULL,
+                youtube_url TEXT NOT NULL,
+                youtube_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
         )
-        """
-    )
 
-    # 기존 games에 등록된 기본 영상을 game_videos로 1회 자동 동기화
-    cur.execute(
-        """
-        INSERT INTO game_videos (
-            game_id, youtube_url, youtube_id, camera_angle, quality_score,
-            time_offset_sec, best_for_team, best_for_half, is_primary, source_type, created_at
+        # 3. 선수 테이블
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS players (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                team_name TEXT NOT NULL,
+                jersey_no TEXT NOT NULL,
+                real_name TEXT DEFAULT '',
+                is_name_public INTEGER DEFAULT 1,
+                UNIQUE(team_name, jersey_no)
+            )
+            """
         )
-        SELECT
-            g.id, g.youtube_url, g.youtube_id, '중앙 풀코트', 720,
-            0, '전체', '전체', 1, '유튜브링크', COALESCE(g.created_at, datetime('now'))
-        FROM games g
-        WHERE g.youtube_id IS NOT NULL AND g.youtube_id != ''
-          AND NOT EXISTS (SELECT 1 FROM game_videos gv WHERE gv.game_id = g.id)
-        """
-    )
 
-    conn.commit()
-    conn.close()
+        # 4. 스탯 이벤트 테이블
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL,
+                player_id INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                points INTEGER DEFAULT 0,
+                timestamp_sec INTEGER NOT NULL,
+                memo TEXT DEFAULT '',
+                source TEXT DEFAULT 'AI 자동분석',
+                FOREIGN KEY (game_id) REFERENCES games(id),
+                FOREIGN KEY (player_id) REFERENCES players(id)
+            )
+            """
+        )
+
+        # 5. 학부모·코치 수정 제안 테이블
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS corrections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id INTEGER NOT NULL,
+                suggested_jersey_no TEXT NOT NULL,
+                reason TEXT DEFAULT '',
+                status TEXT DEFAULT '대기',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (event_id) REFERENCES events(id)
+            )
+            """
+        )
+
+        # 6. 협회 공식 기록 비교 테이블 (KBA i-리그 등)
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS official_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                league_name TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                category TEXT NOT NULL,
+                team_name TEXT NOT NULL,
+                jersey_no TEXT NOT NULL,
+                player_name TEXT NOT NULL,
+                games INTEGER DEFAULT 0,
+                pts INTEGER DEFAULT 0,
+                reb INTEGER DEFAULT 0,
+                ast INTEGER DEFAULT 0,
+                stl INTEGER DEFAULT 0,
+                blk INTEGER DEFAULT 0,
+                note TEXT DEFAULT '',
+                source_url TEXT DEFAULT ''
+            )
+            """
+        )
+
+        # 7. 감독·코치 1:1 영상 장면 피드백 테이블
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS coach_feedbacks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id INTEGER NOT NULL,
+                coach_name TEXT DEFAULT '감독',
+                tag TEXT DEFAULT '👍 굿플레이',
+                comment TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (event_id) REFERENCES events(id)
+            )
+            """
+        )
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS player_affiliations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                player_id INTEGER NOT NULL REFERENCES players(id),
+                team_name TEXT NOT NULL,
+                category TEXT DEFAULT '',
+                status TEXT DEFAULT 'active' CHECK (status IN ('active', 'former', 'hidden')),
+                is_primary INTEGER DEFAULT 0,
+                updated_at TEXT,
+                UNIQUE(player_id, team_name)
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS player_merge_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                primary_player_id INTEGER NOT NULL REFERENCES players(id),
+                secondary_player_id INTEGER NOT NULL REFERENCES players(id),
+                action_type TEXT DEFAULT 'merge' CHECK (action_type IN ('merge', 'transfer')),
+                requester_note TEXT DEFAULT '',
+                status TEXT DEFAULT '대기' CHECK (status IN ('대기', '승인', '거절', '되돌림')),
+                backup_event_ids TEXT DEFAULT '[]',
+                created_at TEXT,
+                processed_at TEXT,
+                backup_affiliations TEXT DEFAULT '{}'
+            )
+        """)
+
+        # games/players/teams 테이블 확장 컬럼 마이그레이션
+        for col_sql in [
+            "ALTER TABLE games ADD COLUMN analysis_status TEXT DEFAULT '완료'",
+            "ALTER TABLE games ADD COLUMN score_a_official INTEGER DEFAULT NULL",
+            "ALTER TABLE games ADD COLUMN score_b_official INTEGER DEFAULT NULL",
+            "ALTER TABLE games ADD COLUMN round_label TEXT DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN host_region TEXT DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN scoresheet_path TEXT DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN scoresheet_memo TEXT DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN submitted_by TEXT DEFAULT ''",
+            "ALTER TABLE players ADD COLUMN birth_year INTEGER DEFAULT NULL",
+            "ALTER TABLE events ADD COLUMN original_player_id INTEGER REFERENCES players(id)",
+            "ALTER TABLE teams ADD COLUMN team_type TEXT DEFAULT '유소년클럽'",
+            "ALTER TABLE teams ADD COLUMN gender TEXT DEFAULT '혼성'",
+            "ALTER TABLE teams ADD COLUMN address TEXT DEFAULT ''",
+            "ALTER TABLE teams ADD COLUMN lat REAL DEFAULT NULL",
+            "ALTER TABLE teams ADD COLUMN lng REAL DEFAULT NULL",
+            "ALTER TABLE teams ADD COLUMN inquiry_info TEXT DEFAULT ''",
+            # 운영(PostgreSQL) 스키마·개별 수집 스크립트에만 있던 컬럼: 새로 만든 로컬/테스트 SQLite에서도
+            # 선수 요약·경기 일지 쿼리가 그대로 돌도록 맞춘다(이미 있으면 아래 except로 건너뜀).
+            "ALTER TABLE players ADD COLUMN home_category TEXT DEFAULT ''",
+            "ALTER TABLE players ADD COLUMN age_confidence TEXT DEFAULT ''",
+            "ALTER TABLE players ADD COLUMN kbl_player_no INTEGER DEFAULT NULL",
+            "ALTER TABLE players ADD COLUMN height_cm INTEGER DEFAULT NULL",
+            "ALTER TABLE players ADD COLUMN position_name TEXT DEFAULT ''",
+            "ALTER TABLE players ADD COLUMN profile_source TEXT DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN video_link_type TEXT DEFAULT ''",
+            "ALTER TABLE games ADD COLUMN video_start_sec INTEGER DEFAULT 0",
+        ]:
+            try:
+                cur.execute(col_sql)
+            except sqlite3.OperationalError:
+                pass
+
+        # 기본 팀 지역/종별 시드 (없으면 자동 등록)
+        default_teams = [
+            ("양주 삼성", "경기도", "양주시", "유소년 U10"),
+            ("부산 더그릿", "부산광역시", "해운대구", "유소년 U10"),
+        ]
+        for tname, sido, sigungu, cat in default_teams:
+            cur.execute(
+                "INSERT OR IGNORE INTO teams (team_name, region_sido, region_sigungu, category) VALUES (?, ?, ?, ?)",
+                (tname, sido, sigungu, cat),
+            )
+
+        # 8. 1경기 다중 영상 (멀티앵글 & 화질 업그레이드 백업 보존) 테이블
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS game_videos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL,
+                youtube_url TEXT NOT NULL,
+                youtube_id TEXT NOT NULL,
+                camera_angle TEXT NOT NULL DEFAULT '중앙 풀코트',
+                quality_score INTEGER NOT NULL DEFAULT 720,
+                time_offset_sec INTEGER NOT NULL DEFAULT 0,
+                best_for_team TEXT DEFAULT '전체',
+                best_for_half TEXT DEFAULT '전체',
+                is_primary INTEGER NOT NULL DEFAULT 1,
+                source_type TEXT DEFAULT '유튜브링크',
+                uploader_name TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (game_id) REFERENCES games(id)
+            )
+            """
+        )
+
+        # 기존 games에 등록된 기본 영상을 game_videos로 1회 자동 동기화
+        cur.execute(
+            """
+            INSERT INTO game_videos (
+                game_id, youtube_url, youtube_id, camera_angle, quality_score,
+                time_offset_sec, best_for_team, best_for_half, is_primary, source_type, created_at
+            )
+            SELECT
+                g.id, g.youtube_url, g.youtube_id, '중앙 풀코트', 720,
+                0, '전체', '전체', 1, '유튜브링크', COALESCE(g.created_at, datetime('now'))
+            FROM games g
+            WHERE g.youtube_id IS NOT NULL AND g.youtube_id != ''
+              AND NOT EXISTS (SELECT 1 FROM game_videos gv WHERE gv.game_id = g.id)
+            """
+        )
+
+        conn.commit()
+    finally:
+        conn.close()
 
 
 class PlayerMergeConflict(ValueError):
@@ -607,56 +609,64 @@ def format_mmss(sec: int) -> str:
 def upsert_team(team_name: str, region_sido: str, region_sigungu: str, category: str):
     """팀 지역·종별 정보를 등록하거나 업데이트한다."""
     conn = get_connection()
-    conn.execute(
-        """
-        INSERT INTO teams (team_name, region_sido, region_sigungu, category)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(team_name) DO UPDATE SET
-            region_sido = excluded.region_sido,
-            region_sigungu = excluded.region_sigungu,
-            category = excluded.category
-        """,
-        (team_name.strip(), region_sido.strip(), region_sigungu.strip(), category.strip()),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """
+            INSERT INTO teams (team_name, region_sido, region_sigungu, category)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(team_name) DO UPDATE SET
+                region_sido = excluded.region_sido,
+                region_sigungu = excluded.region_sigungu,
+                category = excluded.category
+            """,
+            (team_name.strip(), region_sido.strip(), region_sigungu.strip(), category.strip()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_or_create_player(team_name: str, jersey_no: str, real_name: str = "") -> int:
     """팀명+등번호로 선수를 찾고, 없으면 새로 만든다."""
     conn = get_connection()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT id FROM players WHERE team_name = ? AND jersey_no = ?",
-        (team_name.strip(), str(jersey_no).strip()),
-    )
-    row = cur.fetchone()
-    if row:
-        pid = row["id"]
-    else:
+    try:
+        cur = conn.cursor()
         cur.execute(
-            "INSERT INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, 0)",
-            (team_name.strip(), str(jersey_no).strip(), real_name.strip()),
+            "SELECT id FROM players WHERE team_name = ? AND jersey_no = ?",
+            (team_name.strip(), str(jersey_no).strip()),
         )
-        pid = cur.lastrowid
-        conn.commit()
-    conn.close()
+        row = cur.fetchone()
+        if row:
+            pid = row["id"]
+        else:
+            cur.execute(
+                "INSERT INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, 0)",
+                (team_name.strip(), str(jersey_no).strip(), real_name.strip()),
+            )
+            pid = cur.lastrowid
+            conn.commit()
+    finally:
+        conn.close()
     return pid
 
 
 def get_all_games():
     """등록된 모든 경기 목록을 최신순으로 반환한다."""
     conn = get_connection()
-    rows = conn.execute("SELECT * FROM games ORDER BY game_date DESC, id DESC").fetchall()
-    conn.close()
+    try:
+        rows = conn.execute("SELECT * FROM games ORDER BY game_date DESC, id DESC").fetchall()
+    finally:
+        conn.close()
     return [dict(r) for r in rows]
 
 
 def get_all_teams():
     """등록된 팀 메타데이터(지역/종별/유형/좌표 포함) 목록을 반환한다."""
     conn = get_connection()
-    rows = conn.execute("SELECT * FROM teams ORDER BY region_sido, region_sigungu, team_name").fetchall()
-    conn.close()
+    try:
+        rows = conn.execute("SELECT * FROM teams ORDER BY region_sido, region_sigungu, team_name").fetchall()
+    finally:
+        conn.close()
     return [dict(r) for r in rows]
 
 
@@ -846,10 +856,12 @@ def sort_categories(categories) -> list:
 def get_available_seasons():
     """DB에 등록된 시즌(연도) 목록을 최신순으로 반환한다."""
     conn = get_connection()
-    rows = conn.execute(
-        "SELECT DISTINCT substr(game_date, 1, 4) AS yr FROM games WHERE length(game_date) >= 4 ORDER BY yr DESC"
-    ).fetchall()
-    conn.close()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT substr(game_date, 1, 4) AS yr FROM games WHERE length(game_date) >= 4 ORDER BY yr DESC"
+        ).fetchall()
+    finally:
+        conn.close()
     return ["전체"] + [r["yr"] for r in rows if r["yr"]]
 
 
@@ -872,97 +884,99 @@ def get_player_stats_summary(
     """선수별 통산·평균 스탯 요약 표를 조건·정렬(시즌·경기종별 포함)에 맞춰 반환한다.
     date_from/date_to('YYYY-MM-DD', 양끝 포함)를 주면 그 기간의 경기만 집계한다(최근 30일 순위용)."""
     conn = get_connection()
-    where_clauses = []
-    params = []
-    if date_from:
-        where_clauses.append("substr(g.game_date, 1, 10) >= ?")
-        params.append(date_from)
-    if date_to:
-        where_clauses.append("substr(g.game_date, 1, 10) <= ?")
-        params.append(date_to)
-    if season_filter != "전체":
-        where_clauses.append("substr(g.game_date, 1, 4) = ?")
-        params.append(season_filter)
-    if game_category_filter and game_category_filter != "전체":
-        where_clauses.append("g.category = ?")
-        params.append(game_category_filter)
+    try:
+        where_clauses = []
+        params = []
+        if date_from:
+            where_clauses.append("substr(g.game_date, 1, 10) >= ?")
+            params.append(date_from)
+        if date_to:
+            where_clauses.append("substr(g.game_date, 1, 10) <= ?")
+            params.append(date_to)
+        if season_filter != "전체":
+            where_clauses.append("substr(g.game_date, 1, 4) = ?")
+            params.append(season_filter)
+        if game_category_filter and game_category_filter != "전체":
+            where_clauses.append("g.category = ?")
+            params.append(game_category_filter)
 
-    if where_clauses:
-        cond_sql = " AND ".join(where_clauses)
-        query = f"""
-            SELECT
-                p.id AS player_id,
-                p.team_name,
-                p.jersey_no,
-                COALESCE(p.real_name, '') AS real_name,
-                p.is_name_public,
-                p.birth_year,
-                COALESCE(p.age_confidence, '') AS age_confidence,
-                COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
-                COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
-                COALESCE(NULLIF(p.home_category, ''), NULLIF(MAX(t.category), ''), MAX(g.category), '유소년 U12') AS category,
-                COUNT(DISTINCT g.id) AS games_played,
-                COALESCE(SUM(e.points), 0) AS total_pts,
-                SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
-                SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
-                SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
-                SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
-                SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
-                SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-                SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
-                SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
-                SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
-                SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
-                SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
-                SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
-                SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
-                SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
-            FROM players p
-            LEFT JOIN teams t ON p.team_name = t.team_name
-            JOIN events e ON p.id = e.player_id
-            JOIN games g ON e.game_id = g.id AND {cond_sql}
-            GROUP BY p.id
-        """
-        rows = [dict(r) for r in conn.execute(query, params).fetchall()]
-    else:
-        query = """
-            SELECT
-                p.id AS player_id,
-                p.team_name,
-                p.jersey_no,
-                COALESCE(p.real_name, '') AS real_name,
-                p.is_name_public,
-                p.birth_year,
-                COALESCE(p.age_confidence, '') AS age_confidence,
-                COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
-                COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
-                COALESCE(NULLIF(p.home_category, ''), NULLIF(MAX(t.category), ''), MAX(g.category), '유소년 U12') AS category,
-                COUNT(DISTINCT e.game_id) AS games_played,
-                COALESCE(SUM(e.points), 0) AS total_pts,
-                SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
-                SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
-                SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
-                SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
-                SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
-                SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-                SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
-                SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
-                SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
-                SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
-                SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
-                SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
-                SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
-                SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
-            FROM players p
-            LEFT JOIN teams t ON p.team_name = t.team_name
-            LEFT JOIN events e ON p.id = e.player_id
-            LEFT JOIN games g ON e.game_id = g.id
-            GROUP BY p.id
-        """
-        rows = [dict(r) for r in conn.execute(query).fetchall()]
-    conn.close()
+        if where_clauses:
+            cond_sql = " AND ".join(where_clauses)
+            query = f"""
+                SELECT
+                    p.id AS player_id,
+                    p.team_name,
+                    p.jersey_no,
+                    COALESCE(p.real_name, '') AS real_name,
+                    p.is_name_public,
+                    p.birth_year,
+                    COALESCE(p.age_confidence, '') AS age_confidence,
+                    COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
+                    COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
+                    COALESCE(NULLIF(p.home_category, ''), NULLIF(MAX(t.category), ''), MAX(g.category), '유소년 U12') AS category,
+                    COUNT(DISTINCT g.id) AS games_played,
+                    COALESCE(SUM(e.points), 0) AS total_pts,
+                    SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
+                    SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
+                    SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
+                    SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
+                    SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
+                    SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
+                    SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+                    SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
+                    SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
+                    SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
+                    SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
+                    SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
+                    SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
+                    SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
+                    SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
+                FROM players p
+                LEFT JOIN teams t ON p.team_name = t.team_name
+                JOIN events e ON p.id = e.player_id
+                JOIN games g ON e.game_id = g.id AND {cond_sql}
+                GROUP BY p.id
+            """
+            rows = [dict(r) for r in conn.execute(query, params).fetchall()]
+        else:
+            query = """
+                SELECT
+                    p.id AS player_id,
+                    p.team_name,
+                    p.jersey_no,
+                    COALESCE(p.real_name, '') AS real_name,
+                    p.is_name_public,
+                    p.birth_year,
+                    COALESCE(p.age_confidence, '') AS age_confidence,
+                    COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
+                    COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
+                    COALESCE(NULLIF(p.home_category, ''), NULLIF(MAX(t.category), ''), MAX(g.category), '유소년 U12') AS category,
+                    COUNT(DISTINCT e.game_id) AS games_played,
+                    COALESCE(SUM(e.points), 0) AS total_pts,
+                    SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
+                    SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
+                    SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
+                    SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
+                    SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
+                    SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
+                    SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+                    SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
+                    SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
+                    SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
+                    SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
+                    SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
+                    SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
+                    SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
+                    SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
+                FROM players p
+                LEFT JOIN teams t ON p.team_name = t.team_name
+                LEFT JOIN events e ON p.id = e.player_id
+                LEFT JOIN games g ON e.game_id = g.id
+                GROUP BY p.id
+            """
+            rows = [dict(r) for r in conn.execute(query).fetchall()]
+    finally:
+        conn.close()
 
     filtered = []
     for r in rows:
@@ -1062,13 +1076,15 @@ def get_player_stats_summary(
 def get_tournaments_summary():
     """등록된 대회 목록을 날짜 최신순으로 요약 반환한다."""
     conn = get_connection()
-    games = [dict(r) for r in conn.execute("SELECT * FROM games ORDER BY game_date DESC, id DESC").fetchall()]
-    teams_meta = {r["team_name"]: dict(r) for r in conn.execute("SELECT * FROM teams").fetchall()}
-    ev_cnt = {
-        r["game_id"]: r["cnt"]
-        for r in conn.execute("SELECT game_id, COUNT(*) AS cnt FROM events GROUP BY game_id").fetchall()
-    }
-    conn.close()
+    try:
+        games = [dict(r) for r in conn.execute("SELECT * FROM games ORDER BY game_date DESC, id DESC").fetchall()]
+        teams_meta = {r["team_name"]: dict(r) for r in conn.execute("SELECT * FROM teams").fetchall()}
+        ev_cnt = {
+            r["game_id"]: r["cnt"]
+            for r in conn.execute("SELECT game_id, COUNT(*) AS cnt FROM events GROUP BY game_id").fetchall()
+        }
+    finally:
+        conn.close()
 
     t_map = {}
     for g in games:
@@ -1114,21 +1130,23 @@ def get_tournaments_summary():
 def get_games_by_tournament(tournament_name: str):
     """특정 대회에 속한 경기 일정·결과(양 팀 스코어 포함)를 반환한다."""
     conn = get_connection()
-    games = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM games WHERE tournament = ? ORDER BY game_date ASC, id ASC",
-            (tournament_name,),
+    try:
+        games = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM games WHERE tournament = ? ORDER BY game_date ASC, id ASC",
+                (tournament_name,),
+            ).fetchall()
+        ]
+        pts_rows = conn.execute(
+            """
+            SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts, COUNT(e.id) AS ev_cnt
+            FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            GROUP BY e.game_id, p.team_name
+            """
         ).fetchall()
-    ]
-    pts_rows = conn.execute(
-        """
-        SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts, COUNT(e.id) AS ev_cnt
-        FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        GROUP BY e.game_id, p.team_name
-        """
-    ).fetchall()
-    conn.close()
+    finally:
+        conn.close()
 
     score_map = {(r["game_id"], r["team_name"]): (r["pts"], r["ev_cnt"]) for r in pts_rows}
     for g in games:
@@ -1171,30 +1189,32 @@ def resolve_display_score(ev_a, ev_b, official_a, official_b):
 def get_filtered_games(sido: str = "전체", category: str = "전체", query: str = "", date_str: str = None):
     """지역(시·도)·종별·팀명/선수명/대회명 검색·날짜 조건으로 전체 경기를 필터링해 최신순 반환한다."""
     conn = get_connection()
-    games = [
-        dict(r)
-        for r in conn.execute("SELECT * FROM games ORDER BY game_date DESC, id DESC").fetchall()
-    ]
-    teams_meta = {r["team_name"]: dict(r) for r in conn.execute("SELECT * FROM teams").fetchall()}
-    pts_rows = conn.execute(
-        """
-        SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts, COUNT(e.id) AS ev_cnt
-        FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        GROUP BY e.game_id, p.team_name
-        """
-    ).fetchall()
-    # 각 경기에 출전(또는 소속팀에 등록)된 선수명·등번호 매핑 (공개 선수만 실명 검색 허용)
-    game_players_rows = conn.execute(
-        """
-        SELECT DISTINCT e.game_id, p.real_name, p.jersey_no, p.is_name_public
-        FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        WHERE p.jersey_no NOT IN ('미상', '벤치')
-        """
-    ).fetchall()
-    team_players_rows = conn.execute(
-        "SELECT team_name, real_name, jersey_no, is_name_public FROM players WHERE jersey_no NOT IN ('미상', '벤치')"
-    ).fetchall()
-    conn.close()
+    try:
+        games = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM games ORDER BY game_date DESC, id DESC").fetchall()
+        ]
+        teams_meta = {r["team_name"]: dict(r) for r in conn.execute("SELECT * FROM teams").fetchall()}
+        pts_rows = conn.execute(
+            """
+            SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts, COUNT(e.id) AS ev_cnt
+            FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            GROUP BY e.game_id, p.team_name
+            """
+        ).fetchall()
+        # 각 경기에 출전(또는 소속팀에 등록)된 선수명·등번호 매핑 (공개 선수만 실명 검색 허용)
+        game_players_rows = conn.execute(
+            """
+            SELECT DISTINCT e.game_id, p.real_name, p.jersey_no, p.is_name_public
+            FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            WHERE p.jersey_no NOT IN ('미상', '벤치')
+            """
+        ).fetchall()
+        team_players_rows = conn.execute(
+            "SELECT team_name, real_name, jersey_no, is_name_public FROM players WHERE jersey_no NOT IN ('미상', '벤치')"
+        ).fetchall()
+    finally:
+        conn.close()
 
     score_map = {(r["game_id"], r["team_name"]): (r["pts"], r["ev_cnt"]) for r in pts_rows}
     g_player_map = {}
@@ -1274,48 +1294,49 @@ def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: 
       올려치기 출전 선수(예: U10 선수가 U12 경기에 실제 출전)는 이벤트 존재 기준으로 100% 보존한다.
     """
     conn = get_connection()
-    game = conn.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone()
-    if not game:
+    try:
+        game = conn.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not game:
+            return None, []
+        game = dict(game)
+        g_cat = game.get("category") or "유소년 U12"
+        rows = conn.execute(
+            """
+            SELECT
+                e.player_id AS player_id,
+                p.team_name,
+                p.jersey_no,
+                COALESCE(p.real_name, '') AS real_name,
+                p.is_name_public,
+                COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
+                COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
+                1 AS games_played,
+                COALESCE(SUM(e.points), 0) AS total_pts,
+                SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
+                SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
+                SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
+                SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
+                SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
+                SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
+                SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+                SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
+                SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
+                SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
+                SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
+                SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
+                SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
+                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
+                SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
+            FROM events e
+            JOIN players p ON p.id = COALESCE(e.original_player_id, e.player_id)
+            LEFT JOIN teams t ON p.team_name = t.team_name
+            WHERE e.game_id = ? AND p.team_name IN (?, ?)
+            GROUP BY p.id, e.player_id
+            """,
+            (game_id, game["team_a"], game["team_b"]),
+        ).fetchall()
+    finally:
         conn.close()
-        return None, []
-    game = dict(game)
-    g_cat = game.get("category") or "유소년 U12"
-    rows = conn.execute(
-        """
-        SELECT
-            e.player_id AS player_id,
-            p.team_name,
-            p.jersey_no,
-            COALESCE(p.real_name, '') AS real_name,
-            p.is_name_public,
-            COALESCE(MAX(t.region_sido), '미지정') AS region_sido,
-            COALESCE(MAX(t.region_sigungu), '미지정') AS region_sigungu,
-            1 AS games_played,
-            COALESCE(SUM(e.points), 0) AS total_pts,
-            SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
-            SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
-            SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
-            SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
-            SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
-            SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-            SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
-            SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
-            SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
-            SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
-            SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
-            SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
-            SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-            SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd,
-            SUM(CASE WHEN e.timestamp_sec > 0 THEN 1 ELSE 0 END) AS video_ev_cnt
-        FROM events e
-        JOIN players p ON p.id = COALESCE(e.original_player_id, e.player_id)
-        LEFT JOIN teams t ON p.team_name = t.team_name
-        WHERE e.game_id = ? AND p.team_name IN (?, ?)
-        GROUP BY p.id, e.player_id
-        """,
-        (game_id, game["team_a"], game["team_b"]),
-    ).fetchall()
-    conn.close()
 
     out = []
     for row in rows:
@@ -1377,29 +1398,31 @@ def get_team_rankings(
 ):
     """팀별 순위(경기수, 승/패, 평균득점, 리바운드, 어시스트, 스틸)를 집계한다."""
     conn = get_connection()
-    games = [dict(r) for r in conn.execute("SELECT * FROM games").fetchall()]
-    teams_meta = {
-        r["team_name"]: dict(r)
-        for r in conn.execute("SELECT * FROM teams").fetchall()
-    }
+    try:
+        games = [dict(r) for r in conn.execute("SELECT * FROM games").fetchall()]
+        teams_meta = {
+            r["team_name"]: dict(r)
+            for r in conn.execute("SELECT * FROM teams").fetchall()
+        }
 
-    # 경기별·팀별 득점 및 스탯 집계
-    stats_rows = conn.execute(
-        """
-        SELECT
-            e.game_id,
-            p.team_name,
-            COALESCE(SUM(e.points), 0) AS pts,
-            SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
-            SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
-            SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
-            SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3
-        FROM events e
-        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        GROUP BY e.game_id, p.team_name
-        """
-    ).fetchall()
-    conn.close()
+        # 경기별·팀별 득점 및 스탯 집계
+        stats_rows = conn.execute(
+            """
+            SELECT
+                e.game_id,
+                p.team_name,
+                COALESCE(SUM(e.points), 0) AS pts,
+                SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+                SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
+                SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
+                SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3
+            FROM events e
+            JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            GROUP BY e.game_id, p.team_name
+            """
+        ).fetchall()
+    finally:
+        conn.close()
 
     game_team_stats = {}
     for r in stats_rows:
@@ -1577,72 +1600,75 @@ def get_region_rankings(
 def get_player_events(player_id: int):
     """특정 선수의 모든 스탯 이벤트(유튜브 링크 포함)를 반환한다."""
     conn = get_connection()
-    rows = conn.execute(
-        """
-        SELECT
-            e.*,
-            g.tournament, g.game_date, g.category, g.team_a, g.team_b, g.youtube_id, g.youtube_url,
-            p.team_name, p.jersey_no, COALESCE(p.real_name, '') AS real_name, p.is_name_public
-        FROM events e
-        JOIN games g ON e.game_id = g.id
-        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        WHERE e.player_id = ?
-        ORDER BY g.game_date DESC, e.timestamp_sec ASC
-        """,
-        (player_id,),
-    ).fetchall()
-    conn.close()
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                e.*,
+                g.tournament, g.game_date, g.category, g.team_a, g.team_b, g.youtube_id, g.youtube_url,
+                p.team_name, p.jersey_no, COALESCE(p.real_name, '') AS real_name, p.is_name_public
+            FROM events e
+            JOIN games g ON e.game_id = g.id
+            JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            WHERE e.player_id = ?
+            ORDER BY g.game_date DESC, e.timestamp_sec ASC
+            """,
+            (player_id,),
+        ).fetchall()
+    finally:
+        conn.close()
     return [dict(r) for r in rows]
 
 
 def get_player_season_history(player_id: int):
     """선수의 시즌(연도)·종별(U10→U11→U12...) 성장 이력 스탯을 시간순으로 반환한다."""
     conn = get_connection()
-    p_row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
-    if not p_row:
+    try:
+        p_row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+        if not p_row:
+            return []
+        p_info = dict(p_row)
+        real_name = (p_info.get("real_name") or "").strip()
+
+        # 상단 요약·경기일지·샷차트가 모두 동일한 단일 player_id 기준으로 일치하도록 통일
+        # (승인된 병합은 merge_requests가 events.player_id를 이미 통합함)
+        pids = [player_id]
+
+        placeholders = ",".join("?" for _ in pids)
+        rows = conn.execute(
+            f"""
+            SELECT
+                substr(g.game_date, 1, 4) AS season_year,
+                g.category AS category,
+                p.team_name AS team_name,
+                MAX(p.jersey_no) AS jersey_no,
+                COUNT(DISTINCT g.id) AS games_played,
+                COALESCE(SUM(e.points), 0) AS total_pts,
+                SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
+                SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
+                SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
+                SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
+                SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
+                SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
+                SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+                SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
+                SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
+                SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
+                SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
+                SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
+                SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
+                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
+            FROM events e
+            JOIN games g ON e.game_id = g.id
+            JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            WHERE e.player_id IN ({placeholders})
+            GROUP BY substr(g.game_date, 1, 4), g.category, p.team_name
+            ORDER BY season_year DESC, g.category DESC
+            """,
+            pids,
+        ).fetchall()
+    finally:
         conn.close()
-        return []
-    p_info = dict(p_row)
-    real_name = (p_info.get("real_name") or "").strip()
-
-    # 상단 요약·경기일지·샷차트가 모두 동일한 단일 player_id 기준으로 일치하도록 통일
-    # (승인된 병합은 merge_requests가 events.player_id를 이미 통합함)
-    pids = [player_id]
-
-    placeholders = ",".join("?" for _ in pids)
-    rows = conn.execute(
-        f"""
-        SELECT
-            substr(g.game_date, 1, 4) AS season_year,
-            g.category AS category,
-            p.team_name AS team_name,
-            MAX(p.jersey_no) AS jersey_no,
-            COUNT(DISTINCT g.id) AS games_played,
-            COALESCE(SUM(e.points), 0) AS total_pts,
-            SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
-            SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
-            SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
-            SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
-            SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
-            SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-            SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
-            SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
-            SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
-            SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
-            SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
-            SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
-            SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-            SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
-        FROM events e
-        JOIN games g ON e.game_id = g.id
-        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        WHERE e.player_id IN ({placeholders})
-        GROUP BY substr(g.game_date, 1, 4), g.category, p.team_name
-        ORDER BY season_year DESC, g.category DESC
-        """,
-        pids,
-    ).fetchall()
-    conn.close()
 
     out = []
     for row in rows:
@@ -1661,74 +1687,75 @@ def get_player_season_history(player_id: int):
 def get_player_game_log(player_id: int):
     """특정 선수의 경기별 기록지(Game Log)를 최신순으로 반환한다."""
     conn = get_connection()
-    p_row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
-    if not p_row:
-        conn.close()
-        return []
-    p_info = dict(p_row)
-    real_name = (p_info.get("real_name") or "").strip()
+    try:
+        p_row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+        if not p_row:
+            return []
+        p_info = dict(p_row)
+        real_name = (p_info.get("real_name") or "").strip()
 
-    # 상단 요약(games_played)과 하단 경기별 기록지(game_log)가 항상 100% 일치하도록 동일 player_id 기준 사용
-    pids = [player_id]
+        # 상단 요약(games_played)과 하단 경기별 기록지(game_log)가 항상 100% 일치하도록 동일 player_id 기준 사용
+        pids = [player_id]
 
-    placeholders = ",".join("?" for _ in pids)
-    rows = conn.execute(
-        f"""
-        SELECT
-            g.id AS game_id,
-            g.game_date,
-            g.tournament,
-            g.category,
-            g.round_label,
-            g.team_a,
-            g.team_b,
-            g.score_a_official,
-            g.score_b_official,
-            COALESCE(g.youtube_id, '') AS youtube_id,
-            COALESCE(g.youtube_url, '') AS youtube_url,
-            COALESCE(g.video_link_type, '') AS video_link_type,
-            COALESCE(g.video_start_sec, 0) AS video_start_sec,
-            MAX(p.team_name) AS my_team,
-            COALESCE(SUM(e.points), 0) AS total_pts,
-            SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
-            SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
-            SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
-            SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
-            SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
-            SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-            SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
-            SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
-            SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
-            SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
-            SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
-            SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
-            SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
-            SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
-        FROM events e
-        JOIN games g ON e.game_id = g.id
-        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        WHERE e.player_id IN ({placeholders})
-        GROUP BY g.id
-        ORDER BY g.game_date DESC, g.id DESC
-        """,
-        pids,
-    ).fetchall()
-
-    gids = [r["game_id"] for r in rows]
-    if gids:
-        g_ph = ",".join("?" for _ in gids)
-        pts_rows = conn.execute(
+        placeholders = ",".join("?" for _ in pids)
+        rows = conn.execute(
             f"""
-            SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts
-            FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-            WHERE e.game_id IN ({g_ph})
-            GROUP BY e.game_id, p.team_name
+            SELECT
+                g.id AS game_id,
+                g.game_date,
+                g.tournament,
+                g.category,
+                g.round_label,
+                g.team_a,
+                g.team_b,
+                g.score_a_official,
+                g.score_b_official,
+                COALESCE(g.youtube_id, '') AS youtube_id,
+                COALESCE(g.youtube_url, '') AS youtube_url,
+                COALESCE(g.video_link_type, '') AS video_link_type,
+                COALESCE(g.video_start_sec, 0) AS video_start_sec,
+                MAX(p.team_name) AS my_team,
+                COALESCE(SUM(e.points), 0) AS total_pts,
+                SUM(CASE WHEN e.event_type = '2점' THEN 1 ELSE 0 END) AS fg2,
+                SUM(CASE WHEN e.event_type = '2점실패' THEN 1 ELSE 0 END) AS fg2_miss,
+                SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3,
+                SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
+                SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
+                SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
+                SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+                SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
+                SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
+                SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
+                SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
+                SUM(CASE WHEN e.event_type = '턴오버' THEN 1 ELSE 0 END) AS tov,
+                SUM(CASE WHEN e.event_type = '파울' THEN 1 ELSE 0 END) AS pf,
+                SUM(CASE WHEN e.event_type = '파울유도' THEN 1 ELSE 0 END) AS fd
+            FROM events e
+            JOIN games g ON e.game_id = g.id
+            JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            WHERE e.player_id IN ({placeholders})
+            GROUP BY g.id
+            ORDER BY g.game_date DESC, g.id DESC
             """,
-            gids,
+            pids,
         ).fetchall()
-    else:
-        pts_rows = []
-    conn.close()
+
+        gids = [r["game_id"] for r in rows]
+        if gids:
+            g_ph = ",".join("?" for _ in gids)
+            pts_rows = conn.execute(
+                f"""
+                SELECT e.game_id, p.team_name, COALESCE(SUM(e.points), 0) AS pts
+                FROM events e JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+                WHERE e.game_id IN ({g_ph})
+                GROUP BY e.game_id, p.team_name
+                """,
+                gids,
+            ).fetchall()
+        else:
+            pts_rows = []
+    finally:
+        conn.close()
 
     score_map = {(r["game_id"], r["team_name"]): r["pts"] for r in pts_rows}
     out = []
@@ -1753,19 +1780,21 @@ def get_player_game_log(player_id: int):
 def get_game_events(game_id: int):
     """특정 경기의 전체 타임라인 이벤트를 시간순으로 반환한다."""
     conn = get_connection()
-    rows = conn.execute(
-        """
-        SELECT
-            e.*,
-            p.team_name, p.jersey_no, COALESCE(p.real_name, '') AS real_name, p.is_name_public
-        FROM events e
-        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        WHERE e.game_id = ?
-        ORDER BY e.timestamp_sec ASC
-        """,
-        (game_id,),
-    ).fetchall()
-    conn.close()
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                e.*,
+                p.team_name, p.jersey_no, COALESCE(p.real_name, '') AS real_name, p.is_name_public
+            FROM events e
+            JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            WHERE e.game_id = ?
+            ORDER BY e.timestamp_sec ASC
+            """,
+            (game_id,),
+        ).fetchall()
+    finally:
+        conn.close()
     return [dict(r) for r in rows]
 
 
@@ -1791,68 +1820,72 @@ def add_game(
 
     # 시·도가 입력된 경우에만 팀 지역을 업데이트하고, 비어있으면 기존 팀 정보를 보존한다.
     conn = get_connection()
-    cur = conn.cursor()
-    for tname, reg in [(team_a.strip(), region_a), (team_b.strip(), region_b)]:
-        sido = (reg[0] or "").strip() if reg else ""
-        sigungu = (reg[1] or "").strip() if reg else ""
-        existing = cur.execute("SELECT id FROM teams WHERE team_name = ?", (tname,)).fetchone()
-        if existing:
-            if sido:
+    try:
+        cur = conn.cursor()
+        for tname, reg in [(team_a.strip(), region_a), (team_b.strip(), region_b)]:
+            sido = (reg[0] or "").strip() if reg else ""
+            sigungu = (reg[1] or "").strip() if reg else ""
+            existing = cur.execute("SELECT id FROM teams WHERE team_name = ?", (tname,)).fetchone()
+            if existing:
+                if sido:
+                    cur.execute(
+                        "UPDATE teams SET region_sido = ?, region_sigungu = ? WHERE team_name = ?",
+                        (sido, sigungu or "미지정", tname),
+                    )
+            else:
                 cur.execute(
-                    "UPDATE teams SET region_sido = ?, region_sigungu = ? WHERE team_name = ?",
-                    (sido, sigungu or "미지정", tname),
+                    "INSERT INTO teams (team_name, region_sido, region_sigungu, category) VALUES (?, ?, ?, ?)",
+                    (tname, sido or "미지정", sigungu or "미지정", category.strip()),
                 )
-        else:
-            cur.execute(
-                "INSERT INTO teams (team_name, region_sido, region_sigungu, category) VALUES (?, ?, ?, ?)",
-                (tname, sido or "미지정", sigungu or "미지정", category.strip()),
-            )
 
-    cur.execute(
-        """
-        INSERT INTO games (
-            tournament, game_date, category, team_a, team_b, youtube_url, youtube_id,
-            created_at, analysis_status, host_region, scoresheet_path, scoresheet_memo, submitted_by
+        cur.execute(
+            """
+            INSERT INTO games (
+                tournament, game_date, category, team_a, team_b, youtube_url, youtube_id,
+                created_at, analysis_status, host_region, scoresheet_path, scoresheet_memo, submitted_by
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tournament.strip(),
+                game_date,
+                category,
+                team_a.strip(),
+                team_b.strip(),
+                youtube_url.strip(),
+                yt_id,
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                analysis_status,
+                (host_region or "").strip(),
+                (scoresheet_path or "").strip(),
+                (scoresheet_memo or "").strip(),
+                (submitted_by or "").strip(),
+            ),
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            tournament.strip(),
-            game_date,
-            category,
-            team_a.strip(),
-            team_b.strip(),
-            youtube_url.strip(),
-            yt_id,
-            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            analysis_status,
-            (host_region or "").strip(),
-            (scoresheet_path or "").strip(),
-            (scoresheet_memo or "").strip(),
-            (submitted_by or "").strip(),
-        ),
-    )
-    gid = cur.lastrowid
-    conn.commit()
-    conn.close()
+        gid = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
     return gid
 
 
 def update_game_scoresheet(game_id: int, scoresheet_path: str = "", scoresheet_memo: str = ""):
     """기존 등록 경기에 공식 기록지 파일 경로와 메모를 첨부한다."""
     conn = get_connection()
-    if scoresheet_path:
-        conn.execute(
-            "UPDATE games SET scoresheet_path = ?, scoresheet_memo = CASE WHEN ? != '' THEN ? ELSE scoresheet_memo END WHERE id = ?",
-            (scoresheet_path.strip(), scoresheet_memo.strip(), scoresheet_memo.strip(), game_id),
-        )
-    elif scoresheet_memo.strip():
-        conn.execute(
-            "UPDATE games SET scoresheet_memo = ? WHERE id = ?",
-            (scoresheet_memo.strip(), game_id),
-        )
-    conn.commit()
-    conn.close()
+    try:
+        if scoresheet_path:
+            conn.execute(
+                "UPDATE games SET scoresheet_path = ?, scoresheet_memo = CASE WHEN ? != '' THEN ? ELSE scoresheet_memo END WHERE id = ?",
+                (scoresheet_path.strip(), scoresheet_memo.strip(), scoresheet_memo.strip(), game_id),
+            )
+        elif scoresheet_memo.strip():
+            conn.execute(
+                "UPDATE games SET scoresheet_memo = ? WHERE id = ?",
+                (scoresheet_memo.strip(), game_id),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def add_event(game_id: int, team_name: str, jersey_no: str, event_type: str, timestamp_sec: int, memo: str = "", source: str = "직접입력"):
@@ -1861,121 +1894,134 @@ def add_event(game_id: int, team_name: str, jersey_no: str, event_type: str, tim
     points = pts_map.get(event_type, 0)
     player_id = get_or_create_player(team_name, jersey_no)
     conn = get_connection()
-    conn.execute(
-        """
-        INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (game_id, player_id, event_type, points, int(timestamp_sec), memo.strip(), source),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """
+            INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (game_id, player_id, event_type, points, int(timestamp_sec), memo.strip(), source),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def submit_correction(event_id: int, suggested_jersey_no: str, reason: str):
     """학부모·코치가 등번호 수정 제안을 등록한다."""
     conn = get_connection()
-    conn.execute(
-        """
-        INSERT INTO corrections (event_id, suggested_jersey_no, reason, status, created_at)
-        VALUES (?, ?, ?, '대기', ?)
-        """,
-        (event_id, str(suggested_jersey_no).strip(), reason.strip(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """
+            INSERT INTO corrections (event_id, suggested_jersey_no, reason, status, created_at)
+            VALUES (?, ?, ?, '대기', ?)
+            """,
+            (event_id, str(suggested_jersey_no).strip(), reason.strip(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_pending_corrections():
     """승인 대기 중인 수정 제안 목록을 반환한다."""
     conn = get_connection()
-    rows = conn.execute(
-        """
-        SELECT
-            c.*,
-            e.event_type, e.timestamp_sec, e.memo,
-            p.team_name, p.jersey_no AS current_jersey_no,
-            g.tournament, g.youtube_id
-        FROM corrections c
-        JOIN events e ON c.event_id = e.id
-        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        JOIN games g ON e.game_id = g.id
-        WHERE c.status = '대기'
-        ORDER BY c.id DESC
-        """
-    ).fetchall()
-    conn.close()
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                c.*,
+                e.event_type, e.timestamp_sec, e.memo,
+                p.team_name, p.jersey_no AS current_jersey_no,
+                g.tournament, g.youtube_id
+            FROM corrections c
+            JOIN events e ON c.event_id = e.id
+            JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            JOIN games g ON e.game_id = g.id
+            WHERE c.status = '대기'
+            ORDER BY c.id DESC
+            """
+        ).fetchall()
+    finally:
+        conn.close()
     return [dict(r) for r in rows]
 
 
 def approve_correction(correction_id: int):
     """수정 제안을 승인하고 해당 이벤트의 선수를 새 등번호로 즉시 변경한다."""
     conn = get_connection()
-    cur = conn.cursor()
-    cur.execute("BEGIN IMMEDIATE")
-    row = cur.execute(
-        """
-        SELECT c.event_id, c.suggested_jersey_no, p.team_name
-        FROM corrections c
-        JOIN events e ON c.event_id = e.id
-        JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
-        WHERE c.id = ? AND c.status = '대기'
-        """,
-        (correction_id,),
-    ).fetchone()
-    if not row:
+    try:
+        cur = conn.cursor()
+        cur.execute("BEGIN IMMEDIATE")
+        row = cur.execute(
+            """
+            SELECT c.event_id, c.suggested_jersey_no, p.team_name
+            FROM corrections c
+            JOIN events e ON c.event_id = e.id
+            JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
+            WHERE c.id = ? AND c.status = '대기'
+            """,
+            (correction_id,),
+        ).fetchone()
+        if not row:
+            return False
+        player_key = (row["team_name"].strip(), row["suggested_jersey_no"].strip())
+        cur.execute("INSERT OR IGNORE INTO players (team_name, jersey_no) VALUES (?, ?)", player_key)
+        new_pid = cur.execute(
+            "SELECT id FROM players WHERE team_name = ? AND jersey_no = ?", player_key
+        ).fetchone()["id"]
+        cur.execute(
+            "UPDATE events SET player_id = ?, original_player_id = NULL, source = '검수완료' WHERE id = ?",
+            (new_pid, row["event_id"]),
+        )
+        cur.execute("UPDATE corrections SET status = '승인' WHERE id = ?", (correction_id,))
+        conn.commit()
+    finally:
         conn.close()
-        return False
-    player_key = (row["team_name"].strip(), row["suggested_jersey_no"].strip())
-    cur.execute("INSERT OR IGNORE INTO players (team_name, jersey_no) VALUES (?, ?)", player_key)
-    new_pid = cur.execute(
-        "SELECT id FROM players WHERE team_name = ? AND jersey_no = ?", player_key
-    ).fetchone()["id"]
-    cur.execute(
-        "UPDATE events SET player_id = ?, original_player_id = NULL, source = '검수완료' WHERE id = ?",
-        (new_pid, row["event_id"]),
-    )
-    cur.execute("UPDATE corrections SET status = '승인' WHERE id = ?", (correction_id,))
-    conn.commit()
-    conn.close()
     return True
 
 
 def reject_correction(correction_id: int):
     """대기 중인 제안만 거절 처리한다."""
     conn = get_connection()
-    result = conn.execute(
-        "UPDATE corrections SET status = '거절' WHERE id = ? AND status = '대기'",
-        (correction_id,),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        result = conn.execute(
+            "UPDATE corrections SET status = '거절' WHERE id = ? AND status = '대기'",
+            (correction_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     return result.rowcount == 1
 
 
 def update_player_consent(player_id: int, real_name: str | None, is_name_public: bool, birth_year=None):
     """법정대리인(부모)·감독·본인 동의 시 실명 공개 여부 및 출생연도를 업데이트한다."""
     conn = get_connection()
-    name_value = real_name.strip() if real_name is not None else None
-    if birth_year is not None:
-        conn.execute(
-            "UPDATE players SET real_name = COALESCE(?, real_name), is_name_public = ?, birth_year = ? WHERE id = ?",
-            (name_value, 1 if is_name_public else 0, birth_year, player_id),
-        )
-    else:
-        conn.execute(
-            "UPDATE players SET real_name = COALESCE(?, real_name), is_name_public = ? WHERE id = ?",
-            (name_value, 1 if is_name_public else 0, player_id),
-        )
-    conn.commit()
-    conn.close()
+    try:
+        name_value = real_name.strip() if real_name is not None else None
+        if birth_year is not None:
+            conn.execute(
+                "UPDATE players SET real_name = COALESCE(?, real_name), is_name_public = ?, birth_year = ? WHERE id = ?",
+                (name_value, 1 if is_name_public else 0, birth_year, player_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE players SET real_name = COALESCE(?, real_name), is_name_public = ? WHERE id = ?",
+                (name_value, 1 if is_name_public else 0, player_id),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_official_records(team_filter: str = "전체", player_name: str = ""):
     """KBA i-리그 등 협회 공식 기록 테이블을 조회한다."""
     conn = get_connection()
-    rows = [dict(r) for r in conn.execute("SELECT * FROM official_records ORDER BY team_name, pts DESC").fetchall()]
-    conn.close()
+    try:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM official_records ORDER BY team_name, pts DESC").fetchall()]
+    finally:
+        conn.close()
     out = []
     for r in rows:
         if team_filter != "전체" and r["team_name"] != team_filter:
@@ -1996,15 +2042,17 @@ def add_coach_feedback(event_id: int, comment: str, tag: str = "👍 굿플레�
     if not (comment or "").strip():
         return
     conn = get_connection()
-    conn.execute(
-        """
-        INSERT INTO coach_feedbacks (event_id, coach_name, tag, comment, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (event_id, coach_name.strip() or "감독", tag, comment.strip(), datetime.now().strftime("%Y-%m-%d %H:%M")),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """
+            INSERT INTO coach_feedbacks (event_id, coach_name, tag, comment, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (event_id, coach_name.strip() or "감독", tag, comment.strip(), datetime.now().strftime("%Y-%m-%d %H:%M")),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_feedbacks_for_events(event_ids: list) -> dict:
@@ -2012,12 +2060,14 @@ def get_feedbacks_for_events(event_ids: list) -> dict:
     if not event_ids:
         return {}
     conn = get_connection()
-    placeholders = ",".join("?" for _ in event_ids)
-    rows = conn.execute(
-        f"SELECT * FROM coach_feedbacks WHERE event_id IN ({placeholders}) ORDER BY id DESC",
-        event_ids,
-    ).fetchall()
-    conn.close()
+    try:
+        placeholders = ",".join("?" for _ in event_ids)
+        rows = conn.execute(
+            f"SELECT * FROM coach_feedbacks WHERE event_id IN ({placeholders}) ORDER BY id DESC",
+            event_ids,
+        ).fetchall()
+    finally:
+        conn.close()
     res = {}
     for r in rows:
         res.setdefault(r["event_id"], []).append(dict(r))
@@ -2027,9 +2077,11 @@ def get_feedbacks_for_events(event_ids: list) -> dict:
 def delete_coach_feedback(feedback_id: int):
     """코치 피드백 1건을 삭제한다."""
     conn = get_connection()
-    conn.execute("DELETE FROM coach_feedbacks WHERE id = ?", (feedback_id,))
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute("DELETE FROM coach_feedbacks WHERE id = ?", (feedback_id,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def register_game_video(
@@ -2056,79 +2108,83 @@ def register_game_video(
         raise ValueError("올바른 유튜브 URL이 아닙니다.")
 
     conn = get_connection()
-    cur = conn.cursor()
-    existing_same_angle = cur.execute(
-        "SELECT id, quality_score, youtube_id FROM game_videos WHERE game_id = ? AND camera_angle = ? AND is_primary = 1",
-        (game_id, camera_angle),
-    ).fetchone()
+    try:
+        cur = conn.cursor()
+        existing_same_angle = cur.execute(
+            "SELECT id, quality_score, youtube_id FROM game_videos WHERE game_id = ? AND camera_angle = ? AND is_primary = 1",
+            (game_id, camera_angle),
+        ).fetchone()
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    action_code = "multi_angle_added"
-    action_msg = f"새 각도({camera_angle}) 멀티앵글 영상으로 추가 등록되었습니다."
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        action_code = "multi_angle_added"
+        action_msg = f"새 각도({camera_angle}) 멀티앵글 영상으로 추가 등록되었습니다."
 
-    if existing_same_angle:
-        old_q = int(existing_same_angle["quality_score"] or 720)
-        if int(quality_score) > old_q:
-            cur.execute("UPDATE game_videos SET is_primary = 0 WHERE id = ?", (existing_same_angle["id"],))
-            is_primary = 1
-            if camera_angle == "중앙 풀코트":
-                cur.execute(
-                    "UPDATE games SET youtube_url = ?, youtube_id = ? WHERE id = ?",
-                    (youtube_url.strip(), yt_id, game_id),
+        if existing_same_angle:
+            old_q = int(existing_same_angle["quality_score"] or 720)
+            if int(quality_score) > old_q:
+                cur.execute("UPDATE game_videos SET is_primary = 0 WHERE id = ?", (existing_same_angle["id"],))
+                is_primary = 1
+                if camera_angle == "중앙 풀코트":
+                    cur.execute(
+                        "UPDATE games SET youtube_url = ?, youtube_id = ? WHERE id = ?",
+                        (youtube_url.strip(), yt_id, game_id),
+                    )
+                action_code = "upgraded_primary"
+                action_msg = (
+                    f"같은 각도({camera_angle})에서 더 높은 화질({old_q}p → {quality_score}p)이 확인되어 "
+                    "사이트 기본 연결 영상을 자동 교체했습니다. (기존 유튜브 영상은 삭제 없이 백업 보관)"
                 )
-            action_code = "upgraded_primary"
-            action_msg = (
-                f"같은 각도({camera_angle})에서 더 높은 화질({old_q}p → {quality_score}p)이 확인되어 "
-                "사이트 기본 연결 영상을 자동 교체했습니다. (기존 유튜브 영상은 삭제 없이 백업 보관)"
-            )
+            else:
+                is_primary = 0
+                action_code = "saved_backup"
+                action_msg = (
+                    f"같은 각도({camera_angle})에 기존 고화질 영상({old_q}p)이 이미 있어 "
+                    f"새 영상({quality_score}p)은 백업 영상으로 안전 보관했습니다."
+                )
         else:
-            is_primary = 0
-            action_code = "saved_backup"
-            action_msg = (
-                f"같은 각도({camera_angle})에 기존 고화질 영상({old_q}p)이 이미 있어 "
-                f"새 영상({quality_score}p)은 백업 영상으로 안전 보관했습니다."
-            )
-    else:
-        is_primary = 1
+            is_primary = 1
 
-    cur.execute(
-        """
-        INSERT INTO game_videos (
-            game_id, youtube_url, youtube_id, camera_angle, quality_score,
-            time_offset_sec, best_for_team, best_for_half, is_primary, source_type, uploader_name, created_at
+        cur.execute(
+            """
+            INSERT INTO game_videos (
+                game_id, youtube_url, youtube_id, camera_angle, quality_score,
+                time_offset_sec, best_for_team, best_for_half, is_primary, source_type, uploader_name, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                game_id,
+                youtube_url.strip(),
+                yt_id,
+                camera_angle,
+                int(quality_score),
+                int(time_offset_sec),
+                best_for_team or "전체",
+                best_for_half or "전체",
+                is_primary,
+                source_type,
+                (uploader_name or "").strip(),
+                now_str,
+            ),
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            game_id,
-            youtube_url.strip(),
-            yt_id,
-            camera_angle,
-            int(quality_score),
-            int(time_offset_sec),
-            best_for_team or "전체",
-            best_for_half or "전체",
-            is_primary,
-            source_type,
-            (uploader_name or "").strip(),
-            now_str,
-        ),
-    )
-    vid_pk = cur.lastrowid
-    conn.commit()
-    conn.close()
+        vid_pk = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
     return {"video_id": vid_pk, "action": action_code, "message": action_msg, "is_primary": bool(is_primary)}
 
 
 def get_game_videos(game_id: int, primary_only: bool = False) -> list:
     """특정 경기에 등록된 멀티앵글·백업 영상 목록을 반환한다."""
     conn = get_connection()
-    sql = "SELECT * FROM game_videos WHERE game_id = ?"
-    if primary_only:
-        sql += " AND is_primary = 1"
-    sql += " ORDER BY is_primary DESC, CASE camera_angle WHEN '중앙 풀코트' THEN 0 WHEN '왼쪽 코트' THEN 1 WHEN '오른쪽 코트' THEN 2 ELSE 3 END, quality_score DESC"
-    rows = [dict(r) for r in conn.execute(sql, (game_id,)).fetchall()]
-    conn.close()
+    try:
+        sql = "SELECT * FROM game_videos WHERE game_id = ?"
+        if primary_only:
+            sql += " AND is_primary = 1"
+        sql += " ORDER BY is_primary DESC, CASE camera_angle WHEN '중앙 풀코트' THEN 0 WHEN '왼쪽 코트' THEN 1 WHEN '오른쪽 코트' THEN 2 ELSE 3 END, quality_score DESC"
+        rows = [dict(r) for r in conn.execute(sql, (game_id,)).fetchall()]
+    finally:
+        conn.close()
     return rows
 
 

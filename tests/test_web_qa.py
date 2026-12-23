@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D)
+HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D + ep6)
 
 실행:  python -m unittest -v tests/test_web_qa.py
 
@@ -660,7 +660,7 @@ class TestPhase5Frontend(QABase):
         html = self._read("index.html")
         m = re.search(r'/static/app\.js\?v=([0-9A-Za-z]+)', html)
         self.assertIsNotNone(m)
-        self.assertTrue(m.group(1).endswith("p5"), m.group(1))  # Batch C 이후 버전은 …cp5 (TestBatchCFrontend 에서 검증)
+        self.assertTrue(m.group(1).endswith(("p5", "p6")), m.group(1))  # Batch C·D 는 …cp5/…dp5, ep6 부터 …ep6 (TestEp6Frontend 에서 정확한 값 검증)
         self.assertIn(m.group(1), client.get("/").text)
 
     def test_app_js_wires_new_features(self):
@@ -1049,7 +1049,7 @@ class TestBatchCFrontend(QABase):
         html = self._read("index.html")
         versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
         self.assertEqual(len(versions), 1, versions)
-        self.assertIn(versions.pop()[-3:], ("cp5", "dp5"))  # Batch D 배포 버전은 …dp5 (TestBatchDPages 에서 정확한 값 검증)
+        self.assertIn(versions.pop()[-3:], ("cp5", "dp5", "ep6"))  # 현재 배포 버전은 …ep6 (TestEp6Frontend 에서 정확한 값 검증)
 
     def test_team_view_and_stat_tabs_markup(self):
         html = self._read("index.html")
@@ -1192,13 +1192,13 @@ class TestBatchDPages(BatchDBase):
     def test_index_links_and_cache_version_batch_d(self):
         html = self._read("index.html")
         versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
-        self.assertEqual(versions, {"20261223dp5"})
+        self.assertEqual(versions, {"20261224ep6"})  # ep6 에서 index.html 의 app.js·styles.css 버전만 올렸다(전용 페이지 자산은 …dp5 유지)
         for needle in ('href="/terms"', 'href="/privacy"', 'href="/request-removal"', "이용약관", "개인정보처리방침",
                        "정보 정정·삭제 요청", 'id="btn-signup-top" href="/signup"', 'href="/login?tab=reset"',
                        'class="btn-ghost mobile-more-link" data-guest-only href="/signup"', 'onclick="openAuthModal()"'):
             self.assertIn(needle, html)
         home = client.get("/").text
-        for needle in ("20261223dp5", 'href="/request-removal"', 'href="/signup"'):
+        for needle in ("20261224ep6", 'href="/request-removal"', 'href="/signup"'):
             self.assertIn(needle, home)
         self.assertIn("agree_terms: true", self._read("app.js"))
 
@@ -1698,6 +1698,501 @@ class TestBatchDSignupAndPasswordReset(BatchDBase):
         self.assertIn(client.post(f"/api/admin/password-resets/{rid}/issue", json={}).status_code, (401, 403))
         self.assertIn(client.get("/api/admin/password-resets").status_code, (401, 403))
         self.assertEqual(self._reset_rows(email)[-1]["code_hash"], "")
+
+
+# ==================== ep6: 데이터 가드 · 즐겨찾기 서버 동기화 · 팀 맞대결(H2H) · 팀 사이트맵 · 단톡방 요약/iOS 배너/성장 차트 ====================
+def _unguarded_connections(path, opener):
+    """소스에서 `conn = <opener>` 바로 다음 문장이 try/finally(conn.close()) 가 아닌 곳의 줄 번호 목록."""
+    import ast
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    missing = []
+    for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            body = getattr(node, field, None)
+            if not isinstance(body, list):
+                continue
+            for i, stmt in enumerate(body):
+                if isinstance(stmt, ast.Assign) and ast.unparse(stmt) == f"conn = {opener}":
+                    nxt = body[i + 1] if i + 1 < len(body) else None
+                    if not (isinstance(nxt, ast.Try) and any(ast.unparse(x) == "conn.close()" for x in nxt.finalbody)):
+                        missing.append(stmt.lineno)
+    return missing
+
+
+class TestEp6DataGuards(QABase):
+    """묶음 1: db.py 연결 반납 안전화 + swarm_video_helper 적재 가드 + 수집기 제외 키워드."""
+
+    def _read(self, name):
+        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_db_connection_is_closed_in_finally(self):
+        src = self._read("db.py")
+        self.assertGreaterEqual(src.count("conn = get_connection()"), 30)
+        self.assertEqual(_unguarded_connections(os.path.join(ROOT, "db.py"), "get_connection()"), [])
+        # with closing(get_connection()) 를 쓰는 곳을 빼면 맨몸으로 여는 곳이 없어야 한다
+        bare = [ln for ln in src.splitlines() if "get_connection()" in ln and "def get_connection" not in ln
+                and "conn = get_connection()" not in ln and "closing(get_connection())" not in ln]
+        self.assertEqual(bare, [])
+
+    def test_db_connection_is_returned_when_query_raises(self):
+        real_conn = db.get_connection()
+        closed = []
+
+        class Boom:
+            def execute(self, *a, **k):
+                raise RuntimeError("boom")
+
+            def cursor(self):
+                return self
+
+            def close(self):
+                closed.append(1)
+                real_conn.close()
+
+        with mock.patch.object(db, "get_connection", return_value=Boom()):
+            with self.assertRaises(RuntimeError):
+                db.get_all_games()
+        self.assertEqual(closed, [1], "쿼리가 실패해도 연결은 finally 에서 반납되어야 한다")
+
+    def test_swarm_helper_guards_are_wired(self):
+        # swarm_video_helper 는 import 시 운영 DATABASE_URL 을 잡으므로 테스트에서는 import 하지 않고 소스만 검사한다.
+        self.assertNotIn("swarm_video_helper", sys.modules)
+        src = self._read("swarm_video_helper.py")
+        self.assertEqual(_unguarded_connections(os.path.join(ROOT, "swarm_video_helper.py"), "db.get_connection()"), [])
+        for needle in ("def normalize_team_name", "def team_name_key", "def resolve_canonical_team", "def find_official_event_sources",
+                       "def is_official_source", "def is_non_basketball_text", "BLOCKED_OFFICIAL", "SKIPPED_NON_BASKETBALL",
+                       "--force-official", "_SQL_NO_OFFICIAL_EVENTS", "load_video_denylist()", "족구", "배구",
+                       "resolve_canonical_team(conn, meta[f\"team_{sd}\"], meta[\"category\"])",
+                       "official = find_official_event_sources(conn, gid)"):
+            self.assertIn(needle, src)
+        # 두 큐(SQL) 모두 공식기록 경기를 분석 대상에서 뺀다
+        self.assertEqual(src.count('""" + _SQL_NO_OFFICIAL_EVENTS + """'), 2)
+
+    def test_swarm_guard_pure_functions(self):
+        # 가드의 순수 함수만 소스에서 떼어 실행한다(모듈 import 없이 → 운영 DB 접속 없음)
+        import ast
+        src = self._read("swarm_video_helper.py")
+        tree = ast.parse(src)
+        wanted_funcs = {"is_non_basketball_text", "is_official_source", "normalize_team_name", "team_name_key"}
+        wanted_vars = {"_NON_BASKETBALL_RE", "_BASKETBALL_WORD_RE", "_OFFICIAL_SOURCE_RE", "_AI_SOURCE_RE", "_ZERO_WIDTH_RE"}
+        picked = [n for n in tree.body
+                  if (isinstance(n, ast.FunctionDef) and n.name in wanted_funcs)
+                  or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in wanted_vars)]
+        self.assertEqual(len(picked), len(wanted_funcs) + len(wanted_vars))
+        ns = {"re": re}
+        exec(compile(ast.Module(body=picked, type_ignores=[]), "swarm_guards", "exec"), ns)
+        self.assertTrue(ns["is_non_basketball_text"]("2025 협회장배 여중부 배구 결승"))
+        self.assertTrue(ns["is_non_basketball_text"]("직장인 족구대회", "A", "B"))
+        self.assertFalse(ns["is_non_basketball_text"]("협회장배구리시농구대회"))
+        self.assertFalse(ns["is_non_basketball_text"]("가족구성원 한마당"))
+        self.assertFalse(ns["is_non_basketball_text"](TOUR, TEAM_A, TEAM_B))
+        for official in ("KBA 공식기록지", "KSSBF 공식기록지", "KBA i-리그 공식", "KBA공식기록(분석중)"):
+            self.assertTrue(ns["is_official_source"](official), official)
+        for not_official in ("HoopStat AI 영상분석", "KBA공식+AI매칭", "KBA Live 풀스캔", "", None):
+            self.assertFalse(ns["is_official_source"](not_official), not_official)
+        self.assertEqual(ns["normalize_team_name"]("  QA　 썬더스​ "), "QA 썬더스")
+        self.assertEqual(ns["team_name_key"]("QA 썬더스"), ns["team_name_key"](" QA썬더스 "))
+        self.assertNotEqual(ns["team_name_key"](TEAM_A), ns["team_name_key"](TEAM_B))
+
+    def test_collectors_exclude_volleyball_and_jokgu(self):
+        for name in ("harvest_wave2_queue.py", "harvest_wave3_queue.py", "harvest_wave4_queue.py", "claude_sprint_analyzer.py",
+                     "sync_youtube_api_discovery.py"):
+            src = self._read(name)
+            self.assertIn("족구", src, name)
+            self.assertIn("배구", src, name)
+        self.assertIsNotNone(web_server._NOISE_TOUR_RE.search("제3회 직장인 족구대회"))
+        self.assertIsNotNone(web_server._NOISE_TOUR_RE.search("도민체전 배구"))
+        self.assertIsNone(web_server._NOISE_TOUR_RE.search(TOUR))
+        deny = json.loads(self._read("swarm_video_denylist.json"))
+        self.assertIn("YfSn3TMQU8A", [d["youtube_id"] for d in deny["youtube_ids"]])
+
+
+class TestEp6FavoritesSync(BatchDBase):
+    """묶음 2: 로그인 회원 즐겨찾기 서버 동기화 API."""
+
+    def _auth(self, email):
+        return {"X-HS-Token": self._register(email)["token"]}
+
+    def _put(self, headers, **body):
+        return client.put("/api/user/favorites", json=body, headers=headers)
+
+    def test_requires_login(self):
+        for r in (client.get("/api/user/favorites"), client.put("/api/user/favorites", json={"players": [1], "teams": []}),
+                  client.get("/api/user/favorites", headers={"X-HS-Token": "bad.token"})):
+            self.assertEqual(r.status_code, 401)
+            self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+
+    def test_empty_then_save_and_load(self):
+        h = self._auth("qa-fav-1@example.com")
+        r = client.get("/api/user/favorites", headers=h)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+        self.assertEqual(r.json(), {"ok": True, "exists": False, "favorites": {"players": [], "teams": []}, "rev": 0, "updated_at": "", "max": 30})
+        saved = self._put(h, players=[{"id": IDS["scorer"], "ts": 1700000000000}, IDS["fg"]], teams=[{"name": TEAM_A, "cat": CAT}], base_rev=0)
+        self.assertEqual(saved.status_code, 200, saved.text[:200])
+        self.assertEqual(saved.headers.get("cache-control"), "private, no-store")
+        self.assertEqual(saved.json()["rev"], 1)
+        got = client.get("/api/user/favorites", headers=h).json()
+        self.assertTrue(got["exists"])
+        self.assertEqual(got["rev"], 1)
+        self.assertEqual(got["favorites"]["players"], [{"id": IDS["scorer"], "ts": 1700000000000}, {"id": IDS["fg"], "ts": 0}])
+        self.assertEqual(got["favorites"]["teams"], [{"name": TEAM_A, "cat": CAT, "ts": 0}])
+        self.assertRegex(got["updated_at"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        # 서버에는 선수 ID·팀명만 저장된다(이름·스탯 스냅샷 없음)
+        row = self._rows("SELECT payload FROM user_favorites")[-1]["payload"]
+        self.assertNotIn("김득점", row)
+        self.assertEqual(set(json.loads(row)), {"players", "teams"})
+
+    def test_payload_is_validated_deduped_and_capped(self):
+        h = self._auth("qa-fav-2@example.com")
+        dirty_players = [IDS["scorer"], IDS["scorer"], True, False, -5, 0, 2**40, "7", None, {"id": "x"}, {"id": IDS["fg"], "ts": "bad"}, 3.5]
+        dirty_teams = [{"name": f"  {TEAM_A}\n "}, {"name": TEAM_A}, {"name": ""}, {"name": 5}, "팀", None,
+                       {"name": "가" * 200, "cat": "나" * 200}, {"name": "<script>alert(1)</script>", "cat": 7}]
+        r = self._put(h, players=dirty_players, teams=dirty_teams)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        fav = r.json()["favorites"]
+        self.assertEqual(fav["players"], [{"id": IDS["scorer"], "ts": 0}, {"id": IDS["fg"], "ts": 0}])
+        self.assertEqual([t["name"] for t in fav["teams"]], [TEAM_A, "가" * 80, "<script>alert(1)</script>"])
+        self.assertEqual(fav["teams"][1]["cat"], "나" * 40)
+        self.assertEqual(fav["teams"][2]["cat"], "")
+        many = self._put(h, players=list(range(1, 500)), teams=[{"name": f"팀{i}"} for i in range(500)])
+        self.assertEqual(many.status_code, 200)
+        self.assertEqual((len(many.json()["favorites"]["players"]), len(many.json()["favorites"]["teams"])), (30, 30))
+        for bad in ({"players": "all"}, {"teams": {"name": "x"}}, {"players": [], "teams": [], "base_rev": "x"}):
+            self.assertEqual(client.put("/api/user/favorites", json=bad, headers=h).status_code, 422, bad)
+        huge = client.put("/api/user/favorites", content=json.dumps({"players": [], "teams": [], "pad": "x" * 20000}),
+                          headers={**h, "Content-Type": "application/json"})
+        self.assertEqual(huge.status_code, 413)
+
+    def test_stale_revision_conflicts_and_returns_server_copy(self):
+        h = self._auth("qa-fav-3@example.com")
+        self.assertEqual(self._put(h, players=[IDS["scorer"]], teams=[], base_rev=0).json()["rev"], 1)
+        self.assertEqual(self._put(h, players=[IDS["scorer"], IDS["fg"]], teams=[], base_rev=1).json()["rev"], 2)
+        stale = self._put(h, players=[IDS["three"]], teams=[], base_rev=1)   # 다른 기기가 옛 rev 로 덮어쓰려는 상황
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.headers.get("cache-control"), "private, no-store")
+        body = stale.json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["rev"], 2)
+        self.assertEqual([p["id"] for p in body["favorites"]["players"]], [IDS["scorer"], IDS["fg"]])
+        self.assertEqual(client.get("/api/user/favorites", headers=h).json()["rev"], 2, "충돌한 저장은 반영되면 안 된다")
+        # base_rev 없이 보내면 그대로 덮어쓴다(마지막 저장 우선)
+        self.assertEqual(self._put(h, players=[], teams=[]).json()["rev"], 3)
+        self.assertEqual(client.get("/api/user/favorites", headers=h).json()["favorites"], {"players": [], "teams": []})
+
+    def test_each_member_has_own_list(self):
+        a, b = self._auth("qa-fav-a@example.com"), self._auth("qa-fav-b@example.com")
+        self._put(a, players=[IDS["scorer"]], teams=[{"name": TEAM_A}])
+        self.assertEqual(client.get("/api/user/favorites", headers=b).json()["favorites"], {"players": [], "teams": []})
+        self._put(b, players=[IDS["fg"]], teams=[])
+        self.assertEqual([p["id"] for p in client.get("/api/user/favorites", headers=a).json()["favorites"]["players"]], [IDS["scorer"]])
+        self.assertEqual(len(self._rows("SELECT user_id FROM user_favorites WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'qa-fav-_@example.com')")), 2)
+
+    def test_save_is_rate_limited_per_member(self):
+        h = self._auth("qa-fav-rl@example.com")
+        codes = [self._put(h, players=[i + 1], teams=[]).status_code for i in range(42)]
+        self.assertEqual(codes[:40], [200] * 40)
+        self.assertEqual(codes[40:], [429, 429])
+
+
+class TestEp6TeamH2H(QABase):
+    """묶음 3: 라이벌 팀 맞대결 전적 API + 팀 프로필 상대팀 후보."""
+
+    def test_record_from_team_a_side(self):
+        data = self.get_json("/api/teams/h2h", team_a=TEAM_A, team_b=TEAM_B, category=CAT)
+        self.assertEqual((data["team_a"], data["team_b"], data["category"]), (TEAM_A, TEAM_B, CAT))
+        rec = data["record"]
+        # 1~3차전 30:25, 4차전 12:8, 친선전 4:0 → TEAM_A 5전 전승
+        self.assertEqual((rec["games"], rec["wins"], rec["losses"], rec["draws"]), (5, 5, 0, 0))
+        self.assertEqual((rec["record_str"], rec["win_rate"], rec["avg_pts"], rec["avg_allowed"], rec["pt_diff"]), ("5승 0패", 100.0, 21.2, 16.6, 4.6))
+        self.assertEqual(data["last_meeting"], "2026-06-01")
+        self.assertEqual(data["scorer_games"], 5)
+
+    def test_reversed_side_mirrors_record(self):
+        rec = self.get_json("/api/teams/h2h", team_a=TEAM_B, team_b=TEAM_A)["record"]
+        self.assertEqual((rec["wins"], rec["losses"], rec["record_str"], rec["win_rate"]), (0, 5, "0승 5패", 0.0))
+        self.assertEqual((rec["avg_pts"], rec["avg_allowed"], rec["pt_diff"]), (16.6, 21.2, -4.6))
+
+    def test_recent_games_latest_first_with_youtube(self):
+        games = self.get_json("/api/teams/h2h", team_a=TEAM_A, team_b=TEAM_B)["recent_games"]
+        self.assertEqual([g["id"] for g in games], [IDS["friendly"]] + list(reversed(IDS["games"])))
+        self.assertEqual(games[0]["game_date"], "2026-06-01")
+        first = next(g for g in games if g["id"] == IDS["games"][0])
+        self.assertEqual((first["opponent"], first["my_score"], first["opp_score"], first["result"]), (TEAM_B, 30, 25, "승"))
+        self.assertEqual(first["youtube_id"], "dQw4w9WgXcQ")
+        self.assertTrue(first["has_video"])
+
+    def test_top_scorers_use_real_names_and_skip_unknown_jersey(self):
+        ts = self.get_json("/api/teams/h2h", team_a=TEAM_A, team_b=TEAM_B)["top_scorers"]
+        a, b = ts["team_a"], ts["team_b"]
+        self.assertEqual((a[0]["player_id"], a[0]["name_display"], a[0]["pts"], a[0]["games"], a[0]["ppg"]), (IDS["scorer"], "김득점", 48, 4, 12.0))
+        self.assertEqual((a[1]["player_id"], a[1]["name_display"], a[1]["pts"]), (IDS["eff"], "이공헌", 18))  # 비공개 플래그여도 실명(Phase 3)
+        self.assertEqual((b[0]["player_id"], b[0]["name_display"], b[0]["pts"], b[0]["games"]), (IDS["fg"], "박야투", 32, 4))
+        self.assertEqual((b[1]["player_id"], b[1]["name_display"], b[1]["pts"]), (IDS["three"], "최삼점", 27))
+        self.assertLessEqual(len(a), 3)
+        self.assertNotIn(IDS["unknown"], [p["player_id"] for p in a + b])
+        self.assertNotIn(EXTERNAL_SOURCE, json.dumps(ts, ensure_ascii=False))
+
+    def test_official_points_win_over_ai_duplicates_for_same_player(self):
+        gid = IDS["games"][1]
+        conn = db.get_connection()
+        try:
+            conn.executemany(
+                "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, '2점', 2, ?, 'ep6-dup', 'HoopStat AI 영상분석')",
+                [(gid, IDS["fg"], 100 + i) for i in range(4)],
+            )
+            conn.execute("UPDATE events SET source = 'KBA 공식기록지' WHERE game_id = ? AND player_id = ? AND memo <> 'ep6-dup'", (gid, IDS["fg"]))
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            out = web_server._h2h_top_scorers(list(IDS["games"]), TEAM_A, TEAM_B)
+            top_b = out["team_b"][0]
+            self.assertEqual((top_b["player_id"], top_b["pts"]), (IDS["fg"], 32), "공식기록이 있는 선수의 AI 중복 득점은 세지 않는다")
+        finally:
+            conn = db.get_connection()
+            try:
+                conn.execute("DELETE FROM events WHERE memo = 'ep6-dup'")
+                conn.execute("UPDATE events SET source = '기록지' WHERE game_id = ? AND player_id = ?", (gid, IDS["fg"]))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def test_errors_and_category_filter(self):
+        self.assertEqual(client.get("/api/teams/h2h").status_code, 400)
+        self.assertEqual(client.get("/api/teams/h2h", params={"team_a": TEAM_A}).status_code, 400)
+        self.assertEqual(client.get("/api/teams/h2h", params={"team_a": TEAM_A, "team_b": f" {TEAM_A} "}).status_code, 400)
+        self.assertEqual(client.get("/api/teams/h2h", params={"team_a": TEAM_A, "team_b": "QA 없는팀"}).status_code, 404)
+        self.assertEqual(client.get("/api/teams/h2h", params={"team_a": TEAM_A, "team_b": "결승_부천하이피"}).status_code, 404)
+        other = self.get_json("/api/teams/h2h", team_a=TEAM_A, team_b=TEAM_B, category=BULK_CAT)   # 그 종별로 맞붙은 적 없음
+        self.assertEqual((other["record"]["games"], other["recent_games"], other["top_scorers"]), (0, [], {"team_a": [], "team_b": []}))
+        never = self.get_json("/api/teams/h2h", team_a=TEAM_A, team_b="QA 벌크")                      # 둘 다 있는 팀이지만 맞대결 없음
+        self.assertEqual((never["record"]["games"], never["record"]["record_str"], never["last_meeting"]), (0, "0승 0패", ""))
+
+    def test_ten_minute_cache_and_unknown_teams_are_not_cached(self):
+        first = self.get_json("/api/teams/h2h", team_a=TEAM_A, team_b=TEAM_B, category=CAT)
+        key = ("team_h2h", TEAM_A, TEAM_B, CAT)
+        self.assertEqual(web_server._API_CACHE[key][2], 600.0)
+        with mock.patch.object(db, "get_connection", wraps=db.get_connection) as conns:
+            self.assertEqual(self.get_json("/api/teams/h2h", team_a=TEAM_A, team_b=TEAM_B, category=CAT), first)
+        self.assertEqual(conns.call_count, 0, "10분 캐시 히트 시 DB를 다시 읽으면 안 된다")
+        with web_server._CACHE_LOCK:
+            web_server._API_CACHE.pop(key, None)
+        with mock.patch.object(db, "get_connection", wraps=db.get_connection) as conns:
+            self.get_json("/api/teams/h2h", team_a=TEAM_A, team_b=TEAM_B, category=CAT)
+        self.assertEqual(conns.call_count, 1, "캐시 미스 시에도 득점자 집계 쿼리 1회만 쓴다")
+        before = len(web_server._API_CACHE)
+        for i in range(5):
+            client.get("/api/teams/h2h", params={"team_a": TEAM_A, "team_b": f"QA 임의팀{i}"})
+        self.assertEqual(len(web_server._API_CACHE), before, "없는 팀 조회가 캐시를 불리면 안 된다")
+        self.assertIn("public", client.get("/api/teams/h2h", params={"team_a": TEAM_A, "team_b": TEAM_B}).headers["cache-control"])
+
+    def test_profile_lists_opponents_for_dropdown(self):
+        prof = self.get_json("/api/teams/profile", team=TEAM_A)
+        self.assertEqual(prof["opponents"], [{"name": TEAM_B, "games": 5}])
+        self.assertEqual(self.get_json("/api/teams/profile", team=TEAM_B, category=CAT)["opponents"], [{"name": TEAM_A, "games": 5}])
+        bulk = self.get_json("/api/teams/profile", team="QA 벌크")["opponents"]
+        self.assertEqual(bulk[0]["name"], "QA 벌크B")
+        self.assertLessEqual(len(bulk), web_server._TEAM_OPPONENTS_MAX)
+
+
+class TestEp6TeamSitemap(QABase):
+    """묶음 2: /sitemap.xml 에 상위 활성 팀 전용 페이지 URL 포함."""
+
+    def _locs(self):
+        r = client.get("/sitemap.xml")
+        self.assertEqual(r.status_code, 200)
+        return r.text, re.findall(r"<loc>([^<]+)</loc>", r.text)
+
+    def test_team_urls_are_listed_per_category_and_escaped(self):
+        from urllib.parse import quote
+        from xml.dom import minidom
+        text, locs = self._locs()
+        minidom.parseString(text.encode("utf-8"))   # & 가 &amp; 로 이스케이프된 올바른 XML 이어야 한다
+        base = web_server._SITE_URL
+        for team, cat in ((TEAM_A, CAT), (TEAM_B, CAT), ("QA 벌크", BULK_CAT)):
+            self.assertIn(f"{base}/?team={quote(team, safe='')}&amp;category={quote(cat, safe='')}", locs, team)
+        team_locs = [u for u in locs if "/?team=" in u]
+        self.assertEqual(len(team_locs), len(set(team_locs)))
+        self.assertLessEqual(len(team_locs), web_server._SITEMAP_MAX_TEAMS)
+        self.assertNotIn(" ", "".join(team_locs))
+        # 기존 URL(홈·경기·선수)은 그대로
+        self.assertIn(f"{base}/?game_id={IDS['games'][0]}", locs)
+        self.assertIn(f"{base}/?player_id={IDS['scorer']}", locs)
+
+    def test_team_urls_resolve_to_team_pages(self):
+        from html import unescape
+        from urllib.parse import parse_qs, urlsplit
+        _text, locs = self._locs()
+        for loc in [u for u in locs if "/?team=" in u][:4]:
+            qs = parse_qs(urlsplit(unescape(loc)).query)
+            prof = self.get_json("/api/teams/profile", team=qs["team"][0], category=qs["category"][0])
+            self.assertGreaterEqual(prof["record"]["games"], web_server._SITEMAP_TEAM_MIN_GAMES)
+
+    def test_small_and_malformed_teams_are_excluded(self):
+        games = web_server._get_all_games_base()
+        fake = [
+            {"id": 880001, "game_date": "2026-07-01", "category": CAT, "team_a": "QA 한경기팀", "team_b": TEAM_A, "score_a": 10, "score_b": 20},
+            {"id": 880002, "game_date": "2026-07-02", "category": CAT, "team_a": "결승_부천하이피", "team_b": TEAM_A, "score_a": 10, "score_b": 20},
+            {"id": 880003, "game_date": "2026-07-03", "category": CAT, "team_a": "결승_부천하이피", "team_b": TEAM_B, "score_a": 10, "score_b": 20},
+            {"id": 880004, "game_date": "2026-07-04", "category": CAT, "team_a": "결승_부천하이피", "team_b": TEAM_B, "score_a": 10, "score_b": 20},
+            {"id": 880005, "game_date": "2999-01-01", "category": CAT, "team_a": "QA 예정팀", "team_b": TEAM_B, "score_a": 0, "score_b": 0},
+            {"id": 880006, "game_date": "2999-01-02", "category": CAT, "team_a": "QA 예정팀", "team_b": TEAM_B, "score_a": 0, "score_b": 0},
+            {"id": 880007, "game_date": "2999-01-03", "category": CAT, "team_a": "QA 예정팀", "team_b": TEAM_B, "score_a": 0, "score_b": 0},
+        ]
+        with mock.patch.object(web_server, "_get_all_games_base", return_value=list(games) + fake):
+            urls = [u[0] for u in web_server._sitemap_team_urls(web_server._kst_today_str())]
+        with web_server._CACHE_LOCK:
+            web_server._API_CACHE.pop("__team_index__", None)   # 가짜 경기가 섞인 팀 인덱스를 남기지 않는다
+        joined = "\n".join(urls)
+        self.assertIn("team=QA%20%EC%8D%AC%EB%8D%94%EC%8A%A4", joined)            # QA 썬더스
+        for hidden in ("한경기팀", "부천하이피", "예정팀"):
+            from urllib.parse import quote
+            self.assertNotIn(quote(hidden, safe=""), joined, hidden)
+
+
+class TestEp6Frontend(QABase):
+    """묶음 2·3: 단톡방 요약 복사 · iOS 홈 화면 추가 배너 · 즐겨찾기 동기화 · 맞대결 UI · 성장 추이 차트 프론트 배선."""
+
+    def _read(self, name):
+        with open(os.path.join(ROOT, "web_static", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_index_cache_version_ep6(self):
+        html = self._read("index.html")
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261224ep6"})
+        home = client.get("/").text
+        self.assertIn("app.js?v=20261224ep6", home)
+        self.assertIn("styles.css?v=20261224ep6", home)
+
+    def test_index_markup(self):
+        html = self._read("index.html")
+        for needle in ('id="btn-copy-game-summary" data-hs-act="copyGameSummary"', 'id="btn-copy-player-summary" data-hs-act="copyPlayerSummary"',
+                       "📋 단톡방 요약 복사", 'id="ios-a2hs-banner" hidden', "📲 홈 화면에 추가", "공유 버튼(□↑) → '홈 화면에 추가'",
+                       'data-hs-act="iosA2hsNever"', "다시 보지 않기", 'data-hs-act="iosA2hsClose"',
+                       'id="player-trend-card" hidden', 'id="player-trend-mount"', "최근 10경기 득점 · 공헌도(EFF) 성장 추이"):
+            self.assertIn(needle, html)
+        self.assertEqual(html.count("📋 단톡방 요약 복사"), 2)
+        # 새 버튼은 인라인 onclick 없이 허용 목록(data-hs-act)으로만 동작한다
+        for btn in re.findall(r'<button[^>]*data-hs-act="(?:copyGameSummary|copyPlayerSummary|iosA2hsNever|iosA2hsClose)"[^>]*>', html):
+            self.assertNotIn("onclick", btn)
+
+    def test_kakao_summary_wiring(self):
+        js = self._read("app.js")
+        for needle in ("function buildGameKakaoSummary", "function buildPlayerKakaoSummary", "HS_ACTIONS.copyGameSummary", "HS_ACTIONS.copyPlayerSummary",
+                       "STATE.currentGameData = data;", "▶ 영상 보기: https://${SHARE_SITE_HOST}/?game_id=${Number(g.id)}",
+                       "▶ 영상 보기: https://${SHARE_SITE_HOST}/?player_id=${Number(p.player_id)}", "const SHARE_SITE_HOST = 'hoopstat.web.app';",
+                       "copyTextSafe(text)", "단톡방 요약이 복사되었습니다", "⭐ 주요 선수"):
+            self.assertIn(needle, js)
+        # 요약은 순수 텍스트다: HTML 이스케이프(esc)를 거치면 &amp; 가 그대로 복사된다
+        body = js.split("function buildGameKakaoSummary")[1].split("async function _copyKakaoSummary")[0]
+        self.assertNotIn("esc(", body)
+
+    def test_ios_banner_wiring(self):
+        js, css = self._read("app.js"), self._read("styles.css")
+        for needle in ("/iPhone|iPad|iPod/", "navigator.maxTouchPoints", "window.navigator.standalone === true", "(display-mode: standalone)",
+                       "const IOS_A2HS_KEY = 'hs_ios_a2hs_hide';", "localStorage.setItem(IOS_A2HS_KEY, '1')", "function initIosA2hsBanner",
+                       "HS_ACTIONS.iosA2hsClose", "HS_ACTIONS.iosA2hsNever", "KAKAOTALK", "Safari로 열기",
+                       "!hsIsIosDevice() || hsIsStandalone() || hsIosA2hsHidden()"):
+            self.assertIn(needle, js)
+        for needle in (".ios-a2hs {", ".ios-a2hs[hidden] { display: none; }", "safe-area-inset-bottom"):
+            self.assertIn(needle, css)
+
+    def test_favorites_sync_wiring(self):
+        js = self._read("app.js")
+        for needle in ("'/api/user/favorites'", "method: 'PUT'", "'X-HS-Token': a.tok", "async function favSyncOnLogin", "function favPushNow",
+                       "function favMergeLists", "function favMarkDirty", "function favOnLogout", "const FAV_OWNER_KEY = 'hs_fav_owner';",
+                       "base_rev:", "r.status === 409", "keepalive: Boolean(opts.keepalive)", "window.addEventListener('pagehide'",
+                       "if (owner && owner !== a.uid) next = _favFromServer(d.favorites, { players: [], teams: [] });"):
+            self.assertIn(needle, js)
+        self.assertGreaterEqual(js.count("favSyncOnLogin();"), 3)   # 세션 복원 · 로그인 · 회원가입
+        self.assertIn("function logoutUser() {\n  favOnLogout();\n  localStorage.removeItem('hs_auth_token');", js.replace("\r\n", "\n"))
+        self.assertIn("const saved = favSave();\n  favMarkDirty();", js.replace("\r\n", "\n"))
+        # 서버로 보내는 것은 ID·팀명뿐(이름·스탯 스냅샷은 보내지 않는다)
+        push = js.split("function favPushNow")[1].split("async function favSyncOnLogin")[0]
+        self.assertIn("players: fav.players.map(x => ({ id: x.id, ts: Number(x.ts) || 0 }))", push)
+        self.assertNotIn("x.ppg", push)
+
+    def test_team_h2h_wiring(self):
+        js, css = self._read("app.js"), self._read("styles.css")
+        for needle in ("⚔️ 상대팀 맞대결 전적 비교", "function teamH2hCardHtml", "${teamH2hCardHtml(t)}", "async function loadTeamH2H",
+                       "/api/teams/h2h?team_a=${encodeURIComponent(t.team_name)}&team_b=${encodeURIComponent(opp)}", 'id="h2h-select"',
+                       'id="h2h-search"', '<datalist id="h2h-datalist">', 'data-hs-act="h2hSearch"', "HS_ACTIONS.h2hSearch",
+                       "e.target.id !== 'h2h-select'", "맞대결 최다 득점", "function teamGameRowHtml",
+                       '<option value="${esc(o.name)}">${esc(o.name)} (${nz(o.games)}경기)</option>'):
+            self.assertIn(needle, js)
+        for needle in (".h2h-controls", ".h2h-record", ".h2h-scorer-grid"):
+            self.assertIn(needle, css)
+
+    def test_player_trend_chart_wiring(self):
+        js, css = self._read("app.js"), self._read("styles.css")
+        for needle in ("function renderPlayerTrendChart", "function playerTrendSeries", "const TREND_MAX_GAMES = 10;",
+                       "(gameLog || []).slice(0, TREND_MAX_GAMES).reverse()", "STATE.currentPlayerData.game_log", '<svg class="trend-svg" viewBox="0 0 ${W} ${H}"',
+                       'preserveAspectRatio="xMidYMid meet"', "if (rows.length < 2) { card.hidden = true;", "window.innerWidth < 560",
+                       'stroke-dasharray="6 4"', '<table class="sr-only">'):
+            self.assertIn(needle, js)
+        # 차트는 이미 받은 경기 로그만 쓴다(추가 API 호출 없음)
+        chart = js.split("function playerTrendSeries")[1]
+        self.assertNotIn("apiGet(", chart)
+        self.assertNotIn("fetch(", chart)
+        self.assertIn("renderPlayerTrendChart();", js.split("function renderPlayerGameLog() {")[1][:200])
+        for needle in (".trend-svg { display: block; width: 100%; height: auto;", ".trend-key.eff", ".sr-only"):
+            self.assertIn(needle, css)
+        # 차트에 쓰는 경기 로그 필드가 선수 상세 API 에 실제로 있다
+        log = self.get_json(f"/api/players/{IDS['scorer']}")["game_log"]
+        self.assertEqual(len(log), 4)
+        self.assertEqual([g["game_date"] for g in log], sorted((g["game_date"] for g in log), reverse=True))   # 최신순 → 차트가 뒤집어 그린다
+        for g in log:
+            for field in ("game_date", "opponent", "result_str", "total_pts", "eff"):
+                self.assertIn(field, g)
+            self.assertIsInstance(g["total_pts"], (int, float))
+            self.assertIsInstance(g["eff"], (int, float))
+
+
+class TestEp6DeployVerifier(QABase):
+    """묶음 4: verify_live_deploy.py 가 이 서버를 그대로 통과하는지(HTTP 대신 TestClient 로 연결) + 배포 프롬프트 문서."""
+
+    def _run(self, expect_version="20261224ep6"):
+        import contextlib
+        import io
+        import verify_live_deploy as v
+
+        def fake_fetch(base, path, timeout, retries=2):
+            r = client.get(path, headers=v.HEADERS)
+            return v.Resp(r.status_code, dict(r.headers.items()), r.content, 1)
+
+        buf = io.StringIO()
+        with mock.patch.object(v, "fetch", side_effect=fake_fetch), contextlib.redirect_stdout(buf):
+            code = v.run("http://testserver", expect_version, 5.0, v._Color(False))
+        return code, buf.getvalue()
+
+    def test_passes_against_this_build(self):
+        code, out = self._run()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        self.assertNotIn("WARN", out)
+        for needle in ("GET /  (홈)", "GET /admin", "GET /signup", "GET /login", "GET /privacy", "GET /terms", "GET /request-removal",
+                       "GET /manifest.json", "GET /sw.js", "GET /sitemap.xml", "GET /api/og/default.png  (PNG 시그니처)",
+                       "GET /api/rankings/players", "GET /api/rankings/teams", "GET /api/teams/profile", "GET /api/teams/h2h",
+                       "GET /docs  (API 문서 비공개 → 404)", "/api/auth/me 응답 no-store", "GET /api/user/favorites  (비로그인 → 401)",
+                       "배포 검증 통과"):
+            self.assertIn(needle, out)
+
+    def test_fails_on_wrong_cache_version(self):
+        code, out = self._run(expect_version="19990101zz9")
+        self.assertEqual(code, 1)
+        self.assertIn("배포 검증 실패", out)
+        self.assertIn("정적 자산 캐시 버전 19990101zz9", out)
+
+    def test_deploy_prompt_document(self):
+        with open(os.path.join(ROOT, "docs", "cloud_run_deploy_prompt.md"), encoding="utf-8") as f:
+            doc = f.read()
+        for needle in ("git pull origin main", "gcloud run deploy hoopstat-web --source .", "asia-northeast3", "pillow", "HOOPSTAT_ADMIN_PIN",
+                       "HOOPSTAT_AUTH_SECRET", "--update-env-vars", "python verify_live_deploy.py", "update-traffic", "20261224ep6"):
+            self.assertIn(needle, doc)
+        self.assertNotIn("postgresql://", doc)   # 접속 문자열·비밀값을 문서에 적지 않는다
 
 
 if __name__ == "__main__":

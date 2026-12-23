@@ -137,7 +137,7 @@ def _clean_side(s: str) -> str:
 _PRO_OR_OTHER_SPORT_RE = re.compile(
     r"(D리그|D-리그|D-LEAGUE|G리그|NBA|WNBA|EASL|B리그|KBL\s*정규|WKBL|프로농구|올스타전|박신자컵|퓨처스|"
     r"BNK썸|KB스타즈|신한은행\s*에스버드|하나은행\s*여자농구|엘덕직캠|직관|"
-    r"배구|축구|야구|풋살|배드민턴|탁구|테니스|핸드볼|태권도|골프|볼링|수영|육상|격투기|복싱|"
+    r"배구|족구|발리볼|축구|야구|풋살|배드민턴|탁구|테니스|핸드볼|태권도|골프|볼링|수영|육상|격투기|복싱|"
     r"K리그|V리그|KBO|MLB|EPL|아시안게임|월드컵|올림픽|국가대표|열혈농구단|뭉쳐야|핸섬타이거즈|1set|2set|세트)",
     re.I,
 )
@@ -159,7 +159,7 @@ def parse_match(title: str, published_at: str) -> tuple[str, str, str, str] | No
         return None
     if _PRO_OR_OTHER_SPORT_RE.search(title):
         # WKBL 유소녀 등 명확히 유소년/유소녀 농구인 경우만 예외 허용
-        if not (_YOUTH_EXEMPT_RE.search(title) and not re.search(r"(배구|축구|야구|풋살|배드민턴|탁구|테니스|골프|K리그|V리그)", title)):
+        if not (_YOUTH_EXEMPT_RE.search(title) and not re.search(r"(배구|족구|발리볼|축구|야구|풋살|배드민턴|탁구|테니스|골프|K리그|V리그)", title)):
             return None
     if not _BASKETBALL_OK_RE.search(title):
         return None

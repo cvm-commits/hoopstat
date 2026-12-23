@@ -40,7 +40,7 @@ WAVE2_QUERIES = [
     ("3x3", "ytsearch80:2025 3x3 농구 대회 경기"),
 ]
 
-EXCLUDE = ("하이라이트", "highlight", "쇼츠", "shorts", "vlog", "브이로그", "인터뷰", "훈련", "드리블", "NBA", "KBL 정규", "프로농구", "모음", "리뷰", "배구", "volleyball", "축구", "soccer", "풋살", "futsal", "피구", "킨볼", "졸업식", "드래프트")
+EXCLUDE = ("하이라이트", "highlight", "쇼츠", "shorts", "vlog", "브이로그", "인터뷰", "훈련", "드리블", "NBA", "KBL 정규", "프로농구", "모음", "리뷰", "배구", "족구", "발리볼", "volleyball", "축구", "soccer", "풋살", "futsal", "피구", "킨볼", "졸업식", "드래프트")
 
 
 def _search_one(cat: str, q: str) -> list[dict]:

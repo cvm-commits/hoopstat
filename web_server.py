@@ -676,7 +676,7 @@ def _get_all_games_base() -> list[dict]:
 _MAX_PAGE_OFFSET = 1_000_000      # D7: 페이징 offset 상한(사실상 무제한, 비정상 값만 차단)
 _CACHEABLE_PAGE_OFFSET = 500      # 이 offset 이하 페이지만 응답 캐시에 저장
 _NOISE_TOUR_NAMES = {"유소년·지역 농구대회", "2026 지역·민간 유소년 농구대회", ""}
-_NOISE_TOUR_RE = re.compile(r"(D리그|D-리그|G리그|NBA|배구|축구|야구|풋살|K리그|V리그|\bvs\b|공식 시즌기록)", re.I)
+_NOISE_TOUR_RE = re.compile(r"(D리그|D-리그|G리그|NBA|배구|족구|발리볼|축구|야구|풋살|K리그|V리그|\bvs\b|공식 시즌기록)", re.I)
 
 
 def _get_all_tournaments_base() -> list[dict]:
@@ -1704,11 +1704,42 @@ def pwa_service_worker():
 
 _SITEMAP_MAX_GAMES = 3000
 _SITEMAP_MAX_PLAYERS = 5000
+_SITEMAP_MAX_TEAMS = 1000
+_SITEMAP_TEAM_MIN_GAMES = 3     # (팀, 종별)별로 점수가 기록된 경기가 이만큼 있어야 사이트맵에 올린다
+
+
+def _sitemap_team_urls(today: str) -> list[tuple]:
+    """상위 활성 팀의 팀 전용 페이지 URL. 팀 인덱스(캐시)만 사용(DB 조회 0회).
+    동명 타 종별 팀이 섞이지 않게 (팀, 종별) 쌍마다 따로 내고, 오염 팀명(대회명이 팀명으로 들어간 행)은 뺀다."""
+    date_re = re.compile(r"\d{4}-\d{2}-\d{2}")
+    pairs = []
+    for canon, ent in _get_team_index().items():
+        if not canon or len(canon) > 80 or db.is_malformed_tournament_team(canon):
+            continue
+        per_cat: dict[str, list] = {}
+        for g, _side in ent["games"]:
+            cat = str(g.get("category") or "").strip()
+            try:
+                scored = (int(g.get("score_a") or 0) + int(g.get("score_b") or 0)) > 0
+            except (TypeError, ValueError):
+                scored = False
+            if not cat or not scored:
+                continue
+            slot = per_cat.setdefault(cat, [0, ""])
+            slot[0] += 1
+            d = str(g.get("game_date") or "")[:10]
+            if date_re.fullmatch(d) and today >= d > slot[1]:
+                slot[1] = d
+        for cat, (n, last) in per_cat.items():
+            if n >= _SITEMAP_TEAM_MIN_GAMES:
+                pairs.append((n, last, canon, cat))
+    pairs.sort(key=lambda x: (-x[0], x[2], x[3]))
+    return [(_team_share_urls(canon, cat)[0], last, "weekly", "0.6") for _n, last, canon, cat in pairs[:_SITEMAP_MAX_TEAMS]]
 
 
 @app.get("/sitemap.xml")
 def sitemap_xml():
-    """검색엔진용 사이트맵: 홈 + 주요 경기(분석 완료 우선·최신순) + 주요 선수(출전 경기 많은 순) URL."""
+    """검색엔진용 사이트맵: 홈 + 주요 경기(분석 완료 우선·최신순) + 주요 선수(출전 경기 많은 순) + 상위 활성 팀 전용 페이지 URL."""
     cached = _cache_get("__sitemap_xml__")
     if cached is None:
         esc = _html_mod.escape
@@ -1736,6 +1767,10 @@ def sitemap_xml():
         players.sort(key=lambda kv: (-int(kv[1].get("games_played") or 0), -float(kv[1].get("total_pts") or 0), kv[0]))
         for pid, _p in players[:_SITEMAP_MAX_PLAYERS]:
             urls.append((f"{_SITE_URL}/?player_id={int(pid)}", "", "weekly", "0.6"))
+        try:
+            urls.extend(_sitemap_team_urls(today))
+        except Exception:
+            pass  # 팀 URL 생성이 실패해도 홈·경기·선수 사이트맵은 그대로 내보낸다
         parts = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
         for loc, lastmod, freq, prio in urls:
             item = f"<url><loc>{esc(loc)}</loc>"
@@ -3026,6 +3061,12 @@ def api_team_roster(category: str = "전체", team_name: str = "", query: str = 
 _TEAM_ROSTER_MAX = 100
 _TEAM_RECENT_GAMES_MAX = 20
 _TEAM_UPCOMING_MAX = 5
+_TEAM_OPPONENTS_MAX = 60
+_H2H_RECENT_MAX = 20
+_H2H_SCORER_GAMES_MAX = 50      # 맞대결 최다 득점자는 최근 이 경기 수까지만 집계한다(이벤트 쿼리 1회)
+_H2H_TOP_SCORERS = 3
+_OFFICIAL_EVENT_SOURCE_RE = re.compile(r"(공식|기록지)")
+_AI_EVENT_SOURCE_RE = re.compile(r"(AI|풀스캔|영상분석)", re.IGNORECASE)
 _TEAM_LEADERS = (("pts", "ppg", "total_pts", "득점왕"), ("reb", "rpg", "reb", "리바운드왕"), ("ast", "apg", "ast", "어시스트왕"))
 
 
@@ -3188,6 +3229,17 @@ def _team_profile_data(team, category="") -> Optional[dict]:
                 "name_display": best["name_display"], "jersey_no": best["jersey_no"], "games_played": best["games_played"],
             }
 
+    # ⚔️ 맞대결 비교용 상대팀 후보(경기 수 많은 순, 오염 팀명 제외)
+    opp_counts: dict[str, int] = {}
+    for g, side in games:
+        raw_opp = str(g.get("team_b" if side == "team_a" else "team_a") or "").strip()
+        if not raw_opp or db.is_malformed_tournament_team(raw_opp):
+            continue
+        opp = db.clean_team_display_name(raw_opp)
+        if opp and opp != canon:
+            opp_counts[opp] = opp_counts.get(opp, 0) + 1
+    opponents = [{"name": k, "games": v} for k, v in sorted(opp_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:_TEAM_OPPONENTS_MAX]]
+
     regions: dict[str, int] = {}
     for p in players or all_players:
         rf = str(p.get("region_full") or "").strip()
@@ -3206,6 +3258,7 @@ def _team_profile_data(team, category="") -> Optional[dict]:
         "leaders": leaders,
         "recent_games": recent,
         "upcoming_games": upcoming,
+        "opponents": opponents,
         "share": {"url": share_url, "og_image": og_image},
         "_meta": {
             "source": "HoopStat",
@@ -3224,6 +3277,148 @@ def api_team_profile(team: str = "", category: str = ""):
     if not prof:
         raise HTTPException(status_code=404, detail="팀을 찾을 수 없습니다.")
     return prof
+
+
+def _is_official_event_source(src) -> bool:
+    txt = str(src or "")
+    return bool(_OFFICIAL_EVENT_SOURCE_RE.search(txt)) and not _AI_EVENT_SOURCE_RE.search(txt)
+
+
+def _h2h_top_scorers(game_ids: list[int], canon_a: str, canon_b: str) -> dict:
+    """맞대결 경기들의 선수별 득점 합계(이벤트 쿼리 1회). 한 경기에서 같은 선수에게 공식기록과 AI 영상분석 득점이
+    함께 있으면 공식기록만 센다(이중 집계 방지). 이름은 다른 공개 API와 같은 실명 규칙(_apply_real_name)."""
+    out = {"team_a": [], "team_b": []}
+    if not game_ids:
+        return out
+    ph = ",".join("?" for _ in game_ids)
+    conn = db.get_connection()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT e.game_id AS game_id, e.player_id AS player_id, COALESCE(e.source, '') AS source, SUM(e.points) AS pts
+            FROM events e
+            WHERE e.game_id IN ({ph}) AND e.points > 0 AND e.player_id IS NOT NULL
+            GROUP BY e.game_id, e.player_id, COALESCE(e.source, '')
+            """,
+            tuple(game_ids),
+        ).fetchall()
+    except Exception:
+        rows = []
+    finally:
+        conn.close()
+    by_game: dict[int, list] = {}
+    for r in rows:
+        by_game.setdefault(int(r["game_id"]), []).append((int(r["player_id"]), _is_official_event_source(r["source"]), int(r["pts"] or 0)))
+    totals: dict[int, list] = {}   # pid → [득점 합계, 경기 수]
+    for _gid, items in by_game.items():
+        # 같은 선수에게 공식기록과 AI 영상분석 득점이 함께 있으면 공식기록만 센다(이중 집계 방지)
+        has_official = {pid for pid, off, _pts in items if off}
+        per_player: dict[int, int] = {}
+        for pid, off, pts in items:
+            if off or pid not in has_official:
+                per_player[pid] = per_player.get(pid, 0) + pts
+        for pid, pts in per_player.items():
+            slot = totals.setdefault(pid, [0, 0])
+            slot[0] += pts
+            slot[1] += 1
+    pmap = _get_player_stats_map_base()
+    sides = {canon_a: "team_a", canon_b: "team_b"}
+    for pid, (pts, n_games) in totals.items():
+        base_p = pmap.get(pid)
+        if not base_p or pid in _CANARY_PLAYER_IDS or str(base_p.get("jersey_no") or "").strip() in _PEER_SKIP_JERSEYS:
+            continue
+        raw_team = str(base_p.get("team_name") or "").strip()
+        if not raw_team or db.is_malformed_tournament_team(raw_team):
+            continue
+        side = sides.get(db.clean_team_display_name(raw_team))
+        if not side:
+            continue
+        p = _apply_real_name(dict(base_p))
+        out[side].append({
+            "player_id": pid,
+            "name_display": p.get("name_display") or "미등록",
+            "jersey_no": str(p.get("jersey_no") or ""),
+            "pts": pts,
+            "games": n_games,
+            "ppg": round(pts / max(1, n_games), 1),
+        })
+    for side in out:
+        out[side].sort(key=lambda r: (-r["pts"], r["games"], r["player_id"]))
+        out[side] = out[side][:_H2H_TOP_SCORERS]
+    return out
+
+
+def _team_h2h_data(team_a, team_b, category="") -> Optional[dict]:
+    """두 팀의 역대 맞대결 전적(team_a 기준 승·패·무, 평균 득실점, 최근 경기, 팀별 맞대결 최다 득점자). 10분 캐시.
+    경기 목록·전적은 캐시된 경기 요약만 쓰고(DB 0회), 최다 득점자만 이벤트 합계 쿼리 1회를 쓴다. 없는 팀은 None."""
+    canon_a, cat = _team_query(team_a, category)
+    canon_b, _cat = _team_query(team_b, category)
+    if not canon_a or not canon_b or canon_a == canon_b:
+        return None
+    if db.is_malformed_tournament_team(canon_a) or db.is_malformed_tournament_team(canon_b):
+        return None
+    index = _get_team_index()
+    ent_a = index.get(canon_a)
+    if not ent_a or canon_b not in index:
+        return None   # 인덱스에 없는 팀은 캐시에 올리지 않는다(임의 파라미터로 캐시가 불어나지 않게)
+    ckey = ("team_h2h", canon_a, canon_b, cat)
+    cached = _cache_get(ckey)
+    if cached is not None:
+        return cached
+    rows = []
+    for g, side in ent_a["games"]:
+        if cat and str(g.get("category") or "").strip() != cat:
+            continue
+        raw_opp = str(g.get("team_b" if side == "team_a" else "team_a") or "").strip()
+        if not raw_opp or db.is_malformed_tournament_team(raw_opp) or db.clean_team_display_name(raw_opp) != canon_b:
+            continue
+        rows.append(_team_game_row(g, side))
+    rows.sort(key=lambda r: (r["game_date"], r["id"] or 0), reverse=True)
+    rec = {"games": 0, "wins": 0, "losses": 0, "draws": 0, "pts_for": 0, "pts_against": 0}
+    for row in rows:
+        if row["has_score"]:
+            rec["games"] += 1
+            rec["pts_for"] += row["my_score"]
+            rec["pts_against"] += row["opp_score"]
+            rec["wins" if row["result"] == "승" else "losses" if row["result"] == "패" else "draws"] += 1
+    n = max(1, rec["games"])
+    rec.update(
+        win_rate=round(rec["wins"] / n * 100, 1) if rec["games"] else 0.0,
+        avg_pts=round(rec["pts_for"] / n, 1),
+        avg_allowed=round(rec["pts_against"] / n, 1),
+        pt_diff=round((rec["pts_for"] - rec["pts_against"]) / n, 1),
+        record_str=f"{rec['wins']}승 {rec['losses']}패" + (f" {rec['draws']}무" if rec["draws"] else ""),
+        total_games=len(rows),
+    )
+    scorer_gids = [int(r["id"]) for r in rows if r["has_score"] and r["id"] is not None][:_H2H_SCORER_GAMES_MAX]
+    result = {
+        "team_a": canon_a,
+        "team_b": canon_b,
+        "category": cat or "전체",
+        "record": rec,
+        "last_meeting": rows[0]["game_date"] if rows else "",
+        "recent_games": rows[:_H2H_RECENT_MAX],
+        "top_scorers": _h2h_top_scorers(scorer_gids, canon_a, canon_b),
+        "scorer_games": len(scorer_gids),
+        "_meta": {
+            "source": "HoopStat",
+            "notice": "Protected under Korean Copyright Act Art. 93 & UCPA. Automated scraping prohibited.",
+        },
+    }
+    return _cache_set(ckey, result, _CACHE_SHORT_TTL_SEC)
+
+
+@app.get("/api/teams/h2h")
+def api_team_h2h(team_a: str = "", team_b: str = "", category: str = ""):
+    """⚔️ 라이벌 팀 맞대결 전적: team_a 기준 승·패·무, 평균 득실점, 최근 맞대결 경기, 팀별 맞대결 최다 득점자. 10분 캐시."""
+    if not (team_a or "").strip() or not (team_b or "").strip():
+        raise HTTPException(status_code=400, detail="team_a, team_b 파라미터(팀명)가 필요합니다.")
+    if _team_query(team_a)[0] == _team_query(team_b)[0]:
+        raise HTTPException(status_code=400, detail="서로 다른 두 팀을 골라 주세요.")
+    data = _team_h2h_data(team_a, team_b, category)
+    if not data:
+        raise HTTPException(status_code=404, detail="팀을 찾을 수 없습니다.")
+    return data
 
 
 @app.get("/api/rankings/regions")
@@ -5068,3 +5263,181 @@ def api_admin_password_reset_issue(reset_id: int, request: Request):
         "expires_in_min": _PW_RESET_CODE_TTL // 60,
         "message": "코드를 발급했습니다. 반드시 위 가입 이메일 주소로만 보내 주세요. 이 화면을 벗어나면 코드를 다시 볼 수 없습니다.",
     }
+
+
+# ==================== 로그인 회원 즐겨찾기 서버 동기화 (ep6) ====================
+# - 비로그인 방문자는 지금처럼 이 기기 localStorage(hs_fav_v1)만 쓴다.
+# - 로그인 회원은 GET 으로 서버 목록을 받아 로컬과 합치고, 바뀔 때마다 PUT 으로 전체 목록을 올린다.
+# - 서버에는 선수 ID·팀명(+종별)만 저장한다. 선수 이름·스탯은 저장하지 않고 화면이 /api/players/brief 로 다시 받는다(실명 규칙 일원화).
+# - 요청에 X-HS-Token 이 실리므로 미들웨어가 응답을 항상 no-store 로 내려준다.
+_FAV_MAX = 30
+_FAV_BODY_MAX = 16 * 1024
+_FAV_SCAN_MAX = 200             # 목록 하나에서 앞쪽 이 개수까지만 살펴본다
+_FAV_TABLE_READY = False
+_FAV_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _ensure_favorites_table(conn):
+    global _FAV_TABLE_READY
+    if _FAV_TABLE_READY:
+        return
+    with _AUTH_TABLES_LOCK:
+        if _FAV_TABLE_READY:
+            return
+        is_pg = bool(os.environ.get("DATABASE_URL", "").strip())
+        pk = "SERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS user_favorites (
+                id {pk},
+                user_id INTEGER NOT NULL UNIQUE,
+                payload TEXT NOT NULL DEFAULT '{{}}',
+                rev INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        conn.commit()
+        _FAV_TABLE_READY = True
+
+
+def _fav_ts(v) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return 0
+    return int(v) if 0 < v < 10**14 else 0
+
+
+def _clean_favorites(players, teams) -> dict:
+    """클라이언트가 보낸 즐겨찾기를 검증·정리한다: 양의 정수 선수 ID(불리언 거부), 팀명 80자·종별 40자, 중복 제거, 각 최대 30개."""
+    out_p, seen_p = [], set()
+    for item in (players if isinstance(players, list) else [])[:_FAV_SCAN_MAX]:
+        raw, ts = (item.get("id"), item.get("ts")) if isinstance(item, dict) else (item, 0)
+        if isinstance(raw, bool) or not isinstance(raw, int) or not (0 < raw < 2**31) or raw in seen_p:
+            continue
+        seen_p.add(raw)
+        out_p.append({"id": raw, "ts": _fav_ts(ts)})
+        if len(out_p) >= _FAV_MAX:
+            break
+    out_t, seen_t = [], set()
+    for item in (teams if isinstance(teams, list) else [])[:_FAV_SCAN_MAX]:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        name = re.sub(r"\s+", " ", _FAV_CTRL_RE.sub(" ", item["name"])).strip()[:80]
+        cat_raw = item.get("cat") if isinstance(item.get("cat"), str) else ""
+        cat = re.sub(r"\s+", " ", _FAV_CTRL_RE.sub(" ", cat_raw)).strip()[:40]
+        if not name or name in seen_t:
+            continue
+        seen_t.add(name)
+        out_t.append({"name": name, "cat": cat, "ts": _fav_ts(item.get("ts"))})
+        if len(out_t) >= _FAV_MAX:
+            break
+    return {"players": out_p, "teams": out_t}
+
+
+def _fav_row_payload(row) -> dict:
+    try:
+        data = _json_mod.loads(row["payload"] or "{}")
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return _clean_favorites(data.get("players"), data.get("teams"))
+
+
+def _fav_response(row, favorites: Optional[dict] = None) -> dict:
+    return {
+        "ok": True,
+        "exists": bool(row),
+        "favorites": favorites if favorites is not None else (_fav_row_payload(row) if row else {"players": [], "teams": []}),
+        "rev": int(row["rev"] or 0) if row else 0,
+        "updated_at": str(row["updated_at"] or "") if row else "",
+        "max": _FAV_MAX,
+    }
+
+
+def _require_login(request: Request) -> dict:
+    user = _current_user_from_request(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인이 필요한 기능입니다. 로그인 후 다시 시도해 주세요.")
+    return user
+
+
+class FavoritesBody(BaseModel):
+    players: list = []
+    teams: list = []
+    # 클라이언트가 마지막으로 받은 rev. 서버 rev 와 다르면(다른 기기에서 먼저 바꿈) 409 와 함께 서버 목록을 돌려준다.
+    base_rev: Optional[int] = None
+
+
+@app.get("/api/user/favorites")
+def api_user_favorites_get(request: Request):
+    """로그인 회원의 서버 저장 즐겨찾기(선수 ID·팀명). 비로그인은 401."""
+    user = _require_login(request)
+    conn = db.get_connection()
+    try:
+        _ensure_favorites_table(conn)
+        row = conn.execute("SELECT payload, rev, updated_at FROM user_favorites WHERE user_id = ?", (int(user["id"]),)).fetchone()
+    finally:
+        conn.close()
+    return JSONResponse(_fav_response(row), headers={"Cache-Control": _NO_STORE})
+
+
+@app.put("/api/user/favorites")
+def api_user_favorites_put(body: FavoritesBody, request: Request):
+    """로그인 회원의 즐겨찾기 전체 목록을 저장한다(검증·중복 제거·각 30개 제한). base_rev 가 서버와 다르면 409."""
+    user = _require_login(request)
+    uid = int(user["id"])
+    try:
+        clen = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        clen = 0
+    if clen > _FAV_BODY_MAX:
+        raise HTTPException(status_code=413, detail="즐겨찾기 데이터가 너무 큽니다.")
+    if not _rl_allow(f"fav_put:{uid}", 40, 60.0):
+        raise _too_many("즐겨찾기 저장 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")
+    favorites = _clean_favorites(body.players, body.teams)
+    payload = _json_mod.dumps(favorites, ensure_ascii=False, separators=(",", ":"))
+    if len(payload.encode("utf-8")) > _FAV_BODY_MAX:
+        raise HTTPException(status_code=413, detail="즐겨찾기 데이터가 너무 큽니다.")
+    now_s = _kst_now().strftime("%Y-%m-%d %H:%M:%S")
+    conflict = None
+    conn = db.get_connection()
+    try:
+        _ensure_favorites_table(conn)
+        row = conn.execute("SELECT payload, rev, updated_at FROM user_favorites WHERE user_id = ?", (uid,)).fetchone()
+        cur_rev = int(row["rev"] or 0) if row else 0
+        if body.base_rev is not None and not isinstance(body.base_rev, bool) and int(body.base_rev) != cur_rev:
+            conflict = _fav_response(row)
+        elif row:
+            # rev 조건부 갱신: 동시에 들어온 다른 저장이 먼저 끝났으면 0행 → 충돌로 처리
+            cur = conn.execute(
+                "UPDATE user_favorites SET payload = ?, rev = ?, updated_at = ? WHERE user_id = ? AND rev = ?",
+                (payload, cur_rev + 1, now_s, uid, cur_rev),
+            )
+            if int(cur.rowcount or 0) != 1:
+                conn.rollback()
+                conflict = _fav_response(conn.execute("SELECT payload, rev, updated_at FROM user_favorites WHERE user_id = ?", (uid,)).fetchone())
+            else:
+                conn.commit()
+                cur_rev += 1
+        else:
+            try:
+                conn.execute(
+                    "INSERT INTO user_favorites (user_id, payload, rev, updated_at) VALUES (?, ?, 1, ?)",
+                    (uid, payload, now_s),
+                )
+                conn.commit()
+                cur_rev = 1
+            except Exception:
+                # 같은 회원의 첫 저장이 동시에 두 번 들어온 경우(UNIQUE 충돌) → 먼저 저장된 목록을 돌려준다
+                conn.rollback()
+                conflict = _fav_response(conn.execute("SELECT payload, rev, updated_at FROM user_favorites WHERE user_id = ?", (uid,)).fetchone())
+    finally:
+        conn.close()
+    if conflict is not None:
+        conflict.update(ok=False, detail="다른 기기에서 즐겨찾기가 먼저 바뀌었습니다. 최신 목록과 합친 뒤 다시 저장합니다.")
+        return JSONResponse(conflict, status_code=409, headers={"Cache-Control": _NO_STORE})
+    return JSONResponse(
+        {"ok": True, "exists": True, "favorites": favorites, "rev": cur_rev, "updated_at": now_s, "max": _FAV_MAX},
+        headers={"Cache-Control": _NO_STORE},
+    )
