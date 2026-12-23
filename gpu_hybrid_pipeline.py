@@ -716,6 +716,9 @@ def run_commit_events(args):
         conn.close()
         print(f"[백업·교체] 기존 AI 이벤트 {len(old_rows)}건 백업({bak_path.name}) 후 삭제 완료")
 
+    # swarm_video_helper commit이 work_dir를 정리하기 전에 category를 미리 읽어둠
+    meta_cat = json.loads(meta_path.read_text(encoding="utf-8")).get("meta", {}).get("category", "")
+
     cmd = [
         sys.executable, "swarm_video_helper.py", "commit",
         "--meta", str(meta_path),
@@ -730,7 +733,6 @@ def run_commit_events(args):
     if roster_names:
         import psycopg2
         from prototype_pose_track import DEFAULT_DSN
-        meta_cat = json.loads(meta_path.read_text(encoding="utf-8")).get("meta", {}).get("category", "")
         conn = psycopg2.connect(DEFAULT_DSN)
         c = conn.cursor()
         updated_names = 0
