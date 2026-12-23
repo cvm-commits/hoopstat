@@ -1603,7 +1603,7 @@ def get_player_season_history(player_id: int):
         JOIN players p ON COALESCE(e.original_player_id, e.player_id) = p.id
         WHERE e.player_id IN ({placeholders})
         GROUP BY substr(g.game_date, 1, 4), g.category, p.team_name
-        ORDER BY season_year ASC, g.category ASC
+        ORDER BY season_year DESC, g.category DESC
         """,
         pids,
     ).fetchall()

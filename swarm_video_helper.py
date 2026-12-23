@@ -761,11 +761,12 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
         gid = int(existing_gid)
         # 기존 합본 중계 games 행이 있으면 중복 생성 없이 이벤트 추가 + analysis_status='완료' 업데이트
         for tm, jno, et, ts, memo in merged:
+            hcat = meta["category"] or ""
             cur.execute(
-                "INSERT OR IGNORE INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, '', 1)",
-                (tm, jno),
+                "INSERT OR IGNORE INTO players (team_name, home_category, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, '', 1)",
+                (tm, hcat, jno),
             )
-            pid = cur.execute("SELECT id FROM players WHERE team_name=? AND jersey_no=?", (tm, jno)).fetchone()[0]
+            pid = cur.execute("SELECT id FROM players WHERE team_name=? AND home_category=? AND jersey_no=?", (tm, hcat, jno)).fetchone()[0]
             cur.execute(
                 "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (gid, pid, et, pts_map.get(et, 0), ts, memo, source),
@@ -801,11 +802,12 @@ def cmd_commit(meta_path: str, events_path: str, source: str = "HoopStat AI 영�
         gid = cur.lastrowid
 
         for tm, jno, et, ts, memo in merged:
+            hcat = meta["category"] or ""
             cur.execute(
-                "INSERT OR IGNORE INTO players (team_name, jersey_no, real_name, is_name_public) VALUES (?, ?, '', 1)",
-                (tm, jno),
+                "INSERT OR IGNORE INTO players (team_name, home_category, jersey_no, real_name, is_name_public) VALUES (?, ?, ?, '', 1)",
+                (tm, hcat, jno),
             )
-            pid = cur.execute("SELECT id FROM players WHERE team_name=? AND jersey_no=?", (tm, jno)).fetchone()[0]
+            pid = cur.execute("SELECT id FROM players WHERE team_name=? AND home_category=? AND jersey_no=?", (tm, hcat, jno)).fetchone()[0]
             cur.execute(
                 "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (gid, pid, et, pts_map.get(et, 0), ts, memo, source),

@@ -730,6 +730,7 @@ def run_commit_events(args):
     if roster_names:
         import psycopg2
         from prototype_pose_track import DEFAULT_DSN
+        meta_cat = json.loads(meta_path.read_text(encoding="utf-8")).get("meta", {}).get("category", "")
         conn = psycopg2.connect(DEFAULT_DSN)
         c = conn.cursor()
         updated_names = 0
@@ -740,13 +741,13 @@ def run_commit_events(args):
             if tm and jno and rname:
                 c.execute(
                     """
-                    INSERT INTO players (team_name, jersey_no, real_name, is_name_public)
-                    VALUES (%s, %s, %s, 1)
-                    ON CONFLICT (team_name, jersey_no)
+                    INSERT INTO players (team_name, home_category, jersey_no, real_name, is_name_public)
+                    VALUES (%s, %s, %s, %s, 1)
+                    ON CONFLICT (team_name, home_category, jersey_no)
                     DO UPDATE SET real_name = EXCLUDED.real_name, is_name_public = 1
                     WHERE COALESCE(players.real_name, '') = ''
                     """,
-                    (tm, jno, rname),
+                    (tm, meta_cat, jno, rname),
                 )
                 updated_names += 1
         conn.commit()
