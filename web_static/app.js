@@ -854,14 +854,11 @@ async function openGameDetail(gameId, opts = {}) {
   await reloadCurrentGame(seq);
 }
 function closeGameDetail() {
-  if (history.state && history.state.hoopstat && (history.state.depth || 0) > 0) {
-    history.back();
-    return;
-  }
   STATE.currentGameId = null;
   document.getElementById('game-detail-stage').style.display = 'none';
   document.getElementById('games-list-stage').style.display = 'block';
   navReplace({ view: 'games', gameId: null });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 async function reloadCurrentGame(reqSeq = null) {
   const sort = document.getElementById('gd-sort').value;
@@ -1490,17 +1487,15 @@ function selectTimelineGame(gid, btn) {
 }
 
 function goBackFromPlayer() {
-  if (history.state && history.state.hoopstat && (history.state.depth || 0) > 0) {
-    history.back();
-    return;
-  }
-  if (STATE.prevView === 'games' && STATE.currentGameId) {
+  // 유튜브 iframe src 변경으로 history.back()이 iframe 내부 히스토리에 가로채이는 현상 방지 -> 직접 뷰 복귀
+  if ((STATE.prevView === 'games' || !STATE.prevView) && STATE.currentGameId) {
     STATE.view = 'games';
     document.querySelectorAll('.view-section').forEach(el => el.classList.remove('active'));
     document.getElementById('view-games').classList.add('active');
     document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === 'games'));
     document.getElementById('games-list-stage').style.display = 'none';
     document.getElementById('game-detail-stage').style.display = 'block';
+    navReplace({ view: 'games', gameId: STATE.currentGameId, playerId: null, playerGameId: null });
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
