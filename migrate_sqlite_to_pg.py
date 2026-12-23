@@ -199,6 +199,9 @@ CREATE INDEX idx_players_team_jersey ON players(team_name, jersey_no);
 CREATE INDEX idx_psc_period_cat ON player_summary_cache(period, category);
 CREATE INDEX idx_psc_period_ppg ON player_summary_cache(period, ppg DESC);
 CREATE INDEX idx_tsc_cat ON team_summary_cache(category, win_rate DESC);
+CREATE INDEX IF NOT EXISTS idx_game_videos_game_id ON game_videos(game_id);
+CREATE INDEX IF NOT EXISTS idx_coach_feedbacks_event_id ON coach_feedbacks(event_id);
+CREATE INDEX IF NOT EXISTS idx_official_records_player_name ON official_records(player_name);
 ANALYZE;
 """
 

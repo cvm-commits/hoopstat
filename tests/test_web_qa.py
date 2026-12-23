@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D + ep6)
+HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D + ep6 + fp7)
 
 실행:  python -m unittest -v tests/test_web_qa.py
 
@@ -451,6 +451,7 @@ class TestPhase4PerfSeo(QABase):
     def test_player_detail_batches_video_lookup(self):
         pid = IDS["scorer"]
         self.get_json(f"/api/players/{pid}")  # 캐시 예열
+        web_server._player_detail_cache_clear()  # fp7: 응답 자체가 2분 캐시되므로, DB 조회 횟수를 재려면 선수 상세 캐시만 비운다
         with mock.patch.object(db, "get_game_videos_batch", wraps=db.get_game_videos_batch) as batch, \
                 mock.patch.object(db, "get_game_videos", wraps=db.get_game_videos) as single, \
                 mock.patch.object(db, "get_connection", wraps=db.get_connection) as conns:
@@ -660,7 +661,7 @@ class TestPhase5Frontend(QABase):
         html = self._read("index.html")
         m = re.search(r'/static/app\.js\?v=([0-9A-Za-z]+)', html)
         self.assertIsNotNone(m)
-        self.assertTrue(m.group(1).endswith(("p5", "p6")), m.group(1))  # Batch C·D 는 …cp5/…dp5, ep6 부터 …ep6 (TestEp6Frontend 에서 정확한 값 검증)
+        self.assertTrue(m.group(1).endswith(("p5", "p6", "p7")), m.group(1))  # Batch C·D 는 …cp5/…dp5, ep6 → …ep6, fp7 → …fp7 (TestEp6Frontend 에서 정확한 값 검증)
         self.assertIn(m.group(1), client.get("/").text)
 
     def test_app_js_wires_new_features(self):
@@ -1049,7 +1050,7 @@ class TestBatchCFrontend(QABase):
         html = self._read("index.html")
         versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
         self.assertEqual(len(versions), 1, versions)
-        self.assertIn(versions.pop()[-3:], ("cp5", "dp5", "ep6"))  # 현재 배포 버전은 …ep6 (TestEp6Frontend 에서 정확한 값 검증)
+        self.assertIn(versions.pop()[-3:], ("cp5", "dp5", "ep6", "fp7"))  # 현재 배포 버전은 …fp7 (TestEp6Frontend 에서 정확한 값 검증)
 
     def test_team_view_and_stat_tabs_markup(self):
         html = self._read("index.html")
@@ -1192,13 +1193,13 @@ class TestBatchDPages(BatchDBase):
     def test_index_links_and_cache_version_batch_d(self):
         html = self._read("index.html")
         versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
-        self.assertEqual(versions, {"20261224ep6"})  # ep6 에서 index.html 의 app.js·styles.css 버전만 올렸다(전용 페이지 자산은 …dp5 유지)
+        self.assertEqual(versions, {"20261224fp7"})  # ep6·fp7 에서 index.html 의 app.js·styles.css 버전만 올렸다(전용 페이지 자산은 …dp5 유지)
         for needle in ('href="/terms"', 'href="/privacy"', 'href="/request-removal"', "이용약관", "개인정보처리방침",
                        "정보 정정·삭제 요청", 'id="btn-signup-top" href="/signup"', 'href="/login?tab=reset"',
                        'class="btn-ghost mobile-more-link" data-guest-only href="/signup"', 'onclick="openAuthModal()"'):
             self.assertIn(needle, html)
         home = client.get("/").text
-        for needle in ("20261224ep6", 'href="/request-removal"', 'href="/signup"'):
+        for needle in ("20261224fp7", 'href="/request-removal"', 'href="/signup"'):
             self.assertIn(needle, home)
         self.assertIn("agree_terms: true", self._read("app.js"))
 
@@ -2062,10 +2063,10 @@ class TestEp6Frontend(QABase):
 
     def test_index_cache_version_ep6(self):
         html = self._read("index.html")
-        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261224ep6"})
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261224fp7"})
         home = client.get("/").text
-        self.assertIn("app.js?v=20261224ep6", home)
-        self.assertIn("styles.css?v=20261224ep6", home)
+        self.assertIn("app.js?v=20261224fp7", home)
+        self.assertIn("styles.css?v=20261224fp7", home)
 
     def test_index_markup(self):
         html = self._read("index.html")
@@ -2154,7 +2155,7 @@ class TestEp6Frontend(QABase):
 class TestEp6DeployVerifier(QABase):
     """묶음 4: verify_live_deploy.py 가 이 서버를 그대로 통과하는지(HTTP 대신 TestClient 로 연결) + 배포 프롬프트 문서."""
 
-    def _run(self, expect_version="20261224ep6"):
+    def _run(self, expect_version="20261224fp7"):
         import contextlib
         import io
         import verify_live_deploy as v
@@ -2190,9 +2191,415 @@ class TestEp6DeployVerifier(QABase):
         with open(os.path.join(ROOT, "docs", "cloud_run_deploy_prompt.md"), encoding="utf-8") as f:
             doc = f.read()
         for needle in ("git pull origin main", "gcloud run deploy hoopstat-web --source .", "asia-northeast3", "pillow", "HOOPSTAT_ADMIN_PIN",
-                       "HOOPSTAT_AUTH_SECRET", "--update-env-vars", "python verify_live_deploy.py", "update-traffic", "20261224ep6"):
+                       "HOOPSTAT_AUTH_SECRET", "--update-env-vars", "python verify_live_deploy.py", "update-traffic", "20261224fp7"):
             self.assertIn(needle, doc)
         self.assertNotIn("postgresql://", doc)   # 접속 문자열·비밀값을 문서에 적지 않는다
+
+
+# ==================== fp7: 선수 상세 0.1초화(서버 2분 캐시·DB 다이어트·경량 응답) · (중복백넘버) 표기 · 유튜브 지연 로딩 ====================
+class TestFp7PlayerDetailCache(BatchDBase):
+    """GET /api/players/{id}: 2분 TTL LRU 캐시 + 피드백/수정 시 무효화 + 연결 1개 + lite 경량 응답."""
+
+    def setUp(self):
+        super().setUp()
+        web_server._player_detail_cache_clear()
+
+    def _get(self, pid, **params):
+        r = client.get(f"/api/players/{pid}", params=params or None)
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        return r
+
+    def test_second_call_is_cache_hit_without_db(self):
+        pid = IDS["scorer"]
+        first = self._get(pid)
+        self.assertEqual(first.headers.get("x-hs-cache"), "MISS")
+        with mock.patch.object(db, "get_connection", wraps=db.get_connection) as conns:
+            second = self._get(pid)
+        self.assertEqual(second.headers.get("x-hs-cache"), "HIT")
+        self.assertEqual(conns.call_count, 0, "캐시 히트는 DB를 조회하지 않는다")
+        self.assertEqual(second.content, first.content)
+        self.assertIn("application/json", second.headers["content-type"])
+        self.assertIn("public", second.headers.get("cache-control", ""))   # 공개 API CDN 헤더 유지
+        self.assertEqual(web_server._PLAYER_DETAIL_TTL_SEC, 120.0)
+
+    def test_miss_uses_at_most_two_connections(self):
+        pid = IDS["scorer"]
+        self._get(pid)  # 선수 요약 맵·또래 인덱스 예열
+        web_server._player_detail_cache_clear()
+        with mock.patch.object(db, "get_connection", wraps=db.get_connection) as conns:
+            r = self._get(pid)
+        self.assertEqual(r.headers.get("x-hs-cache"), "MISS")
+        self.assertLessEqual(conns.call_count, 2, "선수 상세는 DB 연결 1~2개로 묶어 조회한다(예전 8개)")
+        self.assertEqual(len(r.json()["game_log"]), 4)
+        self.assertEqual(len(r.json()["season_history"]), 1)
+
+    def test_ttl_expiry_and_lru_eviction(self):
+        pid = IDS["scorer"]
+        self._get(pid)
+        with mock.patch.object(web_server, "_PLAYER_DETAIL_TTL_SEC", 0.0):
+            self.assertEqual(self._get(pid).headers.get("x-hs-cache"), "MISS")   # 만료된 항목은 다시 계산
+        with mock.patch.object(web_server, "_PLAYER_DETAIL_MAX_KEYS", 2):
+            for key in ("scorer", "eff", "fg"):
+                self._get(IDS[key])
+            self.assertEqual(len(web_server._PLAYER_DETAIL_CACHE), 2)
+            self.assertNotIn((IDS["scorer"], None, False), web_server._PLAYER_DETAIL_CACHE)   # 가장 오래 안 쓰인 선수부터 축출
+        self.assertEqual(web_server._PLAYER_DETAIL_BYTES[0], sum(len(v[1]) for v in web_server._PLAYER_DETAIL_CACHE.values()))
+
+    def test_honeypot_and_missing_player_are_not_cached(self):
+        canary = next(iter(web_server._CANARY_PLAYER_IDS))
+        self.assertEqual(client.get(f"/api/players/{canary}").status_code, 200)
+        self.assertEqual(client.get("/api/players/99999999").status_code, 404)
+        self.assertEqual(len(web_server._PLAYER_DETAIL_CACHE), 0)
+
+    def test_lite_drops_duplicate_shot_events_and_legacy_is_unchanged(self):
+        pid = IDS["scorer"]
+        legacy = self._get(pid).json()
+        lite_r = self._get(pid, lite=1)
+        lite = lite_r.json()
+        self.assertIn("all_events_for_shot", legacy)                 # 기존 클라이언트 호환
+        self.assertEqual(len(legacy["all_events_for_shot"]), len(legacy["events"]))
+        self.assertNotIn("has_location", legacy["events"][0])
+        self.assertNotIn("all_events_for_shot", lite)                # 새 프론트: 중복 전송 제거
+        self.assertEqual([e["id"] for e in lite["events"]], [e["id"] for e in legacy["events"]])
+        self.assertEqual({e["id"]: e["has_location"] for e in lite["events"]},
+                         {e["id"]: e["has_location"] for e in legacy["all_events_for_shot"]})
+        self.assertTrue(any(e["has_location"] for e in lite["events"]))
+        self.assertLess(len(lite_r.content), len(self._get(pid).content) * 0.7, "lite 응답이 충분히 가벼워야 한다")
+        self.assertEqual(lite["player"], legacy["player"])
+        # 경기 필터가 걸리면 events 가 일부뿐이므로 샷 차트용 전체 장면을 계속 내려준다
+        one_game = self._get(pid, lite=1, game_id=IDS["games"][0]).json()
+        self.assertEqual(len(one_game["events"]), 14)
+        self.assertEqual(len(one_game["all_events_for_shot"]), 56)
+        self.assertNotIn("gemini", lite_r.text.lower())               # 외부 AI 이름 정규화는 캐시된 응답에도 유지
+
+    def test_feedback_invalidates_only_that_player(self):
+        scorer, other = IDS["scorer"], IDS["fg"]
+        ev_id = self._rows("SELECT MIN(id) AS i FROM events WHERE player_id = ? AND timestamp_sec > 0", (scorer,))[0]["i"]
+        try:
+            for pid in (scorer, other):
+                self._get(pid); self._get(pid, lite=1)
+            self._get(scorer, lite=1, game_id=IDS["games"][0])
+            self.assertEqual(len(web_server._PLAYER_DETAIL_CACHE), 5)
+            r = client.post(f"/api/events/{ev_id}/feedback", json={"comment": "fp7 무효화 확인", "tag": "👍 굿플레이"}, headers=self.admin)
+            self.assertEqual(r.status_code, 200, r.text[:200])
+            keys = set(web_server._PLAYER_DETAIL_CACHE)
+            self.assertEqual({k[0] for k in keys}, {other}, "피드백이 달린 선수의 모든 변형 키만 지워진다")
+            self.assertEqual(len(keys), 2)
+            after = self._get(scorer, lite=1)
+            self.assertEqual(after.headers.get("x-hs-cache"), "MISS")
+            fbs = next(e for e in after.json()["events"] if e["id"] == ev_id)["feedbacks"]
+            self.assertEqual([f["comment"] for f in fbs], ["fp7 무효화 확인"])
+            self.assertEqual(self._get(other).headers.get("x-hs-cache"), "HIT")
+        finally:
+            conn = db.get_connection()
+            try:
+                conn.execute("DELETE FROM coach_feedbacks WHERE comment = 'fp7 무효화 확인'")
+                conn.commit()
+            finally:
+                conn.close()
+            web_server._player_detail_cache_clear()
+
+    def test_admin_edits_and_cache_refresh_clear_detail_cache(self):
+        pid = IDS["rookie"]
+        self._get(pid)
+        r = client.post(f"/api/admin/players/{pid}", json={"real_name": "정신입", "is_name_public": True}, headers=self.admin)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(web_server._PLAYER_DETAIL_CACHE), 0, "관리자 이름·등번호 수정은 선수 상세 캐시를 비운다")
+        self.assertEqual(self._get(pid).headers.get("x-hs-cache"), "MISS")
+        self.assertEqual(client.post("/api/admin/cache/refresh", headers=self.admin).status_code, 200)
+        self.assertEqual(len(web_server._PLAYER_DETAIL_CACHE), 0, "관리자 '라이브 캐시 갱신'도 선수 상세 캐시를 비운다")
+        self._get(pid)
+        web_server._cache_clear()   # 등번호 정정 승인·병합 승인 등이 부르는 공용 무효화
+        self.assertEqual(len(web_server._PLAYER_DETAIL_CACHE), 0)
+
+    def test_stale_result_is_not_stored_after_invalidation(self):
+        gen = web_server._player_detail_gen()
+        web_server._player_detail_invalidate(IDS["scorer"])           # 계산 도중 무효화가 끼어든 상황
+        self.assertFalse(web_server._player_detail_cache_set((IDS["scorer"], None, False), b"{}", gen))
+        self.assertEqual(len(web_server._PLAYER_DETAIL_CACHE), 0)
+        self.assertTrue(web_server._player_detail_cache_set((IDS["scorer"], None, False), b"{}", web_server._player_detail_gen()))
+        web_server._player_detail_cache_clear()
+
+    def test_fresh_param_bypasses_cache_read(self):
+        pid = IDS["scorer"]
+        self._get(pid, lite=1)
+        self.assertEqual(self._get(pid, lite=1, fresh=1).headers.get("x-hs-cache"), "MISS")
+        self.assertEqual(self._get(pid, lite=1).headers.get("x-hs-cache"), "HIT")
+
+    def test_official_records_use_where_clause(self):
+        conn = db.get_connection()
+        try:
+            conn.executemany(
+                "INSERT INTO official_records (source, league_name, stage, category, team_name, jersey_no, player_name, games, pts, reb, ast, stl)"
+                " VALUES ('fp7-qa', 'QA 공식리그', '예선', ?, ?, '1', ?, 2, 20, 6, 4, 2)",
+                [(CAT, "QA썬더스", "김득점"), (CAT, "다른팀", "김득점"), (CAT, TEAM_A, "다른선수")],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            with mock.patch.object(db, "get_official_records", wraps=db.get_official_records) as off:
+                data = self._get(IDS["scorer"], lite=1).json()
+            self.assertEqual(off.call_args.kwargs.get("player_name"), "김득점")
+            self.assertEqual([(o["team_name"], o["pts"], o["ppg"]) for o in data["official_records"]], [("QA썬더스", 20, 10.0)])
+            self.assertEqual(len(db.get_official_records(player_name="김득점")), 2)   # 이름 조건은 SQL WHERE
+            self.assertEqual(len(db.get_official_records(team_filter=TEAM_A)), 1)
+            self.assertEqual(len(db.get_official_records()), 3)
+            with open(os.path.join(ROOT, "db.py"), encoding="utf-8") as f:
+                src = f.read()
+            self.assertNotIn('"SELECT * FROM official_records ORDER BY team_name, pts DESC"', src)   # 전체 풀스캔 제거
+            self.assertEqual(src.count('SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()'), 0)   # 안 쓰던 선조회 제거
+        finally:
+            conn = db.get_connection()
+            try:
+                conn.execute("DELETE FROM official_records WHERE source = 'fp7-qa'")
+                conn.commit()
+            finally:
+                conn.close()
+            web_server._player_detail_cache_clear()
+
+    def test_indexes_defined_for_sqlite_and_cloud_sql(self):
+        names = ("idx_game_videos_game_id", "idx_coach_feedbacks_event_id", "idx_official_records_player_name")
+        have = {r["name"] for r in self._rows("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        with open(os.path.join(ROOT, "migrate_sqlite_to_pg.py"), encoding="utf-8") as f:
+            mig = f.read()
+        for n in names:
+            self.assertIn(n, have)
+            self.assertIn(f"CREATE INDEX IF NOT EXISTS {n} ON ", mig)
+
+    def test_warm_loop_swaps_without_emptying_cache(self):
+        self._get(IDS["scorer"])
+        old_map = web_server._get_player_stats_map_base()
+        old_games = web_server._get_all_games_base()
+        seen_missing = []
+        real_set = web_server._cache_set
+
+        def spy_set(key, val, ttl=None):
+            # 새 값이 들어오는 순간에도 옛 값이 캐시에 그대로 있어야 한다(= 먼저 비우지 않는다)
+            if key in ("__base_player_map__", "__base_games__"):
+                seen_missing.append(key not in web_server._API_CACHE)
+            return real_set(key, val, ttl)
+
+        with mock.patch.object(web_server, "_WARM_PLAYER_MAP_MAX_AGE_SEC", 10 ** 9), \
+                mock.patch.object(web_server, "_WARM_CORE_MAX_AGE_SEC", 10 ** 9):
+            self.assertEqual(web_server._soft_refresh_tick(), {"core": False, "player_map": False})
+            self.assertIs(web_server._get_player_stats_map_base(), old_map)       # 아직 젊으면 건드리지 않는다
+        with mock.patch.object(web_server, "_WARM_PLAYER_MAP_MAX_AGE_SEC", -1.0), \
+                mock.patch.object(web_server, "_WARM_CORE_MAX_AGE_SEC", -1.0), \
+                mock.patch.object(web_server, "_cache_set", side_effect=spy_set):
+            self.assertEqual(web_server._soft_refresh_tick(), {"core": True, "player_map": True})
+        self.assertEqual(seen_missing, [False, False], "교체 방식: 갱신 중에도 옛 값이 계속 서비스된다")
+        new_map = web_server._get_player_stats_map_base()
+        self.assertIsNot(new_map, old_map)
+        self.assertIsNot(web_server._get_all_games_base(), old_games)
+        self.assertEqual(set(new_map), set(old_map))
+        self.assertIs(web_server._cache_get("__peer_index__")[0], new_map)        # 인덱스도 이어서 예열
+        self.assertEqual(getattr(web_server._CACHE_TLS, "bypass", frozenset()), frozenset())
+        self.assertLess(web_server._WARM_PLAYER_MAP_MAX_AGE_SEC + web_server._WARM_TICK_SEC, web_server._CACHE_TTL_SEC)   # 30분 만료 전에 반드시 갱신
+        with open(os.path.join(ROOT, "web_server.py"), encoding="utf-8") as f:
+            self.assertNotIn("_API_CACHE.pop(k, None)", f.read())
+
+
+class TestFp7DupJersey(BatchDBase):
+    """같은 팀·종별·등번호인데 실명이 다른 선수: DB는 두 번째 선수만 'N (중복백넘버)', 화면은 둘 다 '#N 이름 (중복백넘버)'."""
+
+    TEAM = "QA 중복백넘버팀"
+    OPP = "QA 중복상대팀"
+    DCAT = "QA중복부"
+
+    @classmethod
+    def setUpClass(cls):
+        conn = db.get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("INSERT OR IGNORE INTO teams (team_name, region_sido, region_sigungu, category) VALUES (?, '서울특별시', '성북구', ?)", (cls.TEAM, cls.DCAT))
+
+            def add_player(team, jersey, name):
+                cur.execute("INSERT INTO players (team_name, jersey_no, real_name, is_name_public, home_category) VALUES (?, ?, ?, 1, ?)",
+                            (team, jersey, name, cls.DCAT))
+                return cur.lastrowid
+
+            cls.first = add_player(cls.TEAM, "7", "홍길동")
+            cls.second = add_player(cls.TEAM, "7 (중복백넘버)", "김철수")     # UNIQUE(team_name, home_category, jersey_no) 를 깨지 않는다
+            cls.normal = add_player(cls.TEAM, "8", "보통이")
+            cls.opp = add_player(cls.OPP, "7", "상대편")                     # 다른 팀의 같은 번호는 중복이 아니다
+            cur.execute("INSERT INTO games (tournament, game_date, category, team_a, team_b, youtube_url, youtube_id, created_at) "
+                        "VALUES ('QA 중복백넘버컵', '2026-08-01', ?, ?, ?, '', '', '2026-08-01 09:00:00')", (cls.DCAT, cls.TEAM, cls.OPP))
+            cls.gid = cur.lastrowid
+            for pid, n in ((cls.first, 5), (cls.second, 2), (cls.normal, 1), (cls.opp, 3)):
+                cur.executemany("INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, '2점', 2, 0, '', '기록지')",
+                                [(cls.gid, pid)] * n)
+            conn.commit()
+        finally:
+            conn.close()
+        web_server._cache_clear()
+
+    @classmethod
+    def tearDownClass(cls):
+        conn = db.get_connection()
+        try:
+            ids = (cls.first, cls.second, cls.normal, cls.opp)
+            conn.execute("DELETE FROM events WHERE game_id = ?", (cls.gid,))
+            conn.execute("DELETE FROM game_videos WHERE game_id = ?", (cls.gid,))
+            conn.execute("DELETE FROM games WHERE id = ?", (cls.gid,))
+            conn.execute(f"DELETE FROM player_affiliations WHERE player_id IN ({','.join('?' * 4)})", ids)
+            conn.execute(f"DELETE FROM players WHERE id IN ({','.join('?' * 4)})", ids)
+            conn.execute("DELETE FROM teams WHERE team_name IN (?, ?)", (cls.TEAM, cls.OPP))
+            conn.commit()
+        finally:
+            conn.close()
+        web_server._cache_clear()
+
+    def test_split_helper(self):
+        self.assertEqual(web_server._split_dup_jersey("1 (중복백넘버)"), ("1", True))
+        self.assertEqual(web_server._split_dup_jersey("23(중복백넘버2)"), ("23", True))
+        self.assertEqual(web_server._split_dup_jersey("1"), ("1", False))
+        self.assertEqual(web_server._split_dup_jersey("미상"), ("미상", False))
+        self.assertEqual(web_server._split_dup_jersey(None), ("", False))
+
+    def test_db_keeps_both_players_and_unique_constraint(self):
+        rows = self._rows("SELECT id, jersey_no, real_name FROM players WHERE team_name = ? ORDER BY id", (self.TEAM,))
+        self.assertEqual([(r["jersey_no"], r["real_name"]) for r in rows], [("7", "홍길동"), ("7 (중복백넘버)", "김철수"), ("8", "보통이")])
+        self.assertEqual(web_server._dup_jersey_player_ids(), frozenset({self.first, self.second}))
+        conn = db.get_connection()
+        try:
+            with self.assertRaises(Exception):   # 같은 팀·종별·등번호를 그대로 한 명 더 넣는 것은 여전히 막힌다
+                conn.execute("INSERT INTO players (team_name, jersey_no, real_name, is_name_public, home_category) VALUES (?, '7', '또다른', 1, ?)",
+                             (self.TEAM, self.DCAT))
+            conn.rollback()
+        finally:
+            conn.close()
+
+    def test_player_detail_shows_both_with_marker_and_separate_stats(self):
+        for pid, name, pts in ((self.first, "홍길동", 10), (self.second, "김철수", 4)):
+            p = self.get_json(f"/api/players/{pid}", lite=1)["player"]
+            self.assertEqual(p["jersey_no"], "7")
+            self.assertTrue(p["jersey_dup"])
+            self.assertEqual(p["name_display"], f"{name} (중복백넘버)")
+            self.assertEqual(p["name_plain"], name)
+            self.assertEqual(p["real_name"], name)          # 실명 원본은 건드리지 않는다
+            self.assertEqual(p["total_pts"], pts)           # 두 선수 기록은 합쳐지지 않는다
+        normal = self.get_json(f"/api/players/{self.normal}")["player"]
+        self.assertEqual((normal["jersey_no"], normal["name_display"]), ("8", "보통이"))
+        self.assertNotIn("jersey_dup", normal)
+        opp = self.get_json(f"/api/players/{self.opp}")["player"]
+        self.assertEqual((opp["jersey_no"], opp["name_display"]), ("7", "상대편"))
+        self.assertNotIn("jersey_dup", opp)
+
+    def test_box_score_and_roster_render_marker(self):
+        box = self.get_json(f"/api/games/{self.gid}")
+        by_id = {p["player_id"]: p for p in box["team_a_players"] + box["team_b_players"]}
+        for pid, name in ((self.first, "홍길동"), (self.second, "김철수")):
+            self.assertEqual(by_id[pid]["jersey_no"], "7")
+            self.assertEqual(by_id[pid]["name_display"], f"{name} (중복백넘버)")
+            self.assertEqual(by_id[pid]["player_label"], f"#7 {name} (중복백넘버)")
+        self.assertEqual(by_id[self.normal]["player_label"], "#8 보통이")
+        self.assertEqual(by_id[self.opp]["name_display"], "상대편")
+        roster = self.get_json("/api/teams/roster", team_name=self.TEAM, category=self.DCAT)["players"]
+        self.assertEqual(sorted((p["jersey_no"], p["name_display"]) for p in roster),
+                         [("7", "김철수 (중복백넘버)"), ("7", "홍길동 (중복백넘버)"), ("8", "보통이")])
+
+    def test_apply_is_idempotent(self):
+        p = {"player_id": self.second, "team_name": self.TEAM, "jersey_no": "7 (중복백넘버)", "real_name": "김철수",
+             "is_name_public": 1, "name_display": "김철수", "player_label": "#7 (중복백넘버) 김철수"}
+        once = dict(web_server._apply_real_name(p))
+        twice = dict(web_server._apply_real_name(p))
+        self.assertEqual(once, twice)
+        self.assertEqual((twice["jersey_no"], twice["name_display"], twice["player_label"]), ("7", "김철수 (중복백넘버)", "#7 김철수 (중복백넘버)"))
+
+    def test_admin_can_edit_name_without_touching_marker_jersey(self):
+        r = client.post(f"/api/admin/players/{self.second}", json={"jersey_no": "7 (중복백넘버)", "real_name": "김철수", "is_name_public": True},
+                        headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertFalse(r.json()["jersey_changed"])
+        # 원번호로 되돌리려 하면 첫 번째 선수와 충돌(409), 임의 문자열은 여전히 400
+        self.assertEqual(client.post(f"/api/admin/players/{self.second}", json={"jersey_no": "7"}, headers=self.admin).status_code, 409)
+        self.assertEqual(client.post(f"/api/admin/players/{self.normal}", json={"jersey_no": "8 (중복백넘버)"}, headers=self.admin).status_code, 400)
+        self.assertEqual(client.post(f"/api/admin/players/{self.normal}", json={"jersey_no": "abc"}, headers=self.admin).status_code, 400)
+        self.assertEqual(self._rows("SELECT jersey_no FROM players WHERE id = ?", (self.second,))[0]["jersey_no"], "7 (중복백넘버)")
+
+
+class TestFp7Frontend(QABase):
+    """즉시 화면 전환 + 스켈레톤 + 메모리 캐시 + pointerdown 미리 받기 + 유튜브 썸네일 지연 로딩 + (중복백넘버) 프론트 배선."""
+
+    def _read(self, name):
+        with open(os.path.join(ROOT, "web_static", name), encoding="utf-8") as f:
+            return f.read()
+
+    def _fn(self, js, head):
+        start = js.index(head)
+        return js[start:js.index("\n}\n", start)]
+
+    def test_index_cache_version_fp7(self):
+        html = self._read("index.html")
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261224fp7"})
+        self.assertIn("app.js?v=20261224fp7", client.get("/").text)
+
+    def test_index_markup(self):
+        html = self._read("index.html")
+        for needle in ('<link rel="preconnect" href="https://i.ytimg.com">', 'id="player-skeleton"',
+                       'id="yt-facade" class="yt-facade" data-hs-act="ytFacadePlay"', 'id="yt-facade-img"', 'class="yt-facade-play"'):
+            self.assertIn(needle, html)
+        self.assertIn('<iframe id="yt-iframe" allow="autoplay; encrypted-media" allowfullscreen></iframe>', html)   # src 없음 = 처음엔 유튜브를 안 부른다
+        self.assertRegex(html, r'<button type="button" id="yt-facade"[^>]*\shidden>')
+
+    def test_instant_view_switch_and_skeleton(self):
+        js = self._read("app.js")
+        body = self._fn(js, "async function openPlayerDetail(")
+        self.assertLess(body.index("showPlayerSkeleton(playerId)"), body.index("await fetchPlayerDetail("), "응답을 기다리기 전에 화면부터 바꾼다")
+        self.assertLess(body.index("switchView('player', { silent: true })"), body.index("await fetchPlayerDetail("))
+        self.assertLess(body.index("playerCachePeek("), body.index("await fetchPlayerDetail("))
+        self.assertIn("seq !== STATE._navSeq", body)
+        self.assertNotIn("await apiGet(", body)
+        for needle in ("function playerHeroQuickHtml(", "HS_PLAYER_BRIEF.get(Number(playerId))", "function renderPlayerDetail(",
+                       "function showPlayerLoadError(", "playerRetry:"):
+            self.assertIn(needle, js)
+        css = self._read("styles.css")
+        for needle in ("#view-player.pd-loading", ".pd-sk {", "@keyframes pdSkShimmer", "prefers-reduced-motion"):
+            self.assertIn(needle, css)
+
+    def test_memory_cache_dedupe_and_prefetch(self):
+        js = self._read("app.js")
+        for needle in ("const PLAYER_CACHE_TTL_MS = 120000;", "const HS_PLAYER_CACHE = new Map();", "const HS_PLAYER_INFLIGHT = new Map();",
+                       "const pending = HS_PLAYER_INFLIGHT.get(url);", "document.addEventListener('pointerdown'", "function prefetchPlayer(",
+                       "if (HS_PREFETCH_LOG.length >= 6) return;", "function invalidatePlayerCache(", "?lite=1", "&fresh=1&_=",
+                       "openPlayerDetail(STATE.currentPlayerData.player.player_id, null, { fresh: true })",
+                       "openPlayerDetail(p.player_id, null, { fresh: true })"):
+            self.assertIn(needle, js)
+        self.assertNotIn("apiGet(`/api/players/${pid}`)", js)             # 모든 선수 상세 호출이 같은 캐시를 탄다
+        self.assertNotIn("apiGet(`/api/players/${playerId}", js)
+        post = self._fn(js, "async function apiPostJson(")
+        self.assertIn("invalidatePlayerCache();", post)                    # 쓰기 성공 → 클라이언트 캐시 무효화
+        prefetch = self._fn(js, "function prefetchPlayer(")
+        self.assertNotIn("querySelectorAll", prefetch)                     # 목록 전체 prefetch 금지(누른 1명만)
+
+    def test_shot_chart_reuses_events(self):
+        js = self._read("app.js")
+        self.assertIn("return (data && (data.all_events_for_shot || data.events)) || [];", js)
+        self.assertEqual(js.count(".all_events_for_shot"), 1)              # shotEventsOf 안에서만 참조
+        self.assertGreaterEqual(js.count("shotEventsOf("), 5)
+
+    def test_youtube_lazy_loading(self):
+        js = self._read("app.js")
+        body = self._fn(js, "function setYtIframe(")
+        self.assertIn("if (!autoplay && showYtFacade(ytId)) {", body)
+        self.assertLess(body.index("showYtFacade(ytId)"), body.index("document.getElementById('yt-iframe').src ="))
+        self.assertIn("`https://i.ytimg.com/vi/${encodeURIComponent(String(ytId))}/hqdefault.jpg`", js)
+        self.assertIn("ytFacadePlay: () => mountYtFromFacade(),", js)
+        self.assertIn("setYtIframe(window._curYtId, window._curStartSec || 0, true)", js)
+        self.assertIn("if (ev) playEventClip(ev, true);", js)             # 타임라인 '보기' = 즉시 재생으로 iframe 마운트
+        self.assertIn("if (anyVidEv) playEventClip(anyVidEv, false);", js)  # 상세 진입 시에는 썸네일만
+        clear = self._fn(js, "function clearYtPlayer(")
+        self.assertIn("hideYtFacade();", clear)
+        css = self._read("styles.css")
+        for needle in (".yt-facade {", ".yt-facade[hidden] { display: none; }", ".yt-facade-play {"):
+            self.assertIn(needle, css)
+
+    def test_dup_jersey_frontend_rule(self):
+        js = self._read("app.js")
+        for needle in ("const HS_DUP_JERSEY_MARK = '(중복백넘버)';", "function hsSplitDupJersey(", "function hsNormalizeApi(",
+                       "return hsNormalizeApi(await r.json());", "node.jersey_dup = true;", "node.name_display = hsWithDupMark(node.name_display);"):
+            self.assertIn(needle, js)
 
 
 if __name__ == "__main__":

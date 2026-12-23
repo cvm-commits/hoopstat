@@ -23,6 +23,7 @@ from typing import Literal, Optional
 from urllib.parse import quote as _url_quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
@@ -607,7 +608,13 @@ def _cache_is_protected(key) -> bool:
     return (isinstance(key, str) and key.startswith("__")) or key in _CACHE_PROTECTED_KEYS
 
 
+_CACHE_TLS = threading.local()   # 예열 스레드가 "캐시를 비우지 않고" 새 값을 계산해 교체할 때 쓰는 스레드별 우회 키
+_CACHE_EPOCH = [0]               # _cache_clear() 가 불릴 때마다 +1 (무효화 이전에 시작한 계산 결과를 버리는 데 쓴다)
+
+
 def _cache_get(key):
+    if key in getattr(_CACHE_TLS, "bypass", ()):
+        return None   # 이 스레드만 캐시 미스로 취급 → 새로 계산한 값이 _cache_set 으로 교체된다(다른 요청은 옛 값을 계속 받는다)
     with _CACHE_LOCK:
         item = _API_CACHE.get(key)
         if item is None:
@@ -636,9 +643,87 @@ def _cache_set(key, val, ttl: Optional[float] = None):
     return val
 
 
+def _cache_age(key) -> Optional[float]:
+    """캐시 항목이 만들어진 뒤 흐른 초. 없으면 None."""
+    with _CACHE_LOCK:
+        item = _API_CACHE.get(key)
+    return None if item is None else (time.time() - item[0])
+
+
 def _cache_clear():
     with _CACHE_LOCK:
         _API_CACHE.clear()
+        _CACHE_EPOCH[0] += 1
+    _player_detail_cache_clear()
+
+
+# ---- fp7: 선수 상세(GET /api/players/{id}) 전용 2분 TTL LRU 캐시 ----
+# - 직렬화가 끝난 JSON 바이트를 저장한다(캐시 히트 = DB 0회 + 직렬화 0회, 캐시된 값이 뒤에서 변형될 일도 없다).
+# - 키 = (선수 ID, game_id 필터, lite 여부). 선수 1명을 무효화하면 그 선수의 모든 변형 키를 지운다.
+# - 세대 번호: 무효화 이전에 시작한 조회가 뒤늦게 옛 값을 저장하지 못하게 한다.
+# - 응답은 로그인·권한과 무관하게 같다(공개 데이터만 담는다). 허니팟 ID·404 는 저장하지 않는다.
+_PLAYER_DETAIL_CACHE: "OrderedDict" = OrderedDict()
+_PLAYER_DETAIL_TTL_SEC = 120.0
+_PLAYER_DETAIL_MAX_KEYS = 300
+_PLAYER_DETAIL_MAX_BODY = 1_500_000          # 이보다 큰 응답(장면 수천 개)은 저장하지 않는다
+_PLAYER_DETAIL_MAX_TOTAL = 48 * 1024 * 1024  # 전체 바이트 상한
+_PLAYER_DETAIL_LOCK = threading.Lock()
+_PLAYER_DETAIL_GEN = [0]
+_PLAYER_DETAIL_BYTES = [0]
+
+
+def _player_detail_gen() -> int:
+    return _PLAYER_DETAIL_GEN[0]
+
+
+def _player_detail_cache_get(key) -> Optional[bytes]:
+    with _PLAYER_DETAIL_LOCK:
+        item = _PLAYER_DETAIL_CACHE.get(key)
+        if item is None:
+            return None
+        if (time.time() - item[0]) < _PLAYER_DETAIL_TTL_SEC:
+            _PLAYER_DETAIL_CACHE.move_to_end(key)
+            return item[1]
+        _PLAYER_DETAIL_BYTES[0] -= len(item[1])
+        del _PLAYER_DETAIL_CACHE[key]
+    return None
+
+
+def _player_detail_cache_set(key, body: bytes, gen: int) -> bool:
+    if len(body) > _PLAYER_DETAIL_MAX_BODY:
+        return False
+    with _PLAYER_DETAIL_LOCK:
+        if gen != _PLAYER_DETAIL_GEN[0]:
+            return False   # 계산 도중 무효화가 일어났다 → 옛 값일 수 있으므로 버린다
+        old = _PLAYER_DETAIL_CACHE.pop(key, None)
+        if old is not None:
+            _PLAYER_DETAIL_BYTES[0] -= len(old[1])
+        _PLAYER_DETAIL_CACHE[key] = (time.time(), body)
+        _PLAYER_DETAIL_BYTES[0] += len(body)
+        while len(_PLAYER_DETAIL_CACHE) > 1 and (
+            len(_PLAYER_DETAIL_CACHE) > _PLAYER_DETAIL_MAX_KEYS or _PLAYER_DETAIL_BYTES[0] > _PLAYER_DETAIL_MAX_TOTAL
+        ):
+            _k, victim = _PLAYER_DETAIL_CACHE.popitem(last=False)   # 가장 오래 안 쓰인 선수부터 축출
+            _PLAYER_DETAIL_BYTES[0] -= len(victim[1])
+    return True
+
+
+def _player_detail_invalidate(*player_ids) -> int:
+    """선수 1명(또는 여러 명)의 상세 캐시를 즉시 지운다(코치 피드백 작성 등). 지운 키 수를 돌려준다."""
+    ids = {int(p) for p in player_ids if p is not None}
+    with _PLAYER_DETAIL_LOCK:
+        _PLAYER_DETAIL_GEN[0] += 1
+        victims = [k for k in _PLAYER_DETAIL_CACHE if k[0] in ids]
+        for k in victims:
+            _PLAYER_DETAIL_BYTES[0] -= len(_PLAYER_DETAIL_CACHE.pop(k)[1])
+    return len(victims)
+
+
+def _player_detail_cache_clear():
+    with _PLAYER_DETAIL_LOCK:
+        _PLAYER_DETAIL_GEN[0] += 1
+        _PLAYER_DETAIL_CACHE.clear()
+        _PLAYER_DETAIL_BYTES[0] = 0
 
 
 # ---- C6·C7: 한국시간(KST, UTC+9) 기준 "오늘"·현재 시즌 연도 (Cloud Run 컨테이너는 UTC라 datetime.now()를 쓰면 9시간 어긋난다) ----
@@ -698,6 +783,15 @@ def _get_player_stats_map_base() -> dict[int, dict]:
     cached = _cache_get("__base_player_map__")
     if cached is not None:
         return cached
+    epoch = _CACHE_EPOCH[0]
+    pmap = _load_player_stats_map()
+    if epoch != _CACHE_EPOCH[0]:
+        return pmap   # 적재 도중 캐시 무효화(관리자 수정 등)가 있었다 → 이 값은 저장하지 않고 이번 요청에만 쓴다
+    return _cache_set("__base_player_map__", pmap)
+
+
+def _load_player_stats_map() -> dict[int, dict]:
+    """player_summary_cache(period='all')를 DB에서 읽어 선수 요약 맵을 새로 만든다(캐시를 읽지도 쓰지도 않는다)."""
     import json as _json
     conn = db.get_connection()
     try:
@@ -713,7 +807,7 @@ def _get_player_stats_map_base() -> dict[int, dict]:
         pmap = {int(p["player_id"]): p for p in all_p}
     for p in pmap.values():
         _apply_real_name(p)
-    return _cache_set("__base_player_map__", pmap)
+    return pmap
 
 
 def _fetch_player_summary_live(player_id: int) -> Optional[dict]:
@@ -875,21 +969,65 @@ def _refresh_core_caches():
     api_pro_players()
 
 
-@app.on_event("startup")
-def _warm_cache_on_startup():
-    """서버 기동 직후 및 12분마다 백그라운드에서 핵심 캐시를 미리 갱신해 사용자 요청 시 0ms 캐시 히트를 유지한다."""
-    def _bg():
-        while True:
+_WARM_TICK_SEC = 300.0             # 예열 루프 점검 주기(5분)
+_WARM_CORE_MAX_AGE_SEC = 690.0     # 경기·대회·홈 개요: 약 12분마다 새 값으로 교체(기존 주기 유지)
+_WARM_PLAYER_MAP_MAX_AGE_SEC = 1140.0  # 선수 요약 맵(TTL 30분): 19분이 넘으면 미리 교체 → 늦어도 24분 안에 갱신, 만료(30분)를 밟지 않는다
+_WARM_LOCK = threading.Lock()
+
+
+def _soft_refresh(keys, fn) -> bool:
+    """keys 를 "이 스레드에서만" 캐시 미스로 만들어 fn 이 새 값을 계산·교체하게 한다.
+    캐시를 먼저 비우지 않으므로 계산이 끝날 때까지 다른 요청은 옛 값을 0ms 로 계속 받고, 계산이 실패하면 옛 값이 그대로 남는다."""
+    _CACHE_TLS.bypass = frozenset(keys)
+    try:
+        fn()
+        return True
+    except Exception:
+        return False
+    finally:
+        _CACHE_TLS.bypass = frozenset()
+
+
+def _soft_refresh_tick() -> dict:
+    """예열 루프 1회분. 만료가 가까운 핵심 캐시를 새 값으로 부드럽게 교체하고, 이미 만료된 응답 캐시를 다시 채운다."""
+    done = {"core": False, "player_map": False}
+    if not _WARM_LOCK.acquire(blocking=False):
+        return done
+    try:
+        age = _cache_age("__base_games__")
+        if age is None or age >= _WARM_CORE_MAX_AGE_SEC:
+            _soft_refresh(("__base_games__",), _get_all_games_base)
+            _soft_refresh(("__base_tournaments__",), _get_all_tournaments_base)
+            _soft_refresh(("overview",), api_overview)
+            done["core"] = True
+        age = _cache_age("__base_player_map__")
+        if age is None or age >= _WARM_PLAYER_MAP_MAX_AGE_SEC:
+            done["player_map"] = _soft_refresh(("__base_player_map__",), _get_player_stats_map_base)
+        # 선수 맵·경기 목록이 바뀌었으면 여기서 인덱스(또래 백분위·부문 순위·팀)를 미리 다시 만든다(첫 방문자가 비용을 내지 않게).
+        for build in (_get_peer_index, _get_stat_rank_index, _get_team_index):
             try:
-                _refresh_core_caches()
+                build()
             except Exception:
                 pass
-            time.sleep(720)
-            # 12분마다 백그라운드 갱신 전에 만료 임박 키만 조용히 재계산
+        _refresh_core_caches()   # 만료된 응답 캐시(경기 목록·순위 기본 화면 등)만 다시 채워진다
+    finally:
+        _WARM_LOCK.release()
+    return done
+
+
+@app.on_event("startup")
+def _warm_cache_on_startup():
+    """서버 기동 직후 핵심 캐시를 채우고, 5분마다 만료가 가까운 캐시를 "비우지 않고 교체"해 사용자 요청이 항상 캐시 히트가 되게 한다.
+    (예전에는 12분마다 키를 먼저 지운 뒤 다시 계산했고, 선수 요약 맵은 30분 만료 후 첫 방문자가 재적재 비용을 냈다.)"""
+    def _bg():
+        try:
+            _refresh_core_caches()
+        except Exception:
+            pass
+        while True:
+            time.sleep(_WARM_TICK_SEC)
             try:
-                with _CACHE_LOCK:
-                    for k in ("__base_games__", "__base_tournaments__", "overview"):
-                        _API_CACHE.pop(k, None)
+                _soft_refresh_tick()
             except Exception:
                 pass
 
@@ -1027,6 +1165,68 @@ def _apply_real_name(p: dict) -> dict:
             p["player_label"] = f"#{p.get('jersey_no')} {rn}"
             if "display_name" in p:
                 p["display_name"] = f"{p.get('team_name') or ''} {p['player_label']}"
+    return _apply_dup_jersey(p)
+
+
+# ---- fp7: 같은 팀·같은 종별·같은 등번호인데 실명이 다른 선수 쌍 = "(중복백넘버)" 표기 ----
+# DB: 두 번째 선수의 players.jersey_no 를 "12 (중복백넘버)" 로 저장해 UNIQUE(team_name, home_category, jersey_no)를 지킨다
+#     (events.player_id 는 그대로라 두 선수 기록이 100% 분리 보존된다). 첫 번째 선수의 등번호·실명 원본은 건드리지 않는다.
+# 화면: 두 선수 모두 "#12 홍길동 (중복백넘버)" 로 보이도록 응답 경계에서
+#     jersey_no="12", jersey_dup=True, name_plain="홍길동", name_display="홍길동 (중복백넘버)" 를 내려준다.
+_DUP_JERSEY_MARK = "(중복백넘버)"
+_DUP_JERSEY_TAIL_RE = re.compile(r"\s*\(중복백넘버\d*\)\s*$")
+_DUP_JERSEY_ANY_RE = re.compile(r"\s*\(중복백넘버\d*\)")
+
+
+def _split_dup_jersey(jersey_no) -> tuple:
+    """'12 (중복백넘버)' → ('12', True), '12' → ('12', False)."""
+    s = "" if jersey_no is None else str(jersey_no)
+    m = _DUP_JERSEY_TAIL_RE.search(s)
+    return (s[:m.start()].strip(), True) if m else (s, False)
+
+
+def _dup_jersey_player_ids() -> frozenset:
+    """(중복백넘버) 표기 대상 선수 ID 집합: 마커가 저장된 선수 + 같은 팀·같은 종별에서 원래 번호를 쓰는 상대 선수. 10분 캐시."""
+    cached = _cache_get("__dup_jersey_ids__")
+    if cached is not None:
+        return cached
+    ids: set = set()
+    try:
+        with closing(db.get_connection()) as conn:
+            marked = [dict(r) for r in conn.execute(
+                "SELECT id, team_name, home_category, jersey_no FROM players WHERE jersey_no LIKE ?", ("%(중복백넘버%",)
+            ).fetchall()]
+            for m in marked:
+                base, is_dup = _split_dup_jersey(m["jersey_no"])
+                if not is_dup:
+                    continue
+                ids.add(int(m["id"]))
+                for r in conn.execute(
+                    "SELECT id FROM players WHERE team_name = ? AND jersey_no = ? AND COALESCE(home_category, '') = ?",
+                    (m["team_name"], base, str(m["home_category"] or "")),
+                ).fetchall():
+                    ids.add(int(r["id"]))
+    except Exception:
+        return frozenset()   # 조회 실패는 저장하지 않는다(다음 요청에서 다시 시도)
+    return _cache_set("__dup_jersey_ids__", frozenset(ids), _CACHE_SHORT_TTL_SEC)
+
+
+def _apply_dup_jersey(p: dict) -> dict:
+    """선수 dict 1건에 (중복백넘버) 표시 규칙을 적용한다. 제자리 수정, 여러 번 불러도 결과가 같다."""
+    base, marked = _split_dup_jersey(p.get("jersey_no"))
+    if not (marked or p.get("jersey_dup")):
+        pid = p.get("player_id")
+        if pid is None or isinstance(pid, bool) or not isinstance(pid, int) or pid not in _dup_jersey_player_ids():
+            return p
+    p["jersey_no"] = base
+    p["jersey_dup"] = True
+    if "name_display" in p:
+        plain = _DUP_JERSEY_ANY_RE.sub("", str(p.get("name_display") or "")).strip() or "미등록"
+        p["name_plain"] = plain
+        p["name_display"] = f"{plain} {_DUP_JERSEY_MARK}"
+    for k in ("player_label", "display_name"):
+        if p.get(k):
+            p[k] = f"{_DUP_JERSEY_ANY_RE.sub('', str(p[k])).strip()} {_DUP_JERSEY_MARK}"
     return p
 
 
@@ -2517,7 +2717,11 @@ def api_players_brief(ids: str = ""):
 
 
 @app.get("/api/players/{player_id}")
-def api_player_detail(player_id: int, request: Request, game_id: Optional[int] = None):
+def api_player_detail(player_id: int, request: Request, game_id: Optional[int] = None, lite: bool = False, fresh: bool = False):
+    """선수 상세. 2분 TTL LRU 캐시(직렬화된 JSON) → 캐시 히트는 DB 0회.
+    - lite=1 (새 프론트): events 에 has_location 을 싣고, game_id 필터가 없으면 내용이 같은 all_events_for_shot 을 생략한다(응답 절반).
+      lite 없이 부르는 기존 클라이언트는 예전 응답 그대로 받는다.
+    - fresh=1: 캐시를 읽지 않고 새로 계산한다(피드백 작성 직후 재조회용. 결과는 다시 캐시에 저장)."""
     if player_id in _CANARY_PLAYER_IDS:
         _log_security_event("HONEYPOT_PLAYER_HIT", request, {"player_id": player_id})
         return {
@@ -2546,6 +2750,20 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
             "angle_videos": [],
             "_meta": {"source": "HoopStat", "fp": f"HS-CNRY-P-{player_id}", "notice": "Protected-DB-Art93"},
         }
+    ckey = (int(player_id), game_id, bool(lite))
+    if not fresh:
+        body = _player_detail_cache_get(ckey)
+        if body is not None:
+            return Response(content=body, media_type="application/json", headers={"X-HS-Cache": "HIT"})
+    gen = _player_detail_gen()
+    payload = _build_player_detail(player_id, game_id, bool(lite))
+    body = JSONResponse(content=jsonable_encoder(payload)).body
+    _player_detail_cache_set(ckey, body, gen)
+    return Response(content=body, media_type="application/json", headers={"X-HS-Cache": "MISS"})
+
+
+def _build_player_detail(player_id: int, game_id: Optional[int], lite: bool) -> dict:
+    """선수 상세 응답을 DB 연결 1개로 만든다(예전: 조회마다 연결을 따로 빌려 8회)."""
     pmap = _get_player_stats_map_base()
     base_p = pmap.get(player_id)
     if not base_p:
@@ -2556,12 +2774,25 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
     if not base_p:
         raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
     player = _apply_real_name(dict(base_p))
-    events = db.get_player_events(player_id)
+    with closing(db.get_connection()) as conn:
+        return _build_player_detail_with(conn, player, player_id, game_id, lite)
+
+
+def _build_player_detail_with(conn, player: dict, player_id: int, game_id: Optional[int], lite: bool) -> dict:
+    events = db.get_player_events(player_id, conn=conn)
     if game_id is not None:
         filtered_events = [e for e in events if e["game_id"] == game_id]
     else:
         filtered_events = events
-    fb_map = db.get_feedbacks_for_events([e["id"] for e in filtered_events])
+    fb_map = db.get_feedbacks_for_player(player_id, conn=conn)
+
+    def _has_location(ev) -> bool:
+        # 반코트 샷 차트용 위치 확인 여부 (영상 분석 완료 슛만 true, 기록지 선반영은 false)
+        return bool(
+            (ev.get("timestamp_sec") or 0) > 0
+            and ("기록지" not in str(ev.get("source") or ""))
+            and ("선반영" not in str(ev.get("memo") or ""))
+        )
 
     # 멀티앵글 자동 선택 정보 첨부
     enriched_events = []
@@ -2570,7 +2801,7 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
     vid_gids = {ev["game_id"] for ev in filtered_events}
     if active_gid:
         vid_gids.add(active_gid)
-    game_vids_cache = db.get_game_videos_batch(vid_gids, primary_only=True)
+    game_vids_cache = db.get_game_videos_batch(vid_gids, primary_only=True, conn=conn)
     for ev in filtered_events:
         gid = ev["game_id"]
         picked = db.pick_best_video_for_event(
@@ -2579,6 +2810,7 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
         )
         enriched_events.append({
             **ev,
+            **({"has_location": _has_location(ev)} if lite else {}),
             "best_youtube_id": picked["youtube_id"],
             "best_timestamp_sec": picked["timestamp_sec"],
             "best_camera_angle": picked["camera_angle"],
@@ -2586,15 +2818,31 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
             "feedbacks": fb_map.get(ev["id"], []),
         })
 
-    game_log = db.get_player_game_log(player_id)
+    game_log = db.get_player_game_log(player_id, conn=conn)
     player["affiliations"] = [
-        label for label in db.get_player_affiliations(player_id)
+        label for label in db.get_player_affiliations(player_id, conn=conn)
         if label["status"] in ("active", "former")
     ]
+    player["play_up_games"] = db.get_play_up_games(game_log)
+    season_hist = db.get_player_season_history(player_id, conn=conn)
+
+    # 동명이인 오매칭 방지 (공개 실명 + 팀명 일치). 이름 조건은 SQL WHERE player_name = ? 로 건다(전체 풀스캔 제거).
+    # (중복백넘버) 접미사가 붙은 표시 이름이 아니라 순수 이름(name_plain)으로 찾는다.
+    official_name = str(player.get("name_plain") or player.get("name_display") or "")
+    norm_team = "".join(str(player.get("team_name", "")).split())
+    official = (
+        [
+            o for o in db.get_official_records(player_name=official_name, conn=conn)
+            if "".join(str(o.get("team_name", "")).split()) == norm_team
+        ]
+        if official_name not in ("", "미등록", "-")
+        else []
+    )
     # KBL 유스 공식 프로필(출생연도·신장·포지션·시즌별 출전 성장 이력) 보강 조회 (14세 미만 보호: 연도만 노출)
+    # (같은 연결의 마지막 조회로 둔다: 실패해도 앞선 조회 결과에 영향이 없고, 실패 시 rollback 으로 연결을 깨끗이 돌려준다)
     kbl_appearances = []
     try:
-      with closing(db.get_connection()) as conn_p:
+        conn_p = conn
         prow = conn_p.execute(
             "SELECT birth_year, height_cm, position_name, profile_source, kbl_player_no, is_name_public FROM players WHERE id = ?",
             (player_id,),
@@ -2619,34 +2867,15 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
                             key=lambda x: (-int(x.get("season_year") or 0), str(x.get("tournament") or "")),
                         )
     except Exception:
-        pass
-    player["play_up_games"] = db.get_play_up_games(game_log)
-    season_hist = db.get_player_season_history(player_id)
-
-    # 동명이인 오매칭 방지 (공개 실명 + 팀명 일치)
-    norm_team = "".join(str(player.get("team_name", "")).split())
-    official = (
-        [
-            o for o in db.get_official_records(player_name=player["name_display"])
-            if "".join(str(o.get("team_name", "")).split()) == norm_team
-        ]
-        if player["name_display"] not in ("미등록", "-")
-        else []
-    )
+        try:
+            conn.rollback()
+        except Exception:
+            pass
     angle_videos = game_vids_cache.get(active_gid, []) if active_gid else []
 
-    # 반코트 샷 차트용 위치 확인 여부 플래그 (영상 분석 완료 슛만 true, 기록지 선반영은 false)
-    shot_events = []
-    for ev in events:
-        src = str(ev.get("source") or "")
-        memo = str(ev.get("memo") or "")
-        has_loc = bool(
-            (ev.get("timestamp_sec") or 0) > 0
-            and ("기록지" not in src)
-            and ("선반영" not in memo)
-            and ("기록지 선반영" not in memo)
-        )
-        shot_events.append({**ev, "has_location": has_loc})
+    # lite + game_id 필터 없음: events 가 전체 장면이고 has_location 도 들어 있으므로 all_events_for_shot 을 따로 보내지 않는다.
+    # (기존 호출·경기 필터 호출은 예전처럼 전체 슛 장면을 all_events_for_shot 으로 내려준다)
+    shot_events = None if (lite and game_id is None) else [{**ev, "has_location": _has_location(ev)} for ev in events]
 
     # Phase 5: 같은 종별 또래 대비 백분위(캐시된 선수 요약만 사용, 추가 DB 조회 없음). 실패해도 선수 상세는 그대로 연다.
     try:
@@ -2666,7 +2895,7 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
         "peer_percentiles": peer_pct,
         "stat_ranks": stat_ranks,
         "events": enriched_events,
-        "all_events_for_shot": shot_events,
+        **({} if shot_events is None else {"all_events_for_shot": shot_events}),
         "game_log": game_log,
         "season_history": season_hist,
         "kbl_appearances": kbl_appearances,
@@ -3473,6 +3702,11 @@ def api_add_feedback(event_id: int, body: FeedbackBody, request: Request):
     else:
         coach_name = f"{(actor.get('name') or '회원')[:24]} ({(actor.get('role') or '회원')[:10]})"
     db.add_coach_feedback(event_id, body.comment.strip()[:500], (body.tag or "")[:20], coach_name)
+    # 피드백이 달린 선수의 상세 캐시만 즉시 지운다(다른 선수 캐시는 그대로 둔다)
+    try:
+        _player_detail_invalidate(*db.get_event_player_ids(event_id))
+    except Exception:
+        _player_detail_cache_clear()
     return {"ok": True}
 
 
@@ -3602,6 +3836,7 @@ def api_add_game_video(game_id: int, body: AddVideoBody, request: Request):
             source_type="유튜브링크",
             uploader_name=body.uploader_name,
         )
+        _player_detail_cache_clear()   # 대표 영상·멀티앵글이 바뀌면 선수 상세의 재생 영상도 바로 바뀌어야 한다
         return {"ok": True, **res}
     except Exception as ex:
         raise HTTPException(status_code=400, detail=str(ex))
@@ -3754,7 +3989,9 @@ _JERSEY_RE = re.compile(r"^\d{1,3}$")
 def _admin_change_jersey(pid: int, raw_jersey: str) -> bool:
     """선수 등번호를 바꾼다. 같은 팀·같은 종별에 이미 그 번호를 쓰는 선수가 있으면 409. 바뀌었으면 True."""
     jersey = str(raw_jersey or "").strip()
-    if not (_JERSEY_RE.match(jersey) or jersey in ("미상", "벤치")):
+    # "12 (중복백넘버)" 선수의 이름만 고칠 때 폼이 기존 등번호를 그대로 되보내도 통과하도록, 값이 안 바뀐 경우는 형식 검사 전에 걸러낸다.
+    jersey_ok = bool(_JERSEY_RE.match(jersey) or jersey in ("미상", "벤치"))
+    if not jersey_ok and _DUP_JERSEY_MARK not in jersey:
         raise HTTPException(status_code=400, detail="등번호는 숫자(0~999) 또는 '미상'·'벤치'만 입력할 수 있습니다.")
     conn = db.get_connection()
     try:
@@ -3763,6 +4000,8 @@ def _admin_change_jersey(pid: int, raw_jersey: str) -> bool:
             raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
         if str(row["jersey_no"] or "") == jersey:
             return False
+        if not jersey_ok:
+            raise HTTPException(status_code=400, detail="등번호는 숫자(0~999) 또는 '미상'·'벤치'만 입력할 수 있습니다.")
         clash = conn.execute(
             "SELECT id FROM players WHERE team_name = ? AND jersey_no = ? AND COALESCE(home_category, '') = ? AND id <> ?",
             (row["team_name"], jersey, str(row["home_category"] or ""), pid),

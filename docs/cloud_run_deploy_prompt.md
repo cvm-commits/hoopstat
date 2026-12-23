@@ -10,7 +10,7 @@
 | Cloud Run 서비스 / 리전 | `hoopstat-web` / `asia-northeast3` (서울) |
 | 공개 주소 | https://hoopstat.web.app (Firebase Hosting → Cloud Run 리라이트, `firebase.json`) |
 | 빌드 방식 | 저장소 루트 `Dockerfile` (`requirements_web.txt` 에 `pillow` 포함 — OG 이미지 렌더에 필수) |
-| 이번 배포 판 | 정적 자산 캐시 버전 `20261224ep6` |
+| 이번 배포 판 | 정적 자산 캐시 버전 `20261224fp7` |
 
 ---
 
@@ -23,7 +23,7 @@
 [고정 값]
 - GCP 프로젝트: project-efdb55d1-dcff-44dd-85c
 - Cloud Run 서비스: hoopstat-web / 리전: asia-northeast3
-- 기대 캐시 버전: 20261224ep6
+- 기대 캐시 버전: 20261224fp7
 
 [0. 사전 점검]
 1) 저장소 폴더(hoopstat)로 이동해서 `git status` 로 작업 트리가 깨끗한지 확인해. 커밋 안 된 변경이 있으면 건드리지 말고 나에게 먼저 물어봐.
@@ -35,7 +35,7 @@
 [1. 최신 코드 받기]
 1) `git pull origin main`
 2) 아래가 모두 맞는지 확인해. 하나라도 아니면 멈추고 알려 줘.
-   - `web_static/index.html` 안에 `app.js?v=20261224ep6` 와 `styles.css?v=20261224ep6` 가 있다.
+   - `web_static/index.html` 안에 `app.js?v=20261224fp7` 와 `styles.css?v=20261224fp7` 가 있다.
    - `requirements_web.txt` 에 `pillow` 줄이 있다.
    - `verify_live_deploy.py` 파일이 있다.
 3) 로컬 검증(운영 DB를 건드리지 않는 임시 SQLite 테스트):

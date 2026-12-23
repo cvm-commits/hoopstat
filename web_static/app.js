@@ -233,7 +233,154 @@ function hsCanWrite() {
 async function apiGet(url) {
   const r = await fetch(url, { headers: hsHeaders(url) });
   if (!r.ok) throw new Error(await r.text());
-  return r.json();
+  return hsNormalizeApi(await r.json());
+}
+
+/* ==================== fp7: (중복백넘버) 표시 규칙 + 선수 요약 기억 ====================
+   같은 팀·같은 종별·같은 등번호인데 실명이 다른 선수는 DB에 jersey_no 가 "12 (중복백넘버)" 로 저장된다.
+   서버가 jersey_no="12", name_display="홍길동 (중복백넘버)" 로 정리해 내려주지만, 정리되지 않은 값이 와도
+   화면이 항상 "#12 홍길동 (중복백넘버)" 로 그려지도록 모든 API 응답을 여기서 한 번 더 정리한다.
+   같은 순회에서 선수 요약(이름·등번호·팀·종별·평균 득점)을 기억해 두었다가 선수 상세의 즉시 헤더에 쓴다. */
+const HS_DUP_JERSEY_MARK = '(중복백넘버)';
+const HS_DUP_JERSEY_RE = /\s*\(중복백넘버\d*\)/g;
+const HS_PLAYER_BRIEF = new Map();   // player_id → { name_display, jersey_no, team_name, category, ppg }
+const HS_PLAYER_BRIEF_MAX = 4000;
+function hsSplitDupJersey(v) {
+  const raw = String(v ?? '');
+  if (raw.indexOf('(중복백넘버') < 0) return { no: raw, dup: false };
+  return { no: raw.replace(HS_DUP_JERSEY_RE, '').trim(), dup: true };
+}
+function hsWithDupMark(text) {
+  const plain = String(text ?? '').replace(HS_DUP_JERSEY_RE, '').trim();
+  return `${plain} ${HS_DUP_JERSEY_MARK}`;
+}
+function hsRememberPlayerBrief(o) {
+  const pid = Number(o.player_id);
+  if (!pid) return;
+  if (HS_PLAYER_BRIEF.size >= HS_PLAYER_BRIEF_MAX && !HS_PLAYER_BRIEF.has(pid)) {
+    HS_PLAYER_BRIEF.delete(HS_PLAYER_BRIEF.keys().next().value);   // 가장 먼저 들어온 항목부터 버린다
+  }
+  const prev = HS_PLAYER_BRIEF.get(pid) || {};
+  HS_PLAYER_BRIEF.set(pid, {
+    name_display: o.name_display,
+    jersey_no: o.jersey_no ?? prev.jersey_no ?? '',
+    team_name: o.team_name ?? prev.team_name ?? '',
+    category: o.category ?? prev.category ?? '',
+    ppg: o.ppg ?? prev.ppg ?? null,
+  });
+}
+function hsNormalizeApi(node) {
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) { const v = node[i]; if (v && typeof v === 'object') hsNormalizeApi(v); }
+    return node;
+  }
+  if (!node || typeof node !== 'object') return node;
+  if (typeof node.jersey_no === 'string' && node.jersey_no.indexOf('(중복백넘버') >= 0) {
+    node.jersey_no = hsSplitDupJersey(node.jersey_no).no;
+    node.jersey_dup = true;
+    if (typeof node.name_display === 'string') {
+      if (node.name_plain == null) node.name_plain = node.name_display.replace(HS_DUP_JERSEY_RE, '').trim();
+      node.name_display = hsWithDupMark(node.name_display);
+    }
+    if (typeof node.player_label === 'string') node.player_label = hsWithDupMark(node.player_label);
+  }
+  if (node.player_id != null && typeof node.name_display === 'string' && typeof node.team_name === 'string') hsRememberPlayerBrief(node);
+  for (const k in node) { const v = node[k]; if (v && typeof v === 'object') hsNormalizeApi(v); }
+  return node;
+}
+
+/* ==================== fp7: 선수 상세 0.1초 — 클라이언트 메모리 캐시(2분) + 중복 요청 방지 + 누르는 순간 미리 받기 ==================== */
+const PLAYER_CACHE_TTL_MS = 120000;
+const PLAYER_CACHE_MAX = 40;
+const HS_PLAYER_CACHE = new Map();      // 요청 URL → { t, data }
+const HS_PLAYER_INFLIGHT = new Map();   // 요청 URL → Promise (연타·prefetch 와 실제 클릭이 같은 요청 1건을 공유)
+let HS_PLAYER_FRESH_UNTIL = 0;          // 글을 쓴 직후 2분은 서버·CDN 캐시를 건너뛰고 새로 받는다
+const HS_PREFETCH_LOG = [];             // 최근 prefetch 시각(호출 제한 보호)
+function playerDetailUrl(pid, gameId) {
+  return `/api/players/${Number(pid)}?lite=1${gameId ? `&game_id=${Number(gameId)}` : ''}`;
+}
+function playerCachePeek(url) {
+  const hit = HS_PLAYER_CACHE.get(url);
+  if (!hit) return null;
+  if (Date.now() - hit.t >= PLAYER_CACHE_TTL_MS) { HS_PLAYER_CACHE.delete(url); return null; }
+  HS_PLAYER_CACHE.delete(url); HS_PLAYER_CACHE.set(url, hit);   // 최근 사용 표시(LRU)
+  return hit.data;
+}
+function playerCachePut(url, data) {
+  HS_PLAYER_CACHE.delete(url);
+  HS_PLAYER_CACHE.set(url, { t: Date.now(), data });
+  while (HS_PLAYER_CACHE.size > PLAYER_CACHE_MAX) HS_PLAYER_CACHE.delete(HS_PLAYER_CACHE.keys().next().value);
+}
+function invalidatePlayerCache(pid) {
+  /* pid 가 없으면 전부, 있으면 그 선수의 모든 URL 변형(경기 필터 포함)을 지운다. 진행 중이던 요청 결과도 저장되지 않게 한다. */
+  const prefix = pid ? `/api/players/${Number(pid)}?` : '/api/players/';
+  for (const k of [...HS_PLAYER_CACHE.keys()]) if (k.startsWith(prefix)) HS_PLAYER_CACHE.delete(k);
+  for (const k of [...HS_PLAYER_INFLIGHT.keys()]) if (k.startsWith(prefix)) HS_PLAYER_INFLIGHT.delete(k);
+}
+function fetchPlayerDetail(pid, gameId = null, opts = {}) {
+  const url = playerDetailUrl(pid, gameId);
+  const fresh = Boolean(opts.fresh) || Date.now() < HS_PLAYER_FRESH_UNTIL;
+  if (!fresh) {
+    const cached = playerCachePeek(url);
+    if (cached) return Promise.resolve(cached);
+    const pending = HS_PLAYER_INFLIGHT.get(url);
+    if (pending) return pending;
+  }
+  const reqUrl = fresh ? `${url}&fresh=1&_=${Date.now()}` : url;
+  const req = apiGet(reqUrl).then(data => {
+    if (HS_PLAYER_INFLIGHT.get(url) === req) { HS_PLAYER_INFLIGHT.delete(url); playerCachePut(url, data); }
+    return data;
+  }, err => {
+    if (HS_PLAYER_INFLIGHT.get(url) === req) HS_PLAYER_INFLIGHT.delete(url);   // 실패한 요청은 바로 지워 다음 클릭이 다시 시도한다
+    throw err;
+  });
+  HS_PLAYER_INFLIGHT.set(url, req);
+  return req;
+}
+function prefetchPlayer(pid, gameId = null) {
+  /* 누른 선수 1명만 미리 받는다(목록 전체 prefetch 금지). 10초에 6건까지만 — 서버 호출 제한 보호. */
+  if (!pid) return;
+  const url = playerDetailUrl(pid, gameId);
+  if (HS_PLAYER_INFLIGHT.has(url) || playerCachePeek(url)) return;
+  const now = Date.now();
+  while (HS_PREFETCH_LOG.length && now - HS_PREFETCH_LOG[0] > 10000) HS_PREFETCH_LOG.shift();
+  if (HS_PREFETCH_LOG.length >= 6) return;
+  HS_PREFETCH_LOG.push(now);
+  fetchPlayerDetail(pid, gameId).catch(() => {});
+}
+function playerLinkTarget(node) {
+  /* 클릭하면 선수 상세가 열리는 요소에서 (선수 ID, 경기 ID)를 읽는다. */
+  if (!node || !node.closest) return null;
+  const act = node.closest('[data-hs-act="openPlayer"], [data-hs-act="favOpenPlayer"]');
+  if (act && act.dataset.pid) return { pid: parseInt(act.dataset.pid, 10) || 0, gid: null };
+  const oc = node.closest('[onclick*="openPlayerDetail("]');
+  if (!oc) return null;
+  const m = /openPlayerDetail\((\d+)(?:\s*,\s*(\d+))?/.exec(oc.getAttribute('onclick') || '');
+  return m ? { pid: parseInt(m[1], 10), gid: m[2] ? parseInt(m[2], 10) : null } : null;
+}
+(function hsBindPlayerPrefetch() {
+  let touchTimer = null, sx = 0, sy = 0;
+  const cancel = () => { if (touchTimer) { clearTimeout(touchTimer); touchTimer = null; } };
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button > 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    const t = playerLinkTarget(e.target);
+    if (!t || !t.pid) return;
+    if (e.pointerType === 'touch') {
+      // 터치는 스크롤 시작과 구분하려고 70ms 동안 손가락이 안 움직였을 때만 받는다
+      cancel(); sx = e.clientX; sy = e.clientY;
+      touchTimer = setTimeout(() => { touchTimer = null; prefetchPlayer(t.pid, t.gid); }, 70);
+    } else {
+      prefetchPlayer(t.pid, t.gid);
+    }
+  }, { passive: true });
+  document.addEventListener('pointermove', (e) => {
+    if (touchTimer && (Math.abs(e.clientX - sx) > 8 || Math.abs(e.clientY - sy) > 8)) cancel();
+  }, { passive: true });
+  document.addEventListener('pointercancel', cancel, { passive: true });
+})();
+/* 반코트 샷 차트용 장면: lite 응답은 events 에 has_location 이 들어 있어 all_events_for_shot 을 따로 받지 않는다. */
+function shotEventsOf(data) {
+  return (data && (data.all_events_for_shot || data.events)) || [];
 }
 async function apiPostJson(url, body) {
   const r = await fetch(url, {
@@ -244,6 +391,9 @@ async function apiPostJson(url, body) {
   const data = await r.json().catch(() => ({}));
   if (r.status === 401) hsHandleAuthRequired(data.detail);
   if (!r.ok) throw new Error(data.detail || '요청 실패');
+  // 피드백·정정·관리자 수정 등 무엇이든 쓰기가 성공하면 이미 본 선수 캐시를 버리고, 2분 동안은 서버·CDN 캐시도 건너뛴다.
+  invalidatePlayerCache();
+  HS_PLAYER_FRESH_UNTIL = Date.now() + PLAYER_CACHE_TTL_MS;
   return data;
 }
 
@@ -269,6 +419,8 @@ const HS_ACTIONS = {
     const ev = evs.find(x => String(x.id) === String(el.dataset.evid));
     if (ev) playEventClip(ev, true);
   },
+  ytFacadePlay: () => mountYtFromFacade(),
+  playerRetry: el => openPlayerDetail(parseInt(el.dataset.pid, 10), parseInt(el.dataset.gid, 10) || null, { fromPop: true }),
   eventModal: el => openEventModal(el.dataset.mode === 'feedback' ? 'feedback' : 'correction', parseInt(el.dataset.evid, 10), el.dataset.jno || ''),
   mapTeam: el => {
     const tm = (STATE.mapTableTeams || [])[parseInt(el.dataset.idx, 10)];
@@ -1329,7 +1481,7 @@ async function searchShotPlayers() {
     </button>`).join('') || '<span class="sec-sub">검색 결과가 없습니다. 다른 이름이나 팀명을 입력해 보세요.</span>';
 }
 async function selectShotPlayer(pid) {
-  const data = await apiGet(`/api/players/${pid}`);
+  const data = await fetchPlayerDetail(pid);
   STATE.rankShotPlayerData = data;
   const p = data.player;
   document.getElementById('rsc-selected-label').innerHTML =
@@ -1345,7 +1497,7 @@ function renderRankShotChart() {
   const data = STATE.rankShotPlayerData;
   if (!data) return;
   const stype = document.getElementById('rsc-type').value;
-  let evs = (data.all_events_for_shot || []).filter(e => ['2점','2점실패','3점','3점실패'].includes(e.event_type));
+  let evs = shotEventsOf(data).filter(e => ['2점','2점실패','3점','3점실패'].includes(e.event_type));
   if (stype === '2pt') evs = evs.filter(e => e.event_type.startsWith('2점'));
   if (stype === '3pt') evs = evs.filter(e => e.event_type.startsWith('3점'));
   renderShotChartInto(evs, 'rsc-svg-mount', 'rsc-zone-table', data.player);
@@ -1567,7 +1719,7 @@ async function resolveComparePlayer(pid) {
       || (STATE.allTimePlayers || []).find(same)
       || (STATE.proPlayers || []).find(same));
   if (!p) {
-    try { const d = await apiGet(`/api/players/${pid}`); rememberPeerAxis(d); p = d.player; } catch (_) { p = null; }
+    try { const d = await fetchPlayerDetail(pid); rememberPeerAxis(d); p = d.player; } catch (_) { p = null; }
   }
   return p ? normalizeComparePlayer(p) : null;
 }
@@ -1629,7 +1781,7 @@ async function quickAddCompare(pid) {
   let p = (STATE.allRankedPlayers || []).find(x => String(x.player_id) === String(pid))
     || (STATE.allTimePlayers || []).find(x => String(x.player_id) === String(pid));
   if (!p) {
-    const d = await apiGet(`/api/players/${pid}`);
+    const d = await fetchPlayerDetail(pid);
     rememberPeerAxis(d);
     p = d.player;
   }
@@ -1860,16 +2012,95 @@ function peerPercentileHtml(pp) {
     </div>`;
 }
 
+/* 선수 상세가 오기 전에 먼저 그리는 상단 헤더: 목록·순위에서 이미 아는 값만 쓴다(없으면 회색 자리표시). */
+function playerHeroQuickHtml(b) {
+  const sk = (w, h = 14) => `<span class="pd-sk" style="width:${w}px;height:${h}px;"></span>`;
+  const kpi = (val, lbl, em) => `<div class="ph-kpi${em ? ' em' : ''}"><strong>${val}</strong><span>${lbl}</span></div>`;
+  return `
+    <div class="player-header pd-hero-quick" aria-busy="true">
+      <div class="ph-id">
+        <div class="ph-jersey">${b && b.jersey_no !== '' && b.jersey_no != null ? `#${esc(b.jersey_no)}` : '#'}</div>
+        <div>
+          <div class="ph-meta" style="flex-wrap:wrap;gap:6px;">${b && b.team_name ? `<strong style="background:var(--surface-sub);padding:2px 8px;border-radius:6px;border:1px solid var(--line);">${esc(b.team_name)}</strong>` : sk(90)}${b && b.category ? `<span class="${catTagClass(b.category)}">${esc(b.category)}</span>` : sk(60)}</div>
+          <h1 class="ph-name">${b && b.name_display ? esc(b.name_display) : sk(140, 26)}</h1>
+        </div>
+      </div>
+      <div class="ph-kpis">
+        ${kpi(b && b.ppg != null ? `${esc(b.ppg)}점` : sk(44, 20), '평균 득점', true)}
+        ${kpi(sk(52, 20), '야투 (FG%)')}${kpi(sk(32, 20), '리바운드')}${kpi(sk(32, 20), '공헌도 EFF')}
+      </div>
+    </div>`;
+}
+function showPlayerSkeleton(playerId) {
+  const view = document.getElementById('view-player');
+  view.classList.remove('pd-error');
+  view.classList.add('pd-loading');
+  document.getElementById('player-hero-mount').innerHTML = playerHeroQuickHtml(HS_PLAYER_BRIEF.get(Number(playerId)) || null);
+  const sk = document.getElementById('player-skeleton');
+  if (sk) sk.innerHTML = `
+    <div class="pd-sk-row">${'<span class="pd-sk pd-sk-chip"></span>'.repeat(6)}</div>
+    <div class="card pd-sk-card">
+      <div class="pd-sk-row">${'<span class="pd-sk pd-sk-tab"></span>'.repeat(3)}</div>
+      <div class="pd-sk-grid">
+        <span class="pd-sk pd-sk-video"></span>
+        <div class="pd-sk-lines">${'<span class="pd-sk pd-sk-line"></span>'.repeat(6)}</div>
+      </div>
+    </div>
+    <div class="card pd-sk-card"><div class="pd-sk-lines">${'<span class="pd-sk pd-sk-line"></span>'.repeat(4)}</div></div>`;
+}
+function showPlayerLoadError(playerId, gameId) {
+  const view = document.getElementById('view-player');
+  view.classList.add('pd-loading', 'pd-error');
+  const sk = document.getElementById('player-skeleton');
+  if (sk) sk.innerHTML = `<div class="card" style="text-align:center; padding:28px 16px;">
+      <div style="font-weight:800; margin-bottom:6px;">선수 기록을 불러오지 못했습니다.</div>
+      <div class="sec-sub" style="margin-bottom:12px;">네트워크 상태를 확인한 뒤 다시 시도해 주세요.</div>
+      <button class="btn-primary btn-sm" type="button" data-hs-act="playerRetry" data-pid="${Number(playerId) || 0}" data-gid="${Number(gameId) || 0}">다시 시도</button>
+    </div>`;
+}
+
 async function openPlayerDetail(playerId, gameId = null, opts = {}) {
   const seq = ++STATE._navSeq;
   if (!opts.fromPop) navPush({ view: 'player', playerId, playerGameId: gameId });
-  const qs = gameId ? `?game_id=${gameId}` : '';
-  const data = await apiGet(`/api/players/${playerId}${qs}`);
-  if (seq !== STATE._navSeq) return;
+  const fresh = Boolean(opts.fresh) || Date.now() < HS_PLAYER_FRESH_UNTIL;
+  const cached = fresh ? null : playerCachePeek(playerDetailUrl(playerId, gameId));
+  if (cached) {
+    // 이미 본 선수(재클릭·뒤로가기): 네트워크 없이 0ms 로 바로 그린다
+    switchView('player', { silent: true });
+    renderPlayerDetail(cached, gameId);
+    return;
+  }
+  // 같은 선수를 새로 고치는 경우(피드백 저장 직후 등)는 화면을 그대로 두고 조용히 갱신한다
+  const samePlayerOpen = STATE.view === 'player' && STATE.currentPlayerData
+    && String(STATE.currentPlayerData.player.player_id) === String(playerId);
+  if (!samePlayerOpen) {
+    // 응답을 기다리지 않고 즉시 화면 전환 → 아는 정보로 헤더 + 스켈레톤
+    stopPlayerVideos();
+    STATE.currentPlayerData = null;
+    switchView('player', { silent: true });
+    showPlayerSkeleton(playerId);
+  }
+  let data;
+  try {
+    data = await fetchPlayerDetail(playerId, gameId, { fresh });
+  } catch (err) {
+    if (seq !== STATE._navSeq) return;
+    if (!samePlayerOpen) showPlayerLoadError(playerId, gameId);
+    toast('선수 기록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.');
+    return;
+  }
+  if (seq !== STATE._navSeq) return;   // 그 사이 다른 화면으로 이동했으면 늦게 온 응답은 버린다(캐시에는 남는다)
+  renderPlayerDetail(data, gameId);
+}
+
+function renderPlayerDetail(data, gameId = null) {
   STATE.currentPlayerData = data;
   STATE.playerStatFilter = '전체';
   rememberPeerAxis(data);
-  switchView('player', { silent: true });
+  const pview = document.getElementById('view-player');
+  pview.classList.remove('pd-loading', 'pd-error');
+  const skMount = document.getElementById('player-skeleton');
+  if (skMount) skMount.innerHTML = '';
 
   const p = data.player;
   const affHtml = (p.affiliations && p.affiliations.length)
@@ -2046,8 +2277,27 @@ function _resetIframe(id) {
   fresh.removeAttribute('src');
   old.replaceWith(fresh);
 }
+/* fp7: 유튜브 지연 로딩 — 선수 상세가 열릴 때는 썸네일 + 재생 버튼만 그리고, 누를 때 iframe 을 붙인다. */
+function hideYtFacade() {
+  const f = document.getElementById('yt-facade');
+  if (f) f.hidden = true;
+}
+function showYtFacade(ytId) {
+  const f = document.getElementById('yt-facade');
+  const img = document.getElementById('yt-facade-img');
+  if (!f || !img) return false;
+  const src = `https://i.ytimg.com/vi/${encodeURIComponent(String(ytId))}/hqdefault.jpg`;
+  img.onerror = () => { img.classList.add('is-broken'); };   // 썸네일이 없어도 재생 버튼은 남는다
+  if (img.getAttribute('src') !== src) { img.classList.remove('is-broken'); img.src = src; }
+  f.hidden = false;
+  return true;
+}
+function mountYtFromFacade() {
+  if (window._curYtId) setYtIframe(window._curYtId, window._curStartSec || 0, true);
+}
 function clearYtPlayer(msg) {
   _resetIframe('yt-iframe');
+  hideYtFacade();
   window._curYtId = '';
   window._curStartSec = 0;
   const cap = document.getElementById('yt-caption');
@@ -2065,7 +2315,12 @@ function setYtIframe(ytId, sec, autoplay) {
   window._curStartSec = sec;
   const seek = Math.max(0, parseInt(sec || 0, 10) - 3);
   const safeYt = encodeURIComponent(String(ytId || ''));  // 영상 ID를 URL·HTML에 그대로 끼워 넣지 않는다
-  document.getElementById('yt-iframe').src = `https://www.youtube.com/embed/${safeYt}?start=${seek}&autoplay=${autoplay ? 1 : 0}&rel=0`;
+  if (!autoplay && showYtFacade(ytId)) {
+    _resetIframe('yt-iframe');   // 무거운 유튜브 iframe 은 아직 붙이지 않는다(재생 버튼·타임라인 '보기'를 누를 때 마운트)
+  } else {
+    hideYtFacade();
+    document.getElementById('yt-iframe').src = `https://www.youtube.com/embed/${safeYt}?start=${seek}&autoplay=${autoplay ? 1 : 0}&rel=0`;
+  }
   document.getElementById('yt-caption').innerHTML = `시작 시점 ${fmtMmss(seek)} (3초 전 재생) · <a href="https://www.youtube.com/watch?v=${safeYt}&t=${seek}s" target="_blank" style="color:var(--accent);font-weight:700;">유튜브 원본에서 보기 ↗</a>`;
 }
 function playEventClip(ev, autoplay = true) {
@@ -2120,7 +2375,7 @@ function switchPlayerProTab(name, btn) {
 
 /* 반코트 SVG 샷 차트 */
 function initShotChartFilters() {
-  const evs = STATE.currentPlayerData.all_events_for_shot || [];
+  const evs = shotEventsOf(STATE.currentPlayerData);
   const seasons = [...new Set(evs.map(e => (e.game_date || '').slice(0, 4)).filter(Boolean))].sort().reverse();
   const games = [...new Map(evs.map(e => [e.game_id, `${e.game_date} ${e.team_a} vs ${e.team_b}`])).entries()];
   window._scMeta = { seasons, games };
@@ -2137,7 +2392,7 @@ function renderShotChart() {
   const mode = document.getElementById('sc-mode').value;
   const sub = document.getElementById('sc-sub').value;
   const stype = document.getElementById('sc-type').value;
-  let evs = (STATE.currentPlayerData.all_events_for_shot || []).filter(e => ['2점','2점실패','3점','3점실패'].includes(e.event_type));
+  let evs = shotEventsOf(STATE.currentPlayerData).filter(e => ['2점','2점실패','3점','3점실패'].includes(e.event_type));
   if (mode === 'season' && sub !== 'all') evs = evs.filter(e => (e.game_date || '').startsWith(sub));
   if (mode === 'game' && sub !== 'all') evs = evs.filter(e => String(e.game_id) === String(sub));
   if (stype === '2pt') evs = evs.filter(e => e.event_type.startsWith('2점'));
@@ -2377,7 +2632,7 @@ function openShareCardModal() {
   const data = STATE.currentPlayerData;
   if (!data) return;
   const p = data.player;
-  renderShareCardCanvas(p, data.all_events_for_shot || []);
+  renderShareCardCanvas(p, shotEventsOf(data));
   const url = `${window.location.origin}/?player_id=${p.player_id}`;
   document.getElementById('share-kakao-preview').textContent =
     `🏀 [HoopStat 스탯카드]\n${p.team_name} #${p.jersey_no} ${p.name_display} (${p.category})\n• 득점 ${p.total_pts}점 (평균 ${p.ppg}점) | 야투 ${p.fg_str}\n• 리바 ${p.reb} | 어시 ${p.ast} | 스틸 ${p.stl} | 공헌도 EFF ${p.eff}\n▶ 영상 하이라이트 & 샷차트 보기:\n${url}`;
@@ -2647,7 +2902,7 @@ function openEventModal(mode, evId, curJno) {
       } catch (err) { toast(err.message); return; }
       closeModal('modal-event-action');
       toast('코치 피드백이 저장되었습니다!');
-      openPlayerDetail(STATE.currentPlayerData.player.player_id);
+      openPlayerDetail(STATE.currentPlayerData.player.player_id, null, { fresh: true });
     };
   } else {
     title.textContent = '등번호 수정 제안';
@@ -2953,7 +3208,7 @@ async function savePlayerEdit() {
   });
   closeModal('modal-edit-player');
   toast('선수 정보가 저장되었습니다!');
-  openPlayerDetail(p.player_id);
+  openPlayerDetail(p.player_id, null, { fresh: true });
 }
 
 /* ==================== 선수 기록 병합 · 복수 소속 · 이적 관리 ==================== */

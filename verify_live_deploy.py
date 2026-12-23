@@ -6,7 +6,7 @@ HoopStat 실서버(Cloud Run + Firebase Hosting) 배포 스모크 검증기
 
     python verify_live_deploy.py                         # https://hoopstat.web.app 점검
     python verify_live_deploy.py --url http://127.0.0.1:8080
-    python verify_live_deploy.py --expect-version 20261224ep6
+    python verify_live_deploy.py --expect-version 20261224fp7
 
 - 표준 라이브러리만 사용한다(추가 설치 없음). 서버 데이터를 바꾸는 요청은 보내지 않는다.
 - 종료 코드: 실패(FAIL)가 하나라도 있으면 1, 모두 통과(경고 포함)면 0.
@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_URL = "https://hoopstat.web.app"
-DEFAULT_VERSION = "20261224ep6"
+DEFAULT_VERSION = "20261224fp7"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # 실제 브라우저와 같은 조건으로 점검한다(자동화 UA는 분당 20회 제한을 받는다)
 HEADERS = {
