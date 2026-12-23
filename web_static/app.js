@@ -342,6 +342,12 @@ async function initApp() {
     }
   });
 
+  // 0ms 즉시 표시: 직전 방문 때 캐시해 둔 띠배너 데이터가 있으면 API 응답 전에 먼저 렌더링
+  try {
+    const cachedRa = JSON.parse(localStorage.getItem('hs_recent_analyzed_v1') || '[]');
+    if (Array.isArray(cachedRa) && cachedRa.length) initAnalyzedRibbon(cachedRa);
+  } catch (_) {}
+
   // 홈탭 초고속 로딩: /api/overview 와 /api/games 를 순차 대기가 아닌 병렬(Promise.all)로 동시 호출!
   const gamesPromise = loadGames();
   const ov = await apiGet('/api/overview');
@@ -380,8 +386,10 @@ async function initApp() {
       </div>`;
     }).join('');
 
-  // 홈탭 최상단: 최근 분석 완료 경기 세로 슬라이드 띠배너
-  initAnalyzedRibbon(ov.recent_analyzed || []);
+  // 홈탭 최상단: 최근 분석 완료 경기 세로 슬라이드 띠배너 (+ 다음 방문 0ms 즉시 렌더용 캐시 저장)
+  const raList = ov.recent_analyzed || [];
+  try { if (raList.length) localStorage.setItem('hs_recent_analyzed_v1', JSON.stringify(raList)); } catch (_) {}
+  initAnalyzedRibbon(raList);
 
   // 우측 사이드바 득점 리더
   document.getElementById('side-top-scorers').innerHTML = ov.top_scorers.slice(0, 6).map((p, i) => `
