@@ -212,6 +212,16 @@ def init_db():
         "ALTER TABLE teams ADD COLUMN lat REAL DEFAULT NULL",
         "ALTER TABLE teams ADD COLUMN lng REAL DEFAULT NULL",
         "ALTER TABLE teams ADD COLUMN inquiry_info TEXT DEFAULT ''",
+        # 운영(PostgreSQL) 스키마·개별 수집 스크립트에만 있던 컬럼: 새로 만든 로컬/테스트 SQLite에서도
+        # 선수 요약·경기 일지 쿼리가 그대로 돌도록 맞춘다(이미 있으면 아래 except로 건너뜀).
+        "ALTER TABLE players ADD COLUMN home_category TEXT DEFAULT ''",
+        "ALTER TABLE players ADD COLUMN age_confidence TEXT DEFAULT ''",
+        "ALTER TABLE players ADD COLUMN kbl_player_no INTEGER DEFAULT NULL",
+        "ALTER TABLE players ADD COLUMN height_cm INTEGER DEFAULT NULL",
+        "ALTER TABLE players ADD COLUMN position_name TEXT DEFAULT ''",
+        "ALTER TABLE players ADD COLUMN profile_source TEXT DEFAULT ''",
+        "ALTER TABLE games ADD COLUMN video_link_type TEXT DEFAULT ''",
+        "ALTER TABLE games ADD COLUMN video_start_sec INTEGER DEFAULT 0",
     ]:
         try:
             cur.execute(col_sql)
@@ -856,11 +866,20 @@ def get_player_stats_summary(
     min_games: int = 0,
     season_filter: str = "전체",
     game_category_filter: str = "전체",
+    date_from: str = "",
+    date_to: str = "",
 ):
-    """선수별 통산·평균 스탯 요약 표를 조건·정렬(시즌·경기종별 포함)에 맞춰 반환한다."""
+    """선수별 통산·평균 스탯 요약 표를 조건·정렬(시즌·경기종별 포함)에 맞춰 반환한다.
+    date_from/date_to('YYYY-MM-DD', 양끝 포함)를 주면 그 기간의 경기만 집계한다(최근 30일 순위용)."""
     conn = get_connection()
     where_clauses = []
     params = []
+    if date_from:
+        where_clauses.append("substr(g.game_date, 1, 10) >= ?")
+        params.append(date_from)
+    if date_to:
+        where_clauses.append("substr(g.game_date, 1, 10) <= ?")
+        params.append(date_to)
     if season_filter != "전체":
         where_clauses.append("substr(g.game_date, 1, 4) = ?")
         params.append(season_filter)
@@ -890,8 +909,8 @@ def get_player_stats_summary(
                 SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
                 SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
                 SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-                SUM(CASE WHEN e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
-                SUM(CASE WHEN e.event_type = '리바운드' AND e.memo LIKE '%공격%' THEN 1 ELSE 0 END) AS oreb,
+                SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+                SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
                 SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
                 SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
                 SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
@@ -927,8 +946,8 @@ def get_player_stats_summary(
                 SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
                 SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
                 SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-                SUM(CASE WHEN e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
-                SUM(CASE WHEN e.event_type = '리바운드' AND e.memo LIKE '%공격%' THEN 1 ELSE 0 END) AS oreb,
+                SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+                SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
                 SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
                 SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
                 SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
@@ -1116,8 +1135,7 @@ def get_games_by_tournament(tournament_name: str):
         sa, ca = score_map.get((g["id"], g["team_a"]), (0, 0))
         sb, cb = score_map.get((g["id"], g["team_b"]), (0, 0))
         # AI 이벤트가 아직 없는 '분석중' 경기는 협회 공식 스코어를 우선 표시
-        if sa == 0 and sb == 0 and g.get("score_a_official") is not None and g.get("score_b_official") is not None:
-            sa, sb = int(g["score_a_official"]), int(g["score_b_official"])
+        sa, sb = resolve_display_score(sa, sb, g.get("score_a_official"), g.get("score_b_official"))
         g["score_a"] = sa
         g["score_b"] = sb
         g["event_count"] = ca + cb
@@ -1130,6 +1148,24 @@ def get_games_by_tournament(tournament_name: str):
         else:
             g["winner"] = "무승부"
     return games
+
+
+def resolve_display_score(ev_a, ev_b, official_a, official_b):
+    """화면에 보여 줄 스코어를 정한다.
+    이벤트(영상 분석) 득점 합이 공식 스코어보다 적으면 부분 분석으로 보고 공식 스코어를 우선한다.
+    공식 스코어가 없거나 0:0 자리표시값이면 이벤트 합을 그대로 쓴다."""
+    ev_a, ev_b = int(ev_a or 0), int(ev_b or 0)
+    if official_a is None or official_b is None:
+        return ev_a, ev_b
+    try:
+        oa, ob = int(official_a), int(official_b)
+    except (TypeError, ValueError):
+        return ev_a, ev_b
+    if oa + ob <= 0:
+        return ev_a, ev_b
+    if (ev_a == 0 and ev_b == 0) or ev_a < oa or ev_b < ob:
+        return oa, ob
+    return ev_a, ev_b
 
 
 def get_filtered_games(sido: str = "전체", category: str = "전체", query: str = "", date_str: str = None):
@@ -1214,8 +1250,7 @@ def get_filtered_games(sido: str = "전체", category: str = "전체", query: st
 
         sa, ca = score_map.get((g["id"], g["team_a"]), (0, 0))
         sb, cb = score_map.get((g["id"], g["team_b"]), (0, 0))
-        if sa == 0 and sb == 0 and g.get("score_a_official") is not None and g.get("score_b_official") is not None:
-            sa, sb = int(g["score_a_official"]), int(g["score_b_official"])
+        sa, sb = resolve_display_score(sa, sb, g.get("score_a_official"), g.get("score_b_official"))
         g["score_a"] = sa
         g["score_b"] = sb
         g["event_count"] = ca + cb
@@ -1263,8 +1298,8 @@ def get_game_player_stats(game_id: int, include_unknown: bool = False, sort_by: 
             SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
             SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
             SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-            SUM(CASE WHEN e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
-            SUM(CASE WHEN e.event_type = '리바운드' AND e.memo LIKE '%공격%' THEN 1 ELSE 0 END) AS oreb,
+            SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+            SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
             SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
             SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
             SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
@@ -1355,7 +1390,7 @@ def get_team_rankings(
             e.game_id,
             p.team_name,
             COALESCE(SUM(e.points), 0) AS pts,
-            SUM(CASE WHEN e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
+            SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
             SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
             SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
             SUM(CASE WHEN e.event_type = '3점' THEN 1 ELSE 0 END) AS fg3
@@ -1590,8 +1625,8 @@ def get_player_season_history(player_id: int):
             SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
             SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
             SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-            SUM(CASE WHEN e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
-            SUM(CASE WHEN e.event_type = '리바운드' AND e.memo LIKE '%공격%' THEN 1 ELSE 0 END) AS oreb,
+            SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+            SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
             SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
             SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
             SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
@@ -1661,8 +1696,8 @@ def get_player_game_log(player_id: int):
             SUM(CASE WHEN e.event_type = '3점실패' THEN 1 ELSE 0 END) AS fg3_miss,
             SUM(CASE WHEN e.event_type = '자유투' THEN 1 ELSE 0 END) AS ft,
             SUM(CASE WHEN e.event_type = '자유투실패' THEN 1 ELSE 0 END) AS ft_miss,
-            SUM(CASE WHEN e.event_type = '리바운드' THEN 1 ELSE 0 END) AS reb,
-            SUM(CASE WHEN e.event_type = '리바운드' AND e.memo LIKE '%공격%' THEN 1 ELSE 0 END) AS oreb,
+            SUM(CASE WHEN e.event_type IN ('리바운드', '공격리바운드', '수비리바운드') THEN 1 ELSE 0 END) AS reb,
+            SUM(CASE WHEN e.event_type = '공격리바운드' OR (e.event_type = '리바운드' AND e.memo LIKE '%공격%') THEN 1 ELSE 0 END) AS oreb,
             SUM(CASE WHEN e.event_type = '어시스트' THEN 1 ELSE 0 END) AS ast,
             SUM(CASE WHEN e.event_type = '스틸' THEN 1 ELSE 0 END) AS stl,
             SUM(CASE WHEN e.event_type = '블록' THEN 1 ELSE 0 END) AS blk,
@@ -2097,18 +2132,49 @@ def get_game_videos(game_id: int, primary_only: bool = False) -> list:
     return rows
 
 
+_VIDEO_ORDER_SQL = (
+    "is_primary DESC, CASE camera_angle WHEN '중앙 풀코트' THEN 0 WHEN '왼쪽 코트' THEN 1 "
+    "WHEN '오른쪽 코트' THEN 2 ELSE 3 END, quality_score DESC"
+)
+
+
+def get_game_videos_batch(game_ids, primary_only: bool = False) -> dict:
+    """여러 경기의 영상 목록을 IN 절 단일 쿼리로 한 번에 조회해 {game_id: [영상 dict, ...]}로 반환한다.
+    (선수 상세에서 이벤트마다 get_game_videos를 부르던 N+1 호출 제거용. 경기별 정렬은 get_game_videos와 같다.)"""
+    ids = sorted({int(g) for g in (game_ids or []) if g is not None})
+    out = {gid: [] for gid in ids}
+    if not ids:
+        return out
+    conn = get_connection()
+    try:
+        for i in range(0, len(ids), 900):  # SQLite 바인드 변수 상한(999) 대비 청크
+            chunk = ids[i:i + 900]
+            sql = f"SELECT * FROM game_videos WHERE game_id IN ({','.join('?' for _ in chunk)})"
+            if primary_only:
+                sql += " AND is_primary = 1"
+            sql += f" ORDER BY game_id, {_VIDEO_ORDER_SQL}"
+            for r in conn.execute(sql, chunk).fetchall():
+                out.setdefault(int(r["game_id"]), []).append(dict(r))
+    finally:
+        conn.close()
+    return out
+
+
 def pick_best_video_for_event(
     game_id: int,
     team_name: str,
     memo: str,
     default_yt_id: str,
     timestamp_sec: int,
+    videos: list | None = None,
 ) -> dict:
     """
     멀티앵글 영상이 여러 개 등록된 경기에서 해당 이벤트(공격 방향·쿼터·팀)에 가장 잘 보이는 카메라 각도 영상을 자동 선택한다.
     예: 전반(1~2Q) 왼쪽 공격이면 '왼쪽 코트' 캠, 후반(3~4Q) 오른쪽 공격이면 '오른쪽 코트' 캠 우선 선택.
+    videos에 미리 조회한 대표 영상 목록(get_game_videos_batch 결과)을 넘기면 DB를 다시 조회하지 않는다.
     """
-    videos = get_game_videos(game_id, primary_only=True)
+    if videos is None:
+        videos = get_game_videos(game_id, primary_only=True)
     if not videos:
         return {
             "youtube_id": default_yt_id,

@@ -356,7 +356,9 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 
 /* 토스트 알림 */
 .toast {
-  position: fixed; right: 24px; bottom: 24px; z-index: 300;
+  /* D11: 모달(9999)·모바일 하단 탭바(999)·플로팅 비교함(900)보다 항상 위에 보이도록 최상위 z-index */
+  position: fixed; right: 24px; bottom: 24px; z-index: 2147483000;
+  max-width: min(92vw, 420px); line-height: 1.45; pointer-events: none;
   background: var(--ink); color: #fff; padding: 12px 18px; border-radius: 10px;
   font-size: 13px; font-weight: 700; box-shadow: 0 10px 28px rgba(0,0,0,0.25);
   display: none;
@@ -387,7 +389,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   .nav-links { display: none; }
   .container { padding: 14px 14px 86px; }
   .filter-bar, .filter-bar-3, .filter-bar-5 { grid-template-columns: 1fr; }
-  .mobile-nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .mobile-nav { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
   .mobile-nav button {
     border: 0; background: transparent; padding: 8px 4px; font: inherit;
     font-size: 11.5px; font-weight: 700; color: var(--ink-3); border-radius: 8px; cursor: pointer;
@@ -395,7 +397,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   .mobile-nav button.active { color: var(--ink); background: var(--surface-sub); }
 }
 
-/* ==================== 모바일 퍼스트(390px) 3-AI 합의 최적화 ==================== */
+/* ==================== 모바일 퍼스트(390px) 최적화 ==================== */
 @media (max-width: 768px) {
   html, body {
     max-width: 100vw;
@@ -460,8 +462,8 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   /* 모바일 하단 탭바: 고대비 다크 네이비 + 코트 오렌지 활성 탭 (시인성 극대화) */
   .mobile-nav {
     display: grid !important;
-    grid-template-columns: repeat(4, 1fr) !important;
-    gap: 6px !important;
+    grid-template-columns: repeat(5, 1fr) !important;
+    gap: 4px !important;
     background: #0F172A !important;
     border-top: 2px solid #1B4DFF !important;
     box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.32) !important;
@@ -606,7 +608,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 .team-outline { float:left;width:78px;margin:0 15px 10px 0; }
 .card:has(.team-outline) p { word-break:keep-all;line-height:1.75!important; }
 
-/* ==================== 코덱스 시안 1:1 — 컴팩트 월간 달력 & 하단 1줄 요약 ==================== */
+/* ==================== 컴팩트 월간 달력 & 하단 1줄 요약 ==================== */
 .hs-cal-card { padding: 20px 22px 16px; }
 .cal-nav-btn {
   width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--line);
@@ -685,7 +687,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 }
 .ccf-link:hover { color: #1B4DFF; }
 
-/* ==================== 코덱스 시안 1:1 — 1열 가로형 최근 경기 스코어보드 ==================== */
+/* ==================== 1열 가로형 최근 경기 스코어보드 ==================== */
 .hs-games-list {
   display: flex; flex-direction: column; gap: 12px; margin-top: 12px;
 }
@@ -765,7 +767,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 }
 
 
-/* ==================== HoopStat Obsidian Dark Editorial Theme (2026-12-15, 3-AI Consensus) ==================== */
+/* ==================== HoopStat Obsidian Dark Editorial Theme (2026-12-15) ==================== */
 :root {
   color-scheme: dark;
   --bg: #08090C;
@@ -1581,3 +1583,35 @@ table.box thead th {
     padding: 2px 6px;
   }
 }
+
+/* ==================== Phase 2 (2026-12-23): 토스트 가림(D11) · 모바일 더보기 메뉴(D12) ==================== */
+.mobile-more-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mobile-more-grid button { min-height: 48px; font-weight: 800; }
+@media (max-width: 768px) {
+  /* 모바일: 토스트를 하단 탭바 위로 올리고 화면 폭에 맞춘다 */
+  .toast {
+    left: 12px; right: 12px; max-width: none; text-align: center;
+    bottom: calc(86px + env(safe-area-inset-bottom));
+  }
+  /* 더보기 시트는 화면 아래에서 올라오는 형태 */
+  .mobile-more-backdrop { align-items: flex-end; padding: 0; }
+  .mobile-more-box {
+    max-width: none; border-radius: 18px 18px 0 0;
+    padding-bottom: calc(22px + env(safe-area-inset-bottom));
+  }
+  .mobile-nav button {
+    min-width: 0;
+    flex-direction: column !important; gap: 2px !important;
+    font-size: 11.5px !important; padding-left: 2px !important; padding-right: 2px !important;
+  }
+  .mobile-nav button span { white-space: nowrap; }
+  /* 플로팅 비교함이 하단 탭바와 겹치지 않게 위로 올린다 */
+  #floating-compare-bar { bottom: calc(84px + env(safe-area-inset-bottom)) !important; }
+}
+
+/* ==================== 개인정보 수집·이용 동의 (회원가입 · 대회 신청) ==================== */
+.consent-row { display:flex; align-items:flex-start; gap:8px; margin:0 0 10px; padding:10px 12px; border:1px solid var(--line-strong); border-radius:10px; background:var(--surface-sub); font-size:12px; line-height:1.55; color:var(--ink-2); cursor:pointer; text-align:left; }
+.consent-row input[type="checkbox"] { flex-shrink:0; width:18px; height:18px; margin:1px 0 0; accent-color:var(--accent); }
+.consent-row strong { color:var(--ink); font-size:12.5px; }
+.consent-row.invalid { border-color:#DC2626; }
+.consent-err { margin:-4px 0 10px; font-size:12px; font-weight:700; color:#DC2626; }

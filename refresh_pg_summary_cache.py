@@ -38,7 +38,11 @@ def main():
     p_buf = io.StringIO()
     pw = csv.writer(p_buf, lineterminator="\n")
     tot_p = 0
-    for period, sf in [("all", "전체"), ("2026", "2026"), ("2025", "2025"), ("2024", "2024")]:
+    # 시즌 목록은 KST 올해부터 3개 연도를 자동으로 잡는다(2027년이 되면 2027 시즌 집계가 자동 생성).
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    _cur_yr = _dt.now(_tz(_td(hours=9))).year
+    _seasons = [str(y) for y in range(_cur_yr, max(2024, _cur_yr - 3) - 1, -1)]  # 2026 → 2026·2025·2024
+    for period, sf in [("all", "전체")] + [(y, y) for y in _seasons]:
         rows = db.get_player_stats_summary(include_unknown=True, sort_by="득점순", rank_mode="평균", season_filter=sf)
         for r in rows:
             pw.writerow([

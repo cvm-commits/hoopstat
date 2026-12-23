@@ -3,11 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 검색엔진 색인: 서버가 HOOPSTAT_ALLOW_INDEX=1 일 때 이 robots 메타를 index, follow 로 바꿔 내려준다(기본은 런칭 전 차단) -->
 <meta name="robots" content="noindex, nofollow, noarchive">
+<!-- 아래 title · description · og:* · twitter:* · canonical 은 /?player_id= · /?game_id= 요청 시 서버(serve_home)가 선수·경기 정보로 바꿔 끼운다 -->
 <title>HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트</title>
+<meta name="description" content="초·중·고·대학·동호회 농구 경기 결과와 선수별 득점·리바운드·어시스트 기록, 샷차트, 멀티앵글 하이라이트 영상을 한곳에서 확인하는 대한민국 농구 기록실 HoopStat.">
+<link rel="canonical" href="https://hoopstat.web.app/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="HoopStat">
+<meta property="og:locale" content="ko_KR">
+<meta property="og:title" content="HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트">
+<meta property="og:description" content="초·중·고·대학·동호회 농구 경기 결과와 선수별 득점·리바운드·어시스트 기록, 샷차트, 멀티앵글 하이라이트 영상을 한곳에서 확인하는 대한민국 농구 기록실 HoopStat.">
+<meta property="og:url" content="https://hoopstat.web.app/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="HoopStat — 대한민국 농구 기록 · 스카우팅 · 멀티앵글 하이라이트">
+<meta name="twitter:description" content="초·중·고·대학·동호회 농구 경기 결과와 선수별 득점·리바운드·어시스트 기록, 샷차트, 멀티앵글 하이라이트 영상을 한곳에서 확인하는 대한민국 농구 기록실 HoopStat.">
+<meta name="theme-color" content="#E86C2C">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='19' fill='%23E86C2C'/%3E%3Cpath d='M6 32L34 8M8 6Q25 19 32 34M2 17Q17 20 16 2M38 23Q22 21 24 38' fill='none' stroke='%2308090C' stroke-width='2.5'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="/static/styles.css?v=20261222b">
+<link rel="stylesheet" href="/static/styles.css?v=20261223p5">
 </head>
 <body>
 
@@ -40,7 +55,7 @@
         <button class="nav-btn" data-view="admin" id="nav-admin-btn" style="display:none;" onclick="switchView('admin')">관리자</button>
       </nav>
       <div class="top-actions">
-        <input class="global-search" id="global-search" type="search" placeholder="선수명, 팀명, 대회 검색 (Enter)">
+        <input class="global-search" id="global-search" type="search" placeholder="선수 이름·팀 이름 검색">
         <button class="btn-ghost btn-sm" id="btn-auth-top" onclick="openAuthModal()" style="height:36px;padding:0 12px;">로그인</button>
         <button class="btn-primary" onclick="switchView('upload')">+ 영상 등록</button>
       </div>
@@ -73,7 +88,7 @@
                 <div class="sec-sub" id="hero-kpi-line">로딩 중...</div>
                 <button class="hero-cta" onclick="openProCompare()">프로 선배 vs 내 스탯 비교 <span aria-hidden="true">→</span></button>
               </div>
-              <div class="hm-stepper" role="tablist" aria-label="호프스탯 핵심 플로우">
+              <div class="hm-stepper" role="tablist" aria-label="훕스탯 핵심 흐름">
                 <button type="button" class="hm-step active" data-step="0" onclick="setHeroMotionStep(0, true)"><em>01</em><span>실제 득점</span></button>
                 <button type="button" class="hm-step" data-step="1" onclick="setHeroMotionStep(1, true)"><em>02</em><span>샷 차트 반영</span></button>
                 <button type="button" class="hm-step" data-step="2" onclick="setHeroMotionStep(2, true)"><em>03</em><span>순위 상승</span></button>
@@ -89,7 +104,7 @@
                     <video id="hm-video" class="hm-video" src="/static/media/hero_play.mp4" poster="/static/media/hero_play_poster.jpg" muted playsinline autoplay loop preload="metadata"></video>
                     <div class="hm-s1-scrim"></div>
                     <div class="hm-hud-top">
-                      <span class="hm-pill"><i class="hm-dot"></i>REAL YOUTUBE · 2Q 07:54</span>
+                      <span class="hm-pill"><i class="hm-dot"></i>예시 화면 · 실제 경기 영상</span>
                       <span class="hm-pill">경복고 vs 용산고</span>
                     </div>
                     <div class="hm-pop-score" id="hm-pop-score">
@@ -161,7 +176,7 @@
                     <div class="hm-c4-top">
                       <div class="hm-c4-head">
                         <span class="hm-c4-badge" id="hm-c4-rank">RANK #02 · ▲1 UP</span>
-                        <span class="hm-c4-brand">HOOPSTAT OFFICIAL CARD</span>
+                        <span class="hm-c4-brand">HoopStat 스탯카드</span>
                       </div>
                       <!-- 선수 사진 대신 실제 반코트 샷 차트 비주얼 -->
                       <div class="hm-c4-court">
@@ -229,7 +244,7 @@
         </section>
         <div class="grid-main">
           <div>
-            <!-- 카드 1: 코덱스 시안 스타일 컴팩트 월간 대회 일정 + 하단 1줄 요약 -->
+            <!-- 카드 1: 컴팩트 월간 대회 일정 + 하단 1줄 요약 -->
             <div class="card hs-cal-card" id="calendar-wrap">
               <div class="sec-head" style="margin-bottom:14px;">
                 <h2 class="sec-title" style="display:flex;align-items:center;gap:8px;">
@@ -240,7 +255,7 @@
                   <button class="cal-nav-btn" onclick="shiftMonth(-1)" aria-label="이전 달">‹</button>
                   <strong id="cal-month-title" style="font-size:14.5px; min-width:86px; text-align:center;">2026년 12월</strong>
                   <button class="cal-nav-btn" onclick="shiftMonth(1)" aria-label="다음 달">›</button>
-                  <button class="btn-ghost btn-sm" onclick="selectDate(null)" style="margin-left:4px;">전체</button>
+                  <button class="btn-ghost btn-sm" onclick="selectDate(null)" style="margin-left:4px;">날짜 선택 해제</button>
                   <button class="btn-primary btn-sm mobile-cal-toggle" id="btn-cal-toggle" onclick="toggleMobileCalendar()" style="display:none;">달력 접기 ▴</button>
                 </div>
               </div>
@@ -253,7 +268,7 @@
               <div id="upcoming-strip" class="hs-cal-foot"></div>
             </div>
 
-            <!-- 카드 2: 코덱스 시안 스타일 최근 경기 스코어보드 카드 -->
+            <!-- 카드 2: 최근 경기 스코어보드 카드 -->
             <div class="card">
               <div class="sec-head" style="margin-bottom:12px;">
                 <h2 class="sec-title" style="display:flex;align-items:center;gap:8px;">
@@ -261,8 +276,8 @@
                   최근 경기
                 </h2>
                 <div style="display:flex; gap:6px;">
-                  <button class="btn-ghost btn-sm" onclick="toggleCalendar()">달력 숨기기</button>
-                  <button class="btn-ghost btn-sm" onclick="switchView('map')">내 근처 팀</button>
+                  <button class="btn-ghost btn-sm" id="btn-calendar-toggle" onclick="toggleCalendar()" aria-expanded="true">달력 숨기기</button>
+                  <button class="btn-ghost btn-sm" onclick="switchView('map')">팀 지도</button>
                 </div>
               </div>
 
@@ -270,8 +285,8 @@
               <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
                 <div class="subtabs" id="format-tabs" style="margin:0;">
                   <button class="subtab-btn active" onclick="setGameFormat('전체', this)">전체 경기</button>
-                  <button class="subtab-btn" onclick="setGameFormat('5x5', this)">5대5 농구</button>
-                  <button class="subtab-btn" onclick="setGameFormat('3x3', this)">3x3 농구 (1점/2점)</button>
+                  <button class="subtab-btn" onclick="setGameFormat('5x5', this)">5대5</button>
+                  <button class="subtab-btn" onclick="setGameFormat('3x3', this)">3x3</button>
                 </div>
                 <div style="display:flex; gap:4px; align-items:center;" id="game-year-tabs">
                   <button class="chip accent-active" style="padding:4px 10px; font-size:12px;" onclick="setGameYear('전체', this)">전체 연도</button>
@@ -292,7 +307,7 @@
                 </div>
                 <div class="field">
                   <label>검색</label>
-                  <input id="g-query" type="text" placeholder="팀명, 선수명, 대회명 입력" onkeydown="if(event.key==='Enter') loadGames()">
+                  <input id="g-query" type="text" placeholder="팀 이름·대회 이름 입력" onkeydown="if(event.key==='Enter') loadGames()">
                 </div>
               </div>
 
@@ -302,7 +317,7 @@
               <!-- 날짜 칩 스트립 -->
               <div class="chip-scroll" id="date-strip"></div>
 
-              <!-- 1열 가로형 코덱스 스코어보드 리스트 -->
+              <!-- 1열 가로형 스코어보드 리스트 -->
               <div class="hs-games-list" id="games-grid"></div>
             </div>
 
@@ -398,7 +413,7 @@
           <!-- 검수용 샘플 데이터 (종별 2명 · 영상 타임라인 + 반코트 샷차트 완비) -->
           <div id="qa-showcase-players" style="margin-bottom:14px;"></div>
           <div style="display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; align-items:center; justify-content:space-between;" id="rp-period-tabs">
-            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            <div id="rp-period-chips" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
               <button class="chip accent-active" onclick="setRankPeriod('2026', this)">2026 시즌</button>
               <button class="chip" onclick="setRankPeriod('2025', this)">2025 시즌</button>
               <button class="chip" onclick="setRankPeriod('2024', this)">2024 시즌</button>
@@ -406,8 +421,8 @@
               <button class="chip" onclick="setRankPeriod('all', this)">역대 전체 (PRO 포함)</button>
             </div>
             <select id="rp-min-games" onchange="loadPlayerRankings()" style="height:32px; padding:0 10px; border:1px solid var(--line-strong); border-radius:8px; background:var(--surface-sub); font:inherit; font-size:12.5px; font-weight:700; color:var(--ink);">
-              <option value="5" selected>공식 순위 (5경기 이상)</option>
-              <option value="1">전체 보기 (잠정 포함)</option>
+              <option value="5" selected>5경기 이상 출전 선수</option>
+              <option value="1">모든 선수 (1경기 이상)</option>
             </select>
           </div>
           <div class="filter-bar-5">
@@ -483,7 +498,7 @@
           <div id="rsc-results" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;"></div>
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
             <div id="rsc-selected-label" style="font-size:14px; font-weight:800;">팀을 고르거나 선수를 검색해 선택하세요</div>
-            <button class="btn-dark btn-sm" onclick="openSelectedRankShotPlayer()">선택 선수 상세 스튜디오 →</button>
+            <button class="btn-dark btn-sm" onclick="openSelectedRankShotPlayer()">선수 상세 보기</button>
           </div>
           <div class="studio-grid">
             <div id="rsc-svg-mount" style="text-align:center;"></div>
@@ -564,8 +579,8 @@
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn-primary btn-sm" onclick="openShareCardModal()">스탯카드 공유 · 링크</button>
           <button class="btn-dark btn-sm" onclick="compareCurrentPlayerWithPro()">PRO 선배와 비교</button>
-          <button class="btn-ghost btn-sm" onclick="openPlayerMergeModal()">내 기록 병합 · 소속 관리</button>
-          <button class="btn-ghost btn-sm" onclick="downloadPlayerCsv()">기록지 CSV</button>
+          <button class="btn-ghost btn-sm" onclick="openPlayerMergeModal()">기록 합치기 · 소속 변경</button>
+          <button class="btn-ghost btn-sm" onclick="downloadPlayerCsv()">경기 기록 내려받기</button>
           <button class="btn-dark btn-sm" id="btn-admin-edit-player" style="display:none;" onclick="openPlayerEditModal()">선수 이름 수정</button>
         </div>
       </div>
@@ -692,8 +707,8 @@
             <label>소속 유형</label>
             <select id="m-type" onchange="onMapTypeChange()">
               <option value="전체">전체</option>
-              <option value="학교운동부">엘리트 학교</option>
-              <option value="전문클럽">엘리트 클럽</option>
+              <option value="학교운동부">학교 농구부</option>
+              <option value="전문클럽">전문 클럽</option>
               <option value="유소년클럽">유소년 클럽</option>
               <option value="학교스포츠클럽">학교스포츠클럽</option>
               <option value="동호회">동호회</option>
@@ -716,8 +731,8 @@
         <!-- 마커 색상 범례 (클릭 시 해당 유형 필터링) -->
         <div style="display:flex; flex-wrap:wrap; align-items:center; gap:14px; padding:8px 12px; margin-bottom:12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-size:12.5px; font-weight:700; color:var(--ink-2);">
           <span style="color:var(--ink-3); font-size:11.5px;">마커 색상</span>
-          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='학교운동부'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#C83226; display:inline-block;"></i>엘리트 학교</span>
-          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='전문클럽'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#6D28D9; display:inline-block;"></i>엘리트 클럽</span>
+          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='학교운동부'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#C83226; display:inline-block;"></i>학교 농구부</span>
+          <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='전문클럽'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#6D28D9; display:inline-block;"></i>전문 클럽</span>
           <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='유소년클럽'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#1D4ED8; display:inline-block;"></i>유소년 클럽</span>
           <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='학교스포츠클럽'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#D97706; display:inline-block;"></i>학교스포츠클럽</span>
           <span style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;" onclick="document.getElementById('m-type').value='동호회'; onMapTypeChange();"><i style="width:10px; height:10px; border-radius:50%; background:#047857; display:inline-block;"></i>동호회</span>
@@ -776,7 +791,7 @@
             <div class="sec-head">
               <div>
                 <h2 class="sec-title">동일 경기 멀티앵글 · 고화질 추가</h2>
-                <div class="sec-sub">같은 각도 고화질은 자동 교체(기존 백업) · 다른 각도는 멀티앵글 자동 스위칭</div>
+                <div class="sec-sub">더 좋은 화질이면 교체하고, 다른 각도면 함께 보여 드려요</div>
               </div>
             </div>
             <div class="field" style="margin-bottom:10px;">
@@ -826,13 +841,13 @@
       </div>
     </section>
 
-    <!-- ==================== VIEW 5.2: 대회 참가 모집 · 일정 중개 ==================== -->
+    <!-- ==================== VIEW 5.2: 대회 모집 안내 ==================== -->
     <section id="view-recruit" class="view-section">
       <div class="card">
         <div class="sec-head">
           <div>
-            <h1 class="sec-title">대회 참가 모집 · 일정 중개</h1>
-            <div class="sec-sub">인스타그램·페이스북·협회 공지에서 수집된 전국 대회 모집과 주최 측 직접 등록 공고를 한눈에 보고 <strong>바로 참가 신청</strong>할 수 있습니다.</div>
+            <h1 class="sec-title">대회 모집 안내</h1>
+            <div class="sec-sub">인스타그램·페이스북·협회 공지에서 수집된 전국 대회 모집과 주최 측 직접 등록 공고를 한눈에 볼 수 있습니다.</div>
           </div>
           <button class="btn-primary" onclick="toggleRecruitWriteForm()">+ 대회 모집 등록</button>
         </div>
@@ -949,10 +964,10 @@
 
   </main>
 
-  <!-- 하단 푸터 & 관리자 로그인 -->
+  <!-- 하단 푸터 (관리자 로그인 버튼은 공개 화면에 노출하지 않음: /?admin=1 접속 시에만 표시) -->
   <footer class="footer-bar">
     <span>HoopStat · 대한민국 유소년 · 엘리트 · 동호회 · 3x3 농구 기록실</span>
-    <button class="btn-ghost btn-sm" id="footer-admin-btn" onclick="openAdminModal()">관리자 로그인</button>
+    <button class="btn-ghost btn-sm" id="footer-admin-btn" onclick="openAdminModal()" style="display:none;">관리자 로그인</button>
   </footer>
 
   <!-- 모바일 하단 고정 네이티브 탭바 (SEO alt 이미지 에셋) -->
@@ -961,7 +976,28 @@
     <button data-view="rankings" onclick="switchView('rankings')"><img src="/static/icons/rankings.svg" alt="선수 순위 및 기록" width="16" height="16" class="mnav-ico"><span>순위</span></button>
     <button data-view="compare" onclick="openProCompare()"><img src="/static/icons/compare.svg" alt="KBL 프로 스탯 비교" width="16" height="16" class="mnav-ico"><span>PRO비교</span></button>
     <button data-view="map" onclick="switchView('map')"><img src="/static/icons/map.svg" alt="전국 농구팀 지도" width="16" height="16" class="mnav-ico"><span>팀지도</span></button>
+    <button id="mnav-more-btn" type="button" onclick="openMobileMore()" aria-label="더보기 메뉴 (검색, 대회 모집, 문의 게시판)"><svg class="mnav-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg><span>더보기</span></button>
   </nav>
+
+  <!-- 모바일 더보기 시트: 통합 검색 · 대회 모집 · 문의 게시판 · 영상 등록 · 로그인 -->
+  <div class="modal-backdrop mobile-more-backdrop" id="modal-mobile-more" onclick="if(event.target===this) closeModal('modal-mobile-more')">
+    <div class="modal-box mobile-more-box" role="dialog" aria-modal="true" aria-label="더보기 메뉴">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <strong style="font-size:16px;">더보기</strong>
+        <button class="btn-ghost btn-sm" type="button" onclick="closeModal('modal-mobile-more')">닫기</button>
+      </div>
+      <form onsubmit="mobileMoreSearch(event)" style="display:flex; gap:6px; margin-bottom:14px;">
+        <input id="mobile-search-in" type="search" enterkeyhint="search" placeholder="선수 이름 · 팀 이름 검색" style="flex:1; min-width:0; height:44px; padding:0 12px; border:1px solid var(--line-strong); border-radius:10px; background:var(--surface-sub); color:var(--ink); font:inherit;">
+        <button class="btn-primary" type="submit" style="height:44px; flex-shrink:0;">검색</button>
+      </form>
+      <div class="mobile-more-grid">
+        <button type="button" class="btn-ghost" onclick="mobileMoreGo('recruit')">대회 모집</button>
+        <button type="button" class="btn-ghost" onclick="mobileMoreGo('board')">문의 · 건의 게시판</button>
+        <button type="button" class="btn-ghost" onclick="mobileMoreGo('upload')">영상 · 기록지 등록</button>
+        <button type="button" class="btn-ghost" onclick="mobileMoreGo('auth')">로그인 · 회원가입</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 관리자 PIN 모달 -->
   <div class="modal-backdrop" id="modal-admin">
@@ -971,7 +1007,7 @@
       <div class="field" style="margin-bottom:14px;"><label>관리자 PIN</label><input type="password" id="admin-pin-in" placeholder="PIN 입력"></div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
         <button class="btn-ghost" onclick="closeModal('modal-admin')">취소</button>
-        <button class="btn-primary" onclick="verifyAdminPin()">잠금 해제</button>
+        <button class="btn-primary" onclick="verifyAdminPin()">확인</button>
       </div>
     </div>
   </div>
@@ -1012,7 +1048,7 @@
       <canvas id="share-card-canvas" width="760" height="940" style="width:100%; border-radius:14px; display:block; box-shadow:0 12px 32px rgba(0,0,0,0.22); margin-bottom:12px;"></canvas>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
         <button class="btn-primary" onclick="downloadShareCardPng()">카드 이미지 저장 (PNG)</button>
-        <button class="btn-dark" onclick="copyPlayerShareLink()">공유 링크 복사</button>
+        <button class="btn-dark" onclick="sharePlayerCard()">공유하기 · 링크 복사</button>
       </div>
       <button class="btn-ghost" style="width:100%; margin-bottom:10px;" onclick="copyKakaoStatText()">카톡 텍스트 + 링크 복사</button>
       <pre id="share-kakao-preview" style="margin:0; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-family:inherit; font-size:12px; color:var(--ink-2); white-space:pre-wrap; line-height:1.5;"></pre>
@@ -1023,7 +1059,7 @@
   <div class="modal-backdrop" id="modal-player-merge" onclick="if(event.target===this) closeModal('modal-player-merge')">
     <div class="modal-box" style="max-width:560px; max-height:90vh; overflow-y:auto;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <h3 style="margin:0; font-size:16px;">내 기록 병합 · 소속 라벨 관리</h3>
+        <h3 style="margin:0; font-size:16px;">기록 합치기 · 소속 변경</h3>
         <button class="btn-ghost btn-sm" onclick="closeModal('modal-player-merge')">닫기</button>
       </div>
       <div class="sec-sub" style="margin-bottom:12px;">
@@ -1036,7 +1072,7 @@
       </div>
 
       <div style="margin-bottom:14px;">
-        <div style="font-size:13px; font-weight:800; margin-bottom:6px;">혹시 이 기록도 본인인가요? (동명이인·유사 선수 자동 추천)</div>
+        <div style="font-size:13px; font-weight:800; margin-bottom:6px;">이 기록도 같은 선수인가요? (이름이 같거나 비슷한 선수 자동 추천)</div>
         <div class="field" style="margin-bottom:8px;">
           <input id="pm-note" placeholder="요청 메모 (예: 양주 삼성과 학교 스포츠클럽 동시 소속 / 2026년 9월 팀 이적)">
         </div>
@@ -1087,6 +1123,11 @@
           <div class="field"><label>연락처 *</label><input id="ra-phone" required placeholder="010-0000-0000"></div>
         </div>
         <div class="field" style="margin-bottom:14px;"><label>전달 메모 (선택)</label><textarea id="ra-memo" rows="2" placeholder="유니폼 색상, 추가 문의사항 등"></textarea></div>
+        <label class="consent-row" for="ra-agree">
+          <input type="checkbox" id="ra-agree" onchange="hsClearConsentError('ra-agree')">
+          <span><strong>[필수] 개인정보 수집·이용에 동의합니다.</strong><br>수집 항목: 팀명, 담당자명, 연락처 · 이용 목적: 대회 참가 신청 접수와 주최 측 전달 · 보유 기간: 대회 종료 후 1년</span>
+        </label>
+        <div class="consent-err" id="ra-agree-err" role="alert" style="display:none;">개인정보 수집·이용에 동의해야 신청할 수 있어요.</div>
         <button type="submit" class="btn-primary" style="width:100%;height:40px;">참가 신청 접수하기</button>
       </form>
     </div>
@@ -1116,7 +1157,7 @@
         </div>
         <form id="form-login" onsubmit="submitLogin(event)">
           <div class="field" style="margin-bottom:10px;"><label>이메일 *</label><input type="email" id="login-email" required placeholder="example@email.com"></div>
-          <div class="field" style="margin-bottom:14px;"><label>비밀번호 *</label><input type="password" id="login-pw" required placeholder="6자 이상 입력"></div>
+          <div class="field" style="margin-bottom:14px;"><label>비밀번호 *</label><input type="password" id="login-pw" required placeholder="비밀번호"></div>
           <button type="submit" class="btn-primary" style="width:100%;height:40px;">로그인</button>
         </form>
         <form id="form-register" style="display:none;" onsubmit="submitRegister(event)">
@@ -1133,7 +1174,12 @@
           <div class="field" style="margin-bottom:10px;"><label>소속 학원 · 팀 · 협회명 (선택)</label><input id="reg-org" placeholder="예: 양주 삼성 / 대한농구협회"></div>
           <div class="field" style="margin-bottom:10px;"><label>이메일 *</label><input type="email" id="reg-email" required placeholder="example@email.com"></div>
           <div class="field" style="margin-bottom:14px;"><label>비밀번호 (6자 이상) *</label><input type="password" id="reg-pw" required minlength="6" placeholder="안전한 비밀번호 입력"></div>
-          <button type="submit" class="btn-primary" style="width:100%;height:40px;">회원가입 완료</button>
+          <label class="consent-row" for="reg-agree">
+            <input type="checkbox" id="reg-agree" onchange="hsClearConsentError('reg-agree')">
+            <span><strong>[필수] 개인정보 수집·이용에 동의합니다.</strong><br>수집 항목: 이름, 이메일, 소속(선택) · 이용 목적: 회원 식별과 문의 응대 · 보유 기간: 회원 탈퇴 시까지</span>
+          </label>
+          <div class="consent-err" id="reg-agree-err" role="alert" style="display:none;">개인정보 수집·이용에 동의해야 가입할 수 있어요.</div>
+          <button type="submit" class="btn-primary" style="width:100%;height:40px;">가입하기</button>
         </form>
       </div>
     </div>
@@ -1141,6 +1187,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261223c"></script>
+<script src="/static/app.js?v=20261223p5"></script>
 </body>
 </html>

@@ -51,3 +51,50 @@
 - [x] 반코트 샷 차트 위치 분리 · 5경기+ 정식 랭킹 필터 · 종별 `[샘플데이터]` 검수 배너
 - [x] 부정경쟁·스크래핑 5단계 방어 (Rate Limit, 페이징 상한, 카나리 워터마크, 법적 고지)
 - [x] `화도삼성` → `양주 삼성` 5개 표기 기록 병합 완료
+
+## 보안 긴급 패치(Phase 1) 후속 과제 *(2026-12-23 추가)*
+코드 패치(A2·A4·A5·A6·A7·A8·A9·B)는 `web_server.py`, `web_static/app.js`에 적용 완료(미배포). 아래는 코드만으로 끝나지 않는 후속 작업.
+- [ ] **Cloud Run 환경변수 설정**: `HOOPSTAT_ADMIN_PIN`(길고 무작위), `HOOPSTAT_AUTH_SECRET`(무작위), `HOOPSTAT_WM_SALT`. 미설정 시 공개된 기본값으로 동작하며 시작 로그에 `[HOOPSTAT_SEC] WARNING`이 찍힘. GitHub Actions 시크릿 `HOOPSTAT_ADMIN_PIN`도 같은 값으로 맞추고 워크플로 4개의 `|| '2026'` 폴백 제거.
+- [ ] **배포 후 X-Forwarded-For 실측**: Hosting 경유와 run.app 직접 호출의 원본 XFF를 로그로 확인해 `HOOPSTAT_TRUSTED_PROXY_HOPS`(Cloud Run 기본 1) 확정.
+- [ ] **A1 운영 DB 비밀번호 교체 및 코드에서 제거** (이번 패치 범위 밖, 미착수).
+- [ ] 업로드 한도: 앱은 50MB로 제한하지만 Cloud Run HTTP/1 요청 한도(32MiB)가 먼저 걸림. 대용량은 GCS 서명 URL 직접 업로드 검토.
+- [ ] 쓰기 API 세분화 권한: 현재는 "로그인 회원이면 가능". 경기 기록지 덮어쓰기 등은 등록자 본인·관리자만 가능하도록 리소스별 권한 검토.
+- [ ] 호출 제한·PIN 실패 카운터가 인스턴스 메모리 기준. Cloud Run 다중 인스턴스 시 공유 저장소(Redis 등) 검토.
+- [ ] 쿼리/바디 `pin` 하위 호환 경로 폐지(크론을 `X-Admin-Pin` 헤더로 전환한 뒤).
+
+## 핵심 기능·날짜 버그 수정(Phase 2) 후속 과제 *(2026-12-23 추가)*
+- [x] D1·D2·D3·D4·D7·D8·D10·D11·D12·D16·D18, C1·C2·C6·C7·C8 코드 수정 및 로컬 검증 완료 (임시 SQLite API 40건 + 프론트 로직 21건 통과). **운영 배포는 아직 안 함.**
+- [ ] 운영 배포 후 실기기(모바일) 확인: 하단 탭 5칸(더보기) 배치, 토스트 위치, 모달 닫기 시 스크롤 유지, 영상 소리 중단
+- [ ] 배포 직후 `refresh_pg_summary_cache.py` 1회 실행 — 리바운드 유형(공격/수비리바운드) 합산과 시즌 목록 자동화가 사전 집계에 반영되도록
+- [ ] 2027-01-01 이후 `player_summary_cache`에 `2027` 시즌 집계가 생성되는지 확인 (없으면 서버가 실시간 집계로 폴백해 느려질 수 있음)
+- [ ] 최근 30일(HOT) 순위는 이제 실제 30일 기록을 실시간 집계(30분 캐시) — 운영 PostgreSQL에서 첫 조회 속도 확인
+- [ ] `/api/admin/youtube/team-rotation` 기본 시작일 `2026-01-01` 하드코딩은 운영 의도 확인 후 정리 (이번에 미변경)
+
+## 실명 표시 원복 · 문구 정리(Phase 3) 후속 과제 *(2026-12-23 추가)*
+- [x] A4 실명 마스킹 해제(대표 지시): 실명이 등록된 선수는 `is_name_public` 값과 무관하게 공개 API·화면에 실명 표시. 되돌릴 때는 Cloud Run 환경변수 `HOOPSTAT_SHOW_ALL_REAL_NAMES=0`.
+- [x] 감사 리포트 섹션 2 문구 29건, 소스 내 외부 AI 주석 제거, 회원가입·대회 신청 개인정보 동의 체크박스(A10) 적용 및 로컬 검증. **운영 배포는 아직 안 함.**
+- [ ] 선수 정보 수정 모달의 "이름 공개 동의" 체크박스가 이제 화면 표시에 영향을 주지 않음 — 체크박스를 없앨지, 비공개 요청 선수만 가리는 별도 경로를 둘지 결정
+- [ ] 동의 체크박스 안내문의 보유 기간(회원 탈퇴 시까지 / 대회 종료 후 1년)은 임시 문안 — 개인정보처리방침 페이지 작성 후 실제 방침과 맞추고 링크 연결
+- [ ] 동의 여부는 현재 화면에서만 확인 — 서버 저장(동의 일시 기록)과 서버 검증 추가 검토
+- [ ] 관리자 로그인은 공개 푸터에서 숨기고 `/?admin=1` 접속 시에만 표시 — 운영자에게 진입 주소 공유
+- [ ] 경기 검색(`db.get_filtered_games`)과 기록 합치기 추천(`db.find_similar_players`)은 아직 `is_name_public=1` 선수 이름만 대상 (공용 `db.py`라 이번에 미변경)
+
+## 성능·SEO·공유 미리보기(Phase 4) 후속 과제 *(2026-12-23 추가)*
+- [x] P1 선수 상세 영상 조회 N+1 제거(장면 300개 기준 303쿼리 → 1쿼리), P2 캐시 LRU(400개 상한·기본 키 보존), P3 `web_server.py` DB 연결 13곳 try/finally, P4·P6 팀 목록·대진표·지역 순위·팀 지도 10분 캐시, 동적 OG 메타(`/?player_id=`·`/?game_id=`), `/sitemap.xml`, 스탯카드 주소 워터마크·네이티브 공유 적용 및 로컬 검증. **운영 배포는 아직 안 함.**
+- [x] 대진표 API(`/api/tournaments/bracket`)가 잘못된 인자명 때문에 항상 500이던 기존 버그 수정
+- [ ] **런칭 시 검색 노출 스위치**: Cloud Run 환경변수 `HOOPSTAT_ALLOW_INDEX=1` 한 줄로 `index.html` robots 메타 · `X-Robots-Tag` 헤더 · `/robots.txt` 세 곳이 동시에 풀림. 켜기 전에 미성년 선수 실명이 검색 결과 제목에 노출되는 점(개인정보·삭제 요청 처리 경로)을 먼저 결정
+- [ ] `og:image`(카톡 미리보기 썸네일)가 아직 없음 — 카톡은 SVG를 못 쓰므로 1200×630 PNG 대표 이미지 제작 후 `web_static/`에 넣고 메타 추가 (선수별 스탯카드 이미지를 서버에서 그려 주는 방식은 별도 검토)
+- [ ] 배포 후 카카오톡 공유 디버거(developers.kakao.com/tool/debugger/sharing)로 `/?player_id=`·`/?game_id=` 미리보기 실측, Firebase CDN이 쿼리스트링별로 따로 캐시하는지 확인
+- [ ] `/sitemap.xml`은 검색 차단 중에도 200으로 열려 있음(경기 최대 3,000 · 선수 최대 5,000 URL) — 런칭 전까지 닫아 둘지 결정
+- [ ] `db.py` 내부 함수 약 35곳은 아직 `conn.close()`가 try/finally 밖 (이번 범위는 `web_server.py`) — 운영 PostgreSQL 풀(15개) 고갈 방지를 위해 후속 정리
+- [x] 로컬 SQLite `db.init_db()`에 운영 컬럼(`players.age_confidence`·`home_category`·`kbl_player_no`·`height_cm`·`position_name`·`profile_source`, `games.video_link_type`·`video_start_sec`) 마이그레이션 추가 (Phase 5에서 처리, PostgreSQL 운영 경로는 영향 없음)
+- [ ] 짧은 서버 캐시·OG 메타는 인스턴스 메모리 기준 — Cloud Run 다중 인스턴스에서는 쓰기 후 최대 10분간 인스턴스별로 옛 값이 보일 수 있음
+
+## 또래 백분위 · 대회 MVP/베스트5 · 자동 QA(Phase 5) 후속 과제 *(2026-12-23 추가)*
+- [x] 선수 상세 API `peer_percentiles`(같은 종별 3경기 이상 또래 대비 득점·리바·어시·스틸·공헌도 상위 백분위, 종별 축 최대치) + 선수 상세 또래 배지·비교 카드 + 레이더 축 종별/동적 스케일, `GET /api/tournaments/awards`(누적 EFF 기준 MVP·베스트 5, 10분 캐시) + 대진표 화면 수상 카드, 회귀 테스트 `tests/test_web_qa.py` 43건 통과(`python -m unittest -v tests/test_web_qa.py`, 임시 SQLite 격리). **운영 배포는 아직 안 함.**
+- [ ] 배포 전 `python -m unittest -v tests/test_web_qa.py` 통과 확인을 배포 절차에 고정 (현재는 수동 실행)
+- [ ] 배포 후 실제 브라우저(PC·모바일)에서 또래 배지·비교 카드, 레이더 축, 대진표의 `🏆 대회 MVP & 베스트 5` 카드 표시 확인 — 이번에는 API·JS 함수 단위로만 검증
+- [ ] 운영 PostgreSQL 데이터로 `/api/tournaments/awards` 첫 조회 속도와 결과 확인 (기록지 득점만 있는 대회는 득점 위주로 MVP가 정해짐)
+- [ ] 또래 배지 기준(3경기 이상 · 또래 10명 이상 · 공헌도 상위 50% 이내일 때만 대표 배지)과 MVP 기준(누적 EFF)이 운영 의도와 맞는지 확인
+- [ ] 선수가 상위 종별로 올라가면 과거 하위 종별 기록이 통산 평균에 섞여 백분위에 반영됨 — 시즌별·종별 분리 백분위는 후속 검토
+- [ ] 테스트는 SQLite로만 실행 — PostgreSQL 전용 차이(GROUP BY 엄격성 등)는 못 잡으므로 배포 후 주요 API 스모크 확인 필요

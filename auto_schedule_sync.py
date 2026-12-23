@@ -5,7 +5,7 @@ HoopStat 무인 경기일정 자동 수집기 (세션·PC 독립 클라우드 �
 - 2) KBL 유스 공식 API (youth-api.kbl.or.kr) 클럽대회 · 드림컵 · Y리그
 - 3) 공식 유튜브 중계 채널 예정 라이브(UPCOMING) 감지 (경량 HTML 조회, yt-dlp 미사용 -> 봇 제한 0)
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -13,6 +13,13 @@ import urllib.request
 import urllib.parse
 
 import db
+
+# 일정의 "오늘"·연도는 서버 타임존(UTC)이 아닌 한국시간(KST, UTC+9) 기준으로 계산한다.
+_KST = timezone(timedelta(hours=9))
+
+
+def _now_kst() -> datetime:
+    return datetime.now(_KST).replace(tzinfo=None)
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
 
@@ -66,7 +73,7 @@ def ensure_schedules_table():
 
 
 def _upsert_schedule(conn, row: dict):
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = _now_kst().strftime("%Y-%m-%d %H:%M:%S")
     is_pg = bool(os.environ.get("DATABASE_URL", "").strip())
     sql = """
         INSERT INTO schedules (
@@ -125,8 +132,8 @@ def _infer_category(text: str, default: str = "전체") -> str:
 def fetch_kba_calendar() -> list[dict]:
     """KBA 공식 국내대회 일정 페이지에서 올해·내년 대회 일정을 파싱한다."""
     out = []
-    today = datetime.now().strftime("%Y-%m-%d")
-    for yr in (datetime.now().year, datetime.now().year + 1):
+    today = _now_kst().strftime("%Y-%m-%d")
+    for yr in (_now_kst().year, _now_kst().year + 1):
         url = f"https://www.koreabasketball.or.kr/game/dom_schedule.php?s_year={yr}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
@@ -176,8 +183,8 @@ def fetch_kba_calendar() -> list[dict]:
 def fetch_kbl_youth_schedules() -> list[dict]:
     """youth-api.kbl.or.kr 공식 API(/seasons?seasonKind=1,5,6)에서 최신/예정 유스 대회 일정을 수집한다."""
     out = []
-    today = datetime.now().strftime("%Y-%m-%d")
-    cur_yr = datetime.now().year
+    today = _now_kst().strftime("%Y-%m-%d")
+    cur_yr = _now_kst().year
     for kind, label in (("1", "클럽대회"), ("5", "드림컵"), ("6", "Y리그")):
         try:
             req = urllib.request.Request(f"{KBL_API}/seasons?seasonKind={kind}", headers=KBL_HEADERS)
@@ -214,7 +221,7 @@ def fetch_kbl_youth_schedules() -> list[dict]:
 def fetch_youtube_upcoming_streams() -> list[dict]:
     """공식 농구 중계 채널의 예정 라이브(UPCOMING)를 경량 HTML 조회로 감지한다."""
     out = []
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = _now_kst().strftime("%Y-%m-%d")
     for ch_name, url, default_cat in YT_OFFICIAL_CHANNELS:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "ko-KR,ko;q=0.9"})
@@ -227,7 +234,7 @@ def fetch_youtube_upcoming_streams() -> list[dict]:
             # upcomingEventData가 있는 예정 중계 블록만 추출
             for vm in re.finditer(r'"videoId":"([A-Za-z0-9_-]{11})".{0,1800}?"upcomingEventData":\{"startTime":"(\d+)"', blob, re.S):
                 vid, epoch_s = vm.group(1), int(vm.group(2))
-                dt_str = datetime.fromtimestamp(epoch_s).strftime("%Y-%m-%d")
+                dt_str = datetime.fromtimestamp(epoch_s, _KST).strftime("%Y-%m-%d")
                 if dt_str < today:
                     continue
                 # 근접 title 텍스트 추출
@@ -253,7 +260,7 @@ def fetch_youtube_upcoming_streams() -> list[dict]:
 def get_upcoming_schedules_for_api(limit: int = 8) -> list[dict]:
     """홈 화면 '다가오는 일정' 스트립용 최신 예정/진행중 일정을 반환한다."""
     ensure_schedules_table()
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = _now_kst().strftime("%Y-%m-%d")
     conn = db.get_connection()
     rows = conn.execute(
         """
@@ -307,7 +314,7 @@ def sync_all(mode: str = "full") -> dict:
     conn.commit()
     total_active = conn.execute(
         "SELECT COUNT(*) FROM schedules WHERE COALESCE(NULLIF(end_date, ''), game_date) >= ?",
-        (datetime.now().strftime("%Y-%m-%d"),),
+        (_now_kst().strftime("%Y-%m-%d"),),
     ).fetchone()[0]
     conn.close()
     return {"mode": mode, "fetched": counts, "upserted": len(collected), "active_upcoming_total": int(total_active)}
