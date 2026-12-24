@@ -121,9 +121,11 @@ def _clean_side(s: str) -> str:
     toks = [t.strip(".,-:") for t in s.split() if t.strip(".,-:")]
     cleaned = []
     for t in toks:
-        if any(t == nw or t.endswith("대회") or t.endswith("리그전") or t.endswith("챔피언십") or t.endswith("최강전") or t.endswith("회장배") or t.endswith("장배") for nw in NOISE_WORDS):
+        if any(t == nw or t.endswith("대회") or t.endswith("리그전") or t.endswith("챔피언십") or t.endswith("최강전") or t.endswith("회장배") or t.endswith("장배") or t.endswith("도지사기") for nw in NOISE_WORDS):
             continue
-        if re.match(r"^202\d년?$", t) or re.match(r"^제?\d+회$", t) or re.match(r"^\d+일차$", t) or re.match(r"^\d+Q$", t, re.I):
+        if t in ("디비전리그", "CUP", "농구대잔치", "농구경기", "전국체전농구", "전국체전", "교류전", "르네상스배", "연습경기", "친선경기", "예선", "본선", "결승", "준결승", "4강", "8강", "16강", "생활체육"):
+            continue
+        if re.match(r"^(?:20)?2\d년?$", t) or re.match(r"^제?\d+회$", t) or re.match(r"^\d+일차$", t) or re.match(r"^\d+Q$", t, re.I):
             continue
         cleaned.append(t)
     if len(cleaned) > 3:
