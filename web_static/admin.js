@@ -12,6 +12,7 @@
   var lastActive = Date.now();
   var currentTab = 'overview';
   var inboxMode = 'inquiries';
+  var pinModalForced = false;   // 첫 로그인 변경 창은 닫을 수 없다(변경하거나 로그아웃만 가능)
   var loadSeq = {};   // 탭별 최신 요청 번호(늦게 도착한 이전 응답이 화면을 덮어쓰지 않게)
 
   function $(id) { return document.getElementById(id); }
@@ -90,6 +91,7 @@
   function logout(message) {
     pin = null;
     try { sessionStorage.removeItem(PIN_KEY); } catch (e) { /* 무시 */ }
+    closePinModal();
     $('app-view').hidden = true;
     $('login-view').hidden = false;
     $('pin-input').value = '';
@@ -106,11 +108,12 @@
     if (!input || /[^\x21-\x7E]/.test(input)) { $('login-err').textContent = '관리자 PIN을 정확히 입력해 주세요.'; return; }
     btn.disabled = true; btn.textContent = '확인 중…';
     try {
-      await api('/api/admin/verify', { method: 'POST', body: {}, pin: input });
+      var auth = await api('/api/admin/auth/check', { method: 'POST', body: {}, pin: input });
       pin = input;
       try { sessionStorage.setItem(PIN_KEY, input); } catch (e2) { /* 저장소를 못 쓰면 이 화면에서만 유지 */ }
       $('pin-input').value = '';
       showApp();
+      if (auth.must_change_pin) openPinModal(true);
     } catch (err) {
       $('login-err').textContent = err.message;
     } finally {
@@ -119,6 +122,65 @@
   });
 
   $('logout-btn').addEventListener('click', function () { logout('로그아웃되었습니다.'); });
+
+  /* ---------- 관리자 비밀번호(PIN) 변경 ---------- */
+  function openPinModal(forced) {
+    if (!$('pin-modal').hidden && pinModalForced) return;   // 이미 첫 로그인 변경 창이 떠 있다
+    pinModalForced = Boolean(forced);
+    $('pin-modal-title').textContent = forced ? '🔐 첫 로그인 비밀번호 변경' : '🔐 관리자 비밀번호 변경';
+    $('pin-modal-desc').textContent = forced
+      ? '초기 비밀번호로 로그인하셨습니다. 안전을 위해 지금 새 비밀번호로 바꿔 주세요. 바꾼 뒤에는 새 비밀번호로만 로그인됩니다.'
+      : '현재 비밀번호를 확인한 뒤 새 비밀번호로 바꿉니다. 바꾼 뒤에는 새 비밀번호로만 로그인됩니다.';
+    $('pin-cancel-btn').hidden = pinModalForced;
+    $('pin-logout-btn').hidden = !pinModalForced;
+    ['pin-current', 'pin-new', 'pin-new2'].forEach(function (id) { $(id).value = ''; });
+    $('pin-err').textContent = '';
+    $('pin-modal').hidden = false;
+    $('pin-current').focus();
+  }
+
+  function closePinModal() {
+    pinModalForced = false;
+    $('pin-modal').hidden = true;
+    ['pin-current', 'pin-new', 'pin-new2'].forEach(function (id) { $(id).value = ''; });
+    $('pin-err').textContent = '';
+  }
+
+  $('pin-change-btn').addEventListener('click', function () { openPinModal(false); });
+  $('pin-cancel-btn').addEventListener('click', function () { if (!pinModalForced) closePinModal(); });
+  $('pin-logout-btn').addEventListener('click', function () { logout('로그아웃되었습니다.'); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !$('pin-modal').hidden && !pinModalForced) closePinModal();
+  });
+
+  $('pin-form').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var cur = $('pin-current').value.trim();
+    var next = $('pin-new').value.trim();
+    var next2 = $('pin-new2').value.trim();
+    var err = $('pin-err');
+    var btn = $('pin-save-btn');
+    err.textContent = '';
+    if (!cur) { err.textContent = '현재 비밀번호를 입력해 주세요.'; $('pin-current').focus(); return; }
+    if (!/^[\x21-\x7E]{8,64}$/.test(next)) { err.textContent = '새 비밀번호는 공백 없이 영문·숫자·기호 8~64자로 입력해 주세요.'; $('pin-new').focus(); return; }
+    if (next !== next2) { err.textContent = '새 비밀번호와 확인 입력이 서로 다릅니다.'; $('pin-new2').focus(); return; }
+    if (next === cur) { err.textContent = '새 비밀번호는 현재 비밀번호와 달라야 합니다.'; $('pin-new').focus(); return; }
+    if (btn.disabled) return;
+    btn.disabled = true; btn.textContent = '변경 중…';
+    try {
+      // 현재 비밀번호를 헤더로도 보낸다(opts.pin) → 틀려도 로그아웃되지 않고 이 창에 안내만 뜬다
+      await api('/api/admin/pin/change', { method: 'POST', body: { current_pin: cur, new_pin: next }, pin: cur });
+      pin = next;
+      try { sessionStorage.setItem(PIN_KEY, next); } catch (e2) { /* 저장소를 못 쓰면 이 화면에서만 유지 */ }
+      closePinModal();
+      toast('관리자 비밀번호를 변경했습니다. 다음부터 새 비밀번호로 로그인해 주세요.');
+      loadOverview();
+    } catch (ex) {
+      err.textContent = ex.message || '비밀번호를 변경하지 못했습니다.';
+    } finally {
+      btn.disabled = false; btn.textContent = '비밀번호 변경';
+    }
+  });
 
   ['click', 'keydown', 'input'].forEach(function (ev) {
     document.addEventListener(ev, function () { lastActive = Date.now(); }, true);
@@ -210,6 +272,10 @@
       var d = await api('/api/admin/overview');
       if (stale('overview', seq)) return;
       var notices = [];
+      if (d.must_change_pin) {
+        openPinModal(true);   // 새로고침해도 초기 비밀번호를 바꿀 때까지 다시 뜬다
+        notices.push(el('div', { class: 'notice danger', text: '초기 비밀번호를 사용 중입니다. 오른쪽 위 [비밀번호 변경]에서 새 비밀번호로 바꿔 주세요.' }));
+      }
       if (d.pii_locked) {
         notices.push(el('div', { class: 'notice danger', text: '기본 관리자 PIN을 쓰고 있어 회원·신청·삭제요청 관리 기능이 잠겨 있습니다. Cloud Run 환경변수 HOOPSTAT_ADMIN_PIN 에 길고 무작위인 값을 설정해 주세요.' }));
       } else if (d.pin_is_default) {

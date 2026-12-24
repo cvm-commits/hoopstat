@@ -1,7 +1,19 @@
 # HoopStat 런칭 전 할 일 (Pre-Launch Checklist)
 
-> 마지막 업데이트: 2026-12-15
+> 마지막 업데이트: 2026-12-24
 > 위치: `C:\Users\seoji\.gemini\antigravity\scratch\hoopstat\PRE_LAUNCH_TODO.md`
+
+## 🚨 런칭 전 필수 할 일
+- [ ] **이용약관(`/terms`) · 개인정보처리방침(`/privacy`)에 실제 운영 주체명과 문의/삭제요청 수신 이메일 기입** *(2026-12-24 추가)*
+  - 대상 파일: `web_static/terms.html`, `web_static/privacy.html` — 운영 주체(상호·대표자명), 개인정보 보호책임자, 문의·정정·삭제요청을 받을 실제 이메일 주소를 확정해 기입
+  - 문서를 고치면 `web_server._TERMS_VERSION`도 함께 올릴 것(가입 시 동의한 문서 판 기록용). 법률 검토 후 공개
+- [ ] **구글·네이버 검색 노출은 런칭 결정 전까지 차단 유지** *(2026-12-24 재확인)*
+  - Cloud Run 환경변수 `HOOPSTAT_ALLOW_INDEX=0`(기본값, 검색 차단) 유지. 위 약관·방침 기입과 미성년 선수 실명 노출 정책이 확정된 뒤에만 `1`로 전환
+- [ ] **배포 직후 `/admin` 첫 로그인 비밀번호 변경** *(2026-12-24 추가)*
+  - 초기 PIN(`HOOPSTAT_ADMIN_PIN`, 배포 프롬프트 `docs/cloud_run_deploy_prompt.md` 참조)으로 로그인하면 **"🔐 첫 로그인 비밀번호 변경"** 창이 자동으로 뜸 → 그 자리에서 새 비밀번호로 변경(DB `admin_settings`에 PBKDF2 해시로 저장)
+  - 초기 PIN은 문서에 적힌 값이라 **변경 전까지는 누구나 추측 가능** — 배포 후 가장 먼저 처리. 변경 뒤에도 GitHub Actions 크론 4개(일정·스탯·유튜브·뮤즈 동기화)는 환경변수 PIN으로 계속 동작
+  - 새 비밀번호를 잊으면: Cloud SQL에서 `DELETE FROM admin_settings WHERE key = 'admin_pin_hash';` 실행 → 초기 PIN으로 복귀
+- [ ] **크론 전용 시크릿 분리 검토** *(2026-12-24 추가 · 3-AI 검토 권고)*: 지금은 `/admin` 비밀번호를 바꾼 뒤에도 초기 환경변수 PIN으로 동기화 엔드포인트 4개를 호출할 수 있음. 길고 무작위인 `HOOPSTAT_CRON_SECRET`을 따로 두거나, 첫 변경 뒤 `HOOPSTAT_ADMIN_PIN`(Cloud Run + GitHub 시크릿)을 무작위 값으로 교체
 
 ## 1. 핵심 기능 개발 (미구현)
 - [ ] **런칭 직전 검색엔진 차단 해제 (`robots.txt` + `noindex`)** *(2026-12-15 추가)*

@@ -85,8 +85,24 @@ _CANARY_GAME_IDS = {990001, 990002}
 # ---- A2: 관리자 PIN / 인증 서명키 (기본값 사용 시 서버 시작 로그에 WARNING) ----
 _DEFAULT_ADMIN_PIN = "2026"
 _ADMIN_PIN_ENV = os.environ.get("HOOPSTAT_ADMIN_PIN")
-_ADMIN_PIN_IS_DEFAULT = _ADMIN_PIN_ENV is None or not _ADMIN_PIN_ENV.strip()
+_ADMIN_PIN_IS_DEFAULT = _ADMIN_PIN_ENV is None or _ADMIN_PIN_ENV.strip() in ("", _DEFAULT_ADMIN_PIN)
 ADMIN_PIN = (_DEFAULT_ADMIN_PIN if _ADMIN_PIN_IS_DEFAULT else _ADMIN_PIN_ENV).strip()
+
+# ---- 관리자 PIN 변경: /admin 에서 바꾼 PIN 은 PBKDF2 해시로 admin_settings 테이블에 둔다 ----
+# · DB 해시가 있으면 /admin 은 DB PIN 으로만 인증한다(환경변수 PIN 은 크론 4개 엔드포인트에서만 계속 허용).
+# · DB 해시가 없으면 환경변수 PIN 으로 인증하고, 명시 설정된 초기 PIN 이면 must_change_pin 으로 변경을 유도한다.
+# · PIN 분실 시: admin_settings 에서 key='admin_pin_hash' 행을 지우면 환경변수 PIN 으로 되돌아간다.
+_ADMIN_PIN_HASH_KEY = "admin_pin_hash"
+_ADMIN_PIN_NEW_RE = re.compile(r"^[\x21-\x7E]{8,64}$")   # X-Admin-Pin 헤더로 보내므로 공백 없는 출력 가능 ASCII
+_ADMIN_PIN_WEAK = frozenset({
+    "12345678", "123456789", "1234567890", "87654321", "password", "password1", "passw0rd", "qwer1234", "1q2w3e4r",
+    "qwertyui", "qwerty123", "asdf1234", "abcd1234", "admin1234", "hoopstat", "hoopstat1", "hoopstat2026", "20262026",
+})
+_ADMIN_PIN_LOCK = threading.Lock()
+_ADMIN_PIN_PROC_KEY = os.urandom(32)
+# hash: 마지막으로 DB에서 읽은 해시(None=아직 못 읽음, ""=없음). ok_*: 마지막으로 검증에 성공한 (해시, PIN 다이제스트) — PBKDF2 반복 계산 절감용
+_ADMIN_PIN_STATE: dict = {"hash": None, "ok_hash": "", "ok_digest": b""}
+_ADMIN_SETTINGS_READY = False
 
 # ---- A8: 프록시(Firebase Hosting CDN -> Cloud Run) 뒤 클라이언트 IP 추출 ----
 # Cloud Run 프런트엔드는 자신에게 접속한 peer IP를 X-Forwarded-For 맨 뒤에 덧붙인다.
@@ -156,11 +172,115 @@ def _rl_recent(bucket: dict, key: str, now: float, window: float = 60.0) -> dequ
     return q
 
 
-def _pin_equals(supplied: str) -> bool:
+def _env_pin_equals(supplied: str) -> bool:
     s = (supplied or "").strip()
     if not s or not ADMIN_PIN:
         return False
     return hmac.compare_digest(s.encode("utf-8"), ADMIN_PIN.encode("utf-8"))
+
+
+def _ensure_admin_settings_table(conn) -> None:
+    """admin_settings(key, value, updated_at) 를 처음 쓸 때 만든다. SQLite · PostgreSQL 공용 DDL."""
+    global _ADMIN_SETTINGS_READY
+    if _ADMIN_SETTINGS_READY:
+        return
+    ddl = "CREATE TABLE IF NOT EXISTS admin_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)"
+    with _ADMIN_PIN_LOCK:
+        if _ADMIN_SETTINGS_READY:
+            return
+        try:
+            conn.execute(ddl)
+            conn.commit()
+        except Exception:
+            # 여러 인스턴스가 동시에 처음 만들 때 PostgreSQL 이 드물게 중복 오류를 낸다 → 되돌리고 한 번만 다시 시도
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            conn.execute(ddl)
+            conn.commit()
+        _ADMIN_SETTINGS_READY = True
+
+
+def _read_admin_pin_hash(conn) -> str:
+    """DB에 저장된 관리자 PIN 해시("" = 아직 변경한 적 없음). 읽은 값은 미들웨어 등급 판정용으로 기억해 둔다."""
+    _ensure_admin_settings_table(conn)
+    row = conn.execute("SELECT value FROM admin_settings WHERE key = ?", (_ADMIN_PIN_HASH_KEY,)).fetchone()
+    stored = str((row[0] if row else "") or "")
+    with _ADMIN_PIN_LOCK:
+        _ADMIN_PIN_STATE["hash"] = stored
+    return stored
+
+
+def _load_admin_pin_hash() -> Optional[str]:
+    """관리자 인증 때마다 DB에서 새로 읽는다(다른 인스턴스에서 방금 바꾼 PIN 도 즉시 반영). 조회 실패는 None."""
+    try:
+        conn = db.get_connection()
+        try:
+            return _read_admin_pin_hash(conn)
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
+def _pin_digest(supplied: str) -> bytes:
+    return hmac.new(_ADMIN_PIN_PROC_KEY, supplied.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _db_pin_equals(supplied: str, stored: str) -> bool:
+    """DB 해시(PBKDF2) 검증. 같은 해시·같은 PIN 으로 이미 통과한 적이 있으면 다이제스트 비교만 한다."""
+    s = (supplied or "").strip()
+    if not s or not stored:
+        return False
+    digest = _pin_digest(s)
+    with _ADMIN_PIN_LOCK:
+        ok_hash, ok_digest = _ADMIN_PIN_STATE["ok_hash"], _ADMIN_PIN_STATE["ok_digest"]
+    if ok_digest and ok_hash == stored and hmac.compare_digest(ok_digest, digest):
+        return True
+    if not _verify_password(s, stored):
+        return False
+    with _ADMIN_PIN_LOCK:
+        _ADMIN_PIN_STATE["ok_hash"], _ADMIN_PIN_STATE["ok_digest"] = stored, digest
+    return True
+
+
+def _env_pin_for_cron_ok(supplied: str) -> bool:
+    """크론 전용: 명시 설정된 환경변수 PIN 은 /admin 에서 PIN 을 바꾼 뒤에도 계속 통한다(GitHub Actions 시크릿 호환)."""
+    return (not _ADMIN_PIN_IS_DEFAULT) and _env_pin_equals(supplied)
+
+
+def _pin_matches(supplied: str, stored: Optional[str], allow_env: bool = False) -> bool:
+    """stored: DB 해시(""=없음 → 환경변수 PIN, None=DB 확인 불가 → 크론 외에는 통과 불가)."""
+    if stored is None:
+        return allow_env and _env_pin_for_cron_ok(supplied)
+    if not stored:
+        return _env_pin_equals(supplied)
+    return _db_pin_equals(supplied, stored) or (allow_env and _env_pin_for_cron_ok(supplied))
+
+
+def _pin_fast_ok(supplied: str) -> bool:
+    """미들웨어의 호출 제한 등급 판정 전용(인증 아님). DB 조회·PBKDF2 없이 기억해 둔 값으로만 본다."""
+    s = (supplied or "").strip()
+    if not s:
+        return False
+    with _ADMIN_PIN_LOCK:
+        stored, ok_hash, ok_digest = _ADMIN_PIN_STATE["hash"], _ADMIN_PIN_STATE["ok_hash"], _ADMIN_PIN_STATE["ok_digest"]
+    if stored:
+        if ok_digest and ok_hash == stored and hmac.compare_digest(ok_digest, _pin_digest(s)):
+            return True
+        return _env_pin_for_cron_ok(s)
+    return _env_pin_equals(s)
+
+
+def _admin_pin_public_default(stored: Optional[str]) -> bool:
+    """누구나 아는 기본 PIN(환경변수 미설정)으로 동작 중인지. /admin 에서 바꾼 DB PIN 이 있으면 아니다."""
+    return bool(_ADMIN_PIN_IS_DEFAULT and not stored)
+
+
+def _admin_must_change_pin(stored: Optional[str]) -> bool:
+    """초기 PIN(환경변수 명시 설정)으로 로그인했고 아직 /admin 에서 바꾼 적이 없으면 첫 로그인 변경을 유도한다."""
+    return bool(stored == "" and not _ADMIN_PIN_IS_DEFAULT)
 
 
 def _supplied_admin_pin(request: Optional[Request], fallback: str = "") -> str:
@@ -172,9 +292,10 @@ def _supplied_admin_pin(request: Optional[Request], fallback: str = "") -> str:
     return str(fallback or "").strip()
 
 
-def _admin_pin_ok(request: Request, fallback: str = "") -> bool:
-    """PIN 검증 + 무차별 대입 방어. 실패는 클라이언트 IP·peer IP·전역 3중 카운터로 분당 제한한다."""
-    supplied = _supplied_admin_pin(request, fallback)
+def _admin_pin_ok(request: Request, fallback: str = "", allow_env: bool = False, supplied: Optional[str] = None) -> bool:
+    """PIN 검증 + 무차별 대입 방어. 실패는 클라이언트 IP·peer IP·전역 3중 카운터로 분당 제한한다.
+    allow_env=True(크론 4개 엔드포인트)는 DB PIN 과 환경변수 PIN 을 모두 받는다. supplied 를 주면 헤더 대신 그 값을 검증한다."""
+    supplied = _supplied_admin_pin(request, fallback) if supplied is None else str(supplied or "").strip()
     if not supplied:
         return False
     cip, peer, now = _client_ip(request), _peer_ip(request), time.time()
@@ -190,8 +311,17 @@ def _admin_pin_ok(request: Request, fallback: str = "") -> bool:
             detail="관리자 인증 시도가 너무 많습니다. 1분 후 다시 시도해 주세요.",
             headers={"Retry-After": "60"},
         )
-    if _pin_equals(supplied):
+    stored = _load_admin_pin_hash()
+    if _pin_matches(supplied, stored, allow_env):
         return True
+    if stored is None:
+        # 저장된 PIN 을 확인할 수 없으면 초기 PIN 으로 열어 주지 않고 닫는다(실패 횟수로는 세지 않는다)
+        _log_security_event("ADMIN_PIN_STORE_UNAVAILABLE", request)
+        raise HTTPException(
+            status_code=503,
+            detail="관리자 인증 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+            headers={"Retry-After": "30"},
+        )
     with _RL_LOCK:
         for k, _mx in keys:
             _rl_recent(_RL_PIN_FAIL, k, now).append(now)
@@ -230,7 +360,7 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
     if path.startswith("/api/admin"):
         # A2: 관리자 API 호출 제한 (기존에는 제한 대상에서 빠져 PIN 무제한 대입이 가능했음)
         ip = _client_ip(request)
-        max_admin = _ADMIN_RL_MAX_AUTHED if _pin_equals(request.headers.get("x-admin-pin") or "") else _ADMIN_RL_MAX
+        max_admin = _ADMIN_RL_MAX_AUTHED if _pin_fast_ok(request.headers.get("x-admin-pin") or "") else _ADMIN_RL_MAX
         now = time.time()
         with _RL_LOCK:
             if len(_RL_ADMIN) > 5000:
@@ -480,7 +610,7 @@ def api_admin_visitors(request: Request, pin: str = ""):
 @app.post("/api/admin/schedules/sync")
 def api_admin_schedules_sync(request: Request, body: Optional[dict] = None, mode: str = "full"):
     """GitHub Actions / Cloud Scheduler 무인 크론이 호출하는 경기일정 자동 동기화 API."""
-    if not _admin_pin_ok(request, str((body or {}).get("pin") or "")):
+    if not _admin_pin_ok(request, str((body or {}).get("pin") or ""), allow_env=True):
         raise HTTPException(status_code=403, detail="인증 실패")
     safe_mode = "upcoming" if mode == "upcoming" else "full"
     res = auto_schedule_sync.sync_all(mode=safe_mode)
@@ -491,7 +621,7 @@ def api_admin_schedules_sync(request: Request, body: Optional[dict] = None, mode
 @app.post("/api/admin/stats/sync")
 def api_admin_stats_sync(request: Request, body: Optional[dict] = None, max_pages: int = 2):
     """GitHub Actions 매일 새벽 04:30 무인 크론이 호출하는 종료 경기 공식 스탯 자동 증분 수집 API."""
-    if not _admin_pin_ok(request, str((body or {}).get("pin") or "")):
+    if not _admin_pin_ok(request, str((body or {}).get("pin") or ""), allow_env=True):
         raise HTTPException(status_code=403, detail="인증 실패")
     safe_pages = max(1, min(int(max_pages or 2), 5))
     res = auto_stats_sync.sync_recent_stats(max_pages=safe_pages)
@@ -1089,9 +1219,10 @@ def api_pro_players():
     return _cache_set("pro_players", {"players": pros})
 
 
-def _check_admin(request: Request, pin: str = ""):
-    """관리자 인증. X-Admin-Pin 헤더 우선, 기존 body/query pin도 하위 호환으로 허용."""
-    if not _admin_pin_ok(request, pin):
+def _check_admin(request: Request, pin: str = "", allow_env: bool = False):
+    """관리자 인증. X-Admin-Pin 헤더 우선, 기존 body/query pin도 하위 호환으로 허용.
+    allow_env=True 는 크론 엔드포인트 전용(/admin 에서 PIN 을 바꾼 뒤에도 환경변수 PIN 허용)."""
+    if not _admin_pin_ok(request, pin, allow_env=allow_env):
         raise HTTPException(status_code=403, detail="관리자 PIN이 일치하지 않습니다.")
 
 
@@ -3953,7 +4084,69 @@ def api_admin_player_affiliation(player_id: int, body: AdminAffiliationBody, req
 @app.post("/api/admin/verify")
 def api_admin_verify(request: Request, body: Optional[AdminPinBody] = None):
     _check_admin(request, body.pin if body else "")
-    return {"ok": True}
+    return {"ok": True, "must_change_pin": _admin_must_change_pin(_load_admin_pin_hash())}
+
+
+@app.post("/api/admin/auth/check")
+def api_admin_auth_check(request: Request, body: Optional[AdminPinBody] = None):
+    """/admin 로그인 확인. must_change_pin 이 true 면 화면이 '첫 로그인 비밀번호 변경' 창을 띄운다."""
+    _check_admin(request, body.pin if body else "")
+    return {"ok": True, "must_change_pin": _admin_must_change_pin(_load_admin_pin_hash())}
+
+
+class AdminPinChangeBody(BaseModel):
+    current_pin: str = ""
+    new_pin: str = ""
+
+
+@app.post("/api/admin/pin/change")
+def api_admin_pin_change(body: AdminPinChangeBody, request: Request):
+    """관리자 비밀번호(PIN) 변경. 새 PIN 은 PBKDF2-HMAC-SHA256 해시로만 admin_settings 에 저장한다."""
+    current = (body.current_pin or "").strip()
+    new_pin = (body.new_pin or "").strip()
+    _check_admin(request, current)
+    if not current or not _admin_pin_ok(request, supplied=current):
+        raise HTTPException(status_code=403, detail="현재 비밀번호가 일치하지 않습니다.")
+    if not _ADMIN_PIN_NEW_RE.match(new_pin):
+        raise HTTPException(status_code=400, detail="새 비밀번호는 공백 없이 영문·숫자·기호 8~64자로 입력해 주세요.")
+    if hmac.compare_digest(new_pin.encode("utf-8"), current.encode("utf-8")) or _env_pin_equals(new_pin):
+        raise HTTPException(status_code=400, detail="새 비밀번호는 현재 비밀번호·초기 비밀번호와 달라야 합니다.")
+    if len(set(new_pin)) < 3 or new_pin.lower() in _ADMIN_PIN_WEAK:
+        raise HTTPException(status_code=400, detail="너무 쉬운 비밀번호입니다. 다른 사람이 짐작하기 어려운 값으로 정해 주세요.")
+    new_hash = _hash_password(new_pin)
+    conflict = "다른 곳에서 방금 비밀번호가 변경되었습니다. 다시 로그인한 뒤 시도해 주세요."
+    conn = db.get_connection()
+    try:
+        stored = _read_admin_pin_hash(conn)
+        if _admin_pin_public_default(stored) and _ON_CLOUD_RUN:
+            # 누구나 아는 기본 PIN 으로 운영 서버의 관리자 비밀번호를 선점하지 못하게 한다
+            raise HTTPException(
+                status_code=409,
+                detail="기본 관리자 PIN 상태에서는 비밀번호를 바꿀 수 없습니다. Cloud Run 환경변수 HOOPSTAT_ADMIN_PIN 을 먼저 설정해 주세요.",
+            )
+        if not _pin_matches(current, stored):
+            raise HTTPException(status_code=409, detail=conflict)
+        now_s = _now_str()
+        if stored:   # 읽은 해시가 그대로일 때만 교체 → 동시에 들어온 변경 요청은 한쪽만 성공한다
+            cur = conn.execute(
+                "UPDATE admin_settings SET value = ?, updated_at = ? WHERE key = ? AND value = ?",
+                (new_hash, now_s, _ADMIN_PIN_HASH_KEY, stored),
+            )
+        else:
+            cur = conn.execute(
+                "INSERT INTO admin_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING",
+                (_ADMIN_PIN_HASH_KEY, new_hash, now_s),
+            )
+        changed = cur.rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if changed != 1:
+        raise HTTPException(status_code=409, detail=conflict)
+    with _ADMIN_PIN_LOCK:
+        _ADMIN_PIN_STATE.update({"hash": new_hash, "ok_hash": new_hash, "ok_digest": _pin_digest(new_pin)})
+    _log_security_event("ADMIN_PIN_CHANGED", request, {"first_change": not stored})
+    return {"ok": True, "must_change_pin": False, "message": "관리자 비밀번호를 변경했습니다. 다음 로그인부터 새 비밀번호를 사용해 주세요."}
 
 
 @app.get("/api/admin/corrections")
@@ -4475,7 +4668,7 @@ def api_board_reply(post_id: int, body: BoardReplyBody, request: Request):
 
 @app.post("/api/admin/muse/sync")
 def api_admin_muse_sync(request: Request, body: Optional[AdminPinBody] = None, file_id: str = "1GkcJFOABz0l10AkNpHhjHI4W36lLSt38"):
-    _check_admin(request, body.pin if body else "")
+    _check_admin(request, body.pin if body else "", allow_env=True)
     import import_muse_2026_pg
     res = import_muse_2026_pg.sync_from_gdrive(file_id=file_id)
     if res.get("ok") and (res.get("schedules_added", 0) > 0 or res.get("games_added", 0) > 0):
@@ -4489,7 +4682,7 @@ class YtRotationBody(AdminPinBody):
 
 @app.post("/api/admin/youtube/team-rotation")
 def api_admin_yt_team_rotation(body: YtRotationBody, request: Request, max_batches: int = 95, start_date: str = "2026-01-01"):
-    _check_admin(request, body.pin)
+    _check_admin(request, body.pin, allow_env=True)
     import sync_youtube_team_rotation
     res = sync_youtube_team_rotation.run_team_rotation(
         max_batches=max(1, min(96, int(max_batches))),
@@ -4864,7 +5057,9 @@ def _check_admin_pii(request: Request):
     """회원 이메일·신청자 연락처처럼 개인정보를 돌려주는 관리자 API용 인증.
     운영(Cloud Run)에서 공개된 기본 PIN 으로는 열리지 않게 한다 — HOOPSTAT_ADMIN_PIN 을 설정해야 쓸 수 있다."""
     _check_admin(request)
-    if _ADMIN_PIN_IS_DEFAULT and _ON_CLOUD_RUN:
+    with _ADMIN_PIN_LOCK:
+        stored = _ADMIN_PIN_STATE["hash"]   # 바로 위 _check_admin 이 방금 DB에서 읽은 값
+    if _admin_pin_public_default(stored) and _ON_CLOUD_RUN:
         raise HTTPException(
             status_code=409,
             detail="기본 관리자 PIN 으로는 개인정보 관리 기능을 쓸 수 없습니다. Cloud Run 환경변수 HOOPSTAT_ADMIN_PIN 을 설정한 뒤 다시 로그인해 주세요.",
@@ -5034,8 +5229,11 @@ def api_admin_overview(request: Request):
         data["cache_keys"] = len(_API_CACHE)
     data["server_time"] = _now_str()
     data["mail_configured"] = _smtp_config() is not None
-    data["pin_is_default"] = bool(_ADMIN_PIN_IS_DEFAULT)
-    data["pii_locked"] = bool(_ADMIN_PIN_IS_DEFAULT and _ON_CLOUD_RUN)
+    stored_pin_hash = _load_admin_pin_hash()
+    data["pin_is_default"] = _admin_pin_public_default(stored_pin_hash)
+    data["pii_locked"] = bool(data["pin_is_default"] and _ON_CLOUD_RUN)
+    data["must_change_pin"] = _admin_must_change_pin(stored_pin_hash)   # 초기 PIN 그대로면 화면이 '첫 로그인 비밀번호 변경' 창을 띄운다
+    data["pin_changed"] = bool(stored_pin_hash)
     return data
 
 

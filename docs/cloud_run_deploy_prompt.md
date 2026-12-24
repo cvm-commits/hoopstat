@@ -10,7 +10,20 @@
 | Cloud Run 서비스 / 리전 | `hoopstat-web` / `asia-northeast3` (서울) |
 | 공개 주소 | https://hoopstat.web.app (Firebase Hosting → Cloud Run 리라이트, `firebase.json`) |
 | 빌드 방식 | 저장소 루트 `Dockerfile` (`requirements_web.txt` 에 `pillow` 포함 — OG 이미지 렌더에 필수) |
-| 이번 배포 판 | 정적 자산 캐시 버전 `20261224fp7` |
+| 이번 배포 판 | 정적 자산 캐시 버전 `20261224fp7` + 관리자 첫 로그인 비밀번호 변경(`/admin`, `admin.js?v=20261224pin1`) |
+
+### 대표님이 정한 환경변수 값 (2026-12-24)
+
+| 환경변수 | 값 | 설명 |
+|---|---|---|
+| `HOOPSTAT_ADMIN_PIN` | `qwer1234` | **초기(임시) 관리자 비밀번호.** 배포 후 `/admin` 에 이 값으로 처음 로그인하면 "🔐 첫 로그인 비밀번호 변경" 창이 자동으로 뜬다 → 대표님이 직접 새 비밀번호로 바꾼다. 바꾼 뒤 `/admin` 은 새 비밀번호로만 열린다. |
+| `HOOPSTAT_ALLOW_INDEX` | `0` | 구글·네이버 검색 노출 **차단 유지**. 런칭 결정 전에는 `1` 로 바꾸지 않는다. |
+| `HOOPSTAT_AUTH_SECRET` | (무작위 생성) | 회원 로그인 토큰 서명키. 아래 [2] 의 명령으로 새로 만들어 넣는다. 값은 어디에도 적지 않는다. |
+
+- 새벽 자동 수집 크론(GitHub Actions 4개: 일정·스탯·유튜브·뮤즈 동기화)은 `/admin` 에서 비밀번호를 바꾼 뒤에도 **환경변수 PIN(`qwer1234`)으로 계속 동작**한다.
+  단, GitHub 저장소 시크릿 `HOOPSTAT_ADMIN_PIN` 이 Cloud Run 환경변수와 **같은 값**이어야 한다(시크릿이 없으면 워크플로가 `2026` 을 보내 403 으로 실패).
+- 초기 PIN 은 이 문서에 적힌 값이므로 **배포 직후 가장 먼저 `/admin` 에서 변경**한다. 새 비밀번호는 DB(`admin_settings`)에 PBKDF2 해시로만 저장된다.
+- 새 비밀번호를 잊었을 때: Cloud SQL 에서 `DELETE FROM admin_settings WHERE key = 'admin_pin_hash';` → 초기 PIN 으로 되돌아간다.
 
 ---
 
@@ -18,7 +31,8 @@
 
 ```text
 너는 HoopStat(https://hoopstat.web.app) 실서비스 배포 담당 엔지니어야. 아래 순서를 그대로, 한 단계씩 결과를 확인하면서 진행해 줘.
-각 단계가 실패하면 다음 단계로 넘어가지 말고 원인(명령 출력 원문)을 보여 주고 멈춰. 비밀값(PIN·시크릿·DB 접속 문자열)은 절대 화면·로그·커밋에 남기지 마.
+각 단계가 실패하면 다음 단계로 넘어가지 말고 원인(명령 출력 원문)을 보여 주고 멈춰. 비밀값(AUTH_SECRET·DB 접속 문자열·내가 새로 정한 관리자 비밀번호)은 절대 화면·로그·커밋에 남기지 마.
+(HOOPSTAT_ADMIN_PIN=qwer1234 는 첫 로그인 때 바로 바꾸는 초기 임시값이라 아래에 그대로 적혀 있다.)
 
 [고정 값]
 - GCP 프로젝트: project-efdb55d1-dcff-44dd-85c
@@ -40,6 +54,7 @@
    - `verify_live_deploy.py` 파일이 있다.
 3) 로컬 검증(운영 DB를 건드리지 않는 임시 SQLite 테스트):
    - `python -m py_compile web_server.py db.py swarm_video_helper.py verify_live_deploy.py tests/test_web_qa.py`
+   - `node --check web_static/admin.js`   (node 가 없으면 건너뛰어도 된다)
    - `python -m unittest tests/test_web_qa.py`   → 전부 OK 여야 배포한다.
    (테스트에 필요한 패키지가 없으면 `pip install -r requirements_web.txt httpx` 후 다시 실행)
 
@@ -47,20 +62,29 @@
 1) 현재 설정된 환경변수 "이름만" 확인해:
    `gcloud run services describe hoopstat-web --region asia-northeast3 --format="value(spec.template.spec.containers[0].env[].name)"`
 2) `DATABASE_URL` 이 목록에 있어야 한다(Cloud SQL `hoopstat-pg` 연결). 없으면 배포하지 말고 멈춰.
-3) `HOOPSTAT_ADMIN_PIN`, `HOOPSTAT_AUTH_SECRET` 가 목록에 없으면 나(사용자)에게 값을 물어봐. 내가 값을 주면 [3] 의 배포 명령에
-   `--update-env-vars "HOOPSTAT_ADMIN_PIN=<내가 준 값>,HOOPSTAT_AUTH_SECRET=<내가 준 값>"` 를 덧붙여.
-   - PIN 은 기본값(2026)이 아닌 6자리 이상, AUTH_SECRET 은 32자 이상 무작위 문자열이어야 한다.
-     (새로 만들 때: `python -c "import secrets; print(secrets.token_urlsafe(48))"`)
-   - 주의: `HOOPSTAT_AUTH_SECRET` 을 "바꾸면" 기존 회원의 로그인 토큰이 모두 무효가 되어 다시 로그인해야 한다. 이미 설정돼 있으면 그대로 둬.
+3) 이번 배포에서 넣을 값(대표 지정):
+   - `HOOPSTAT_ADMIN_PIN=qwer1234`  ← 초기 관리자 비밀번호. 목록에 없거나 다른 값이어도 이 값으로 맞춘다.
+     (이미 /admin 에서 비밀번호를 바꾼 적이 있으면 /admin 로그인은 계속 "바꾼 비밀번호"로 되고, 이 값은 크론 동기화용으로만 쓰인다.)
+   - `HOOPSTAT_ALLOW_INDEX=0`       ← 구글·네이버 검색 노출 차단 유지. 절대 1 로 넣지 마.
+   - `HOOPSTAT_AUTH_SECRET`         ← 목록에 **없을 때만** 새로 만든다. 값은 화면에 출력하지 말고 셸 변수로만 다뤄:
+       bash:        AUTH_SECRET="$(python -c "import secrets; print(secrets.token_urlsafe(48))")"
+       PowerShell:  $AUTH_SECRET = python -c "import secrets; print(secrets.token_urlsafe(48))"
+     주의: `HOOPSTAT_AUTH_SECRET` 을 "바꾸면" 기존 회원의 로그인 토큰이 모두 무효가 되어 다시 로그인해야 한다. 이미 설정돼 있으면 그대로 둬.
+4) [3] 의 배포 명령에 붙일 옵션:
+   - AUTH_SECRET 이 이미 있을 때:  `--update-env-vars "HOOPSTAT_ADMIN_PIN=qwer1234,HOOPSTAT_ALLOW_INDEX=0"`
+   - AUTH_SECRET 을 새로 만들 때:  `--update-env-vars "HOOPSTAT_ADMIN_PIN=qwer1234,HOOPSTAT_ALLOW_INDEX=0,HOOPSTAT_AUTH_SECRET=$AUTH_SECRET"`
    - 반드시 `--update-env-vars` 를 써라. `--set-env-vars` 는 DATABASE_URL 등 기존 변수를 전부 지운다.
-   - 이미 둘 다 설정돼 있으면 환경변수 옵션 없이 배포한다.
+5) GitHub 저장소 시크릿 `HOOPSTAT_ADMIN_PIN` 이 Cloud Run 과 같은 값(qwer1234)인지 나(사용자)에게 확인해 달라고 알려 줘.
+   (GitHub → Settings → Secrets and variables → Actions. `gh` CLI 가 로그인돼 있으면 `gh secret set HOOPSTAT_ADMIN_PIN --body "qwer1234"` 로 맞출 수 있다.
+    값이 다르거나 없으면 새벽 자동 수집 크론 4개가 403 으로 실패한다.)
 
 [3. 이미지 재빌드 + 배포]
 저장소 루트에서 실행(루트 Dockerfile 로 Cloud Build 가 이미지를 새로 만들고, pillow·나눔 폰트가 포함된다):
 
    gcloud run deploy hoopstat-web --source . --region asia-northeast3 --project project-efdb55d1-dcff-44dd-85c --quiet
 
-- 환경변수를 새로 넣어야 하면 위 명령 끝에 [2]-3) 의 `--update-env-vars "..."` 를 붙인다.
+- 위 명령 끝에 [2]-4) 의 `--update-env-vars "..."` 를 붙인다.
+- 배포가 끝나면 환경변수 "이름만" 다시 확인해 `HOOPSTAT_ADMIN_PIN`, `HOOPSTAT_ALLOW_INDEX`, `HOOPSTAT_AUTH_SECRET`, `DATABASE_URL` 이 모두 있는지 본다.
 - 끝나면 출력된 새 리비전 이름과 "Serving 100 percent of traffic" 문구를 확인해.
 - Firebase Hosting 설정(firebase.json)은 바뀌지 않았으므로 `firebase deploy` 는 필요 없다.
 
@@ -75,6 +99,12 @@
    - 그 밖의 FAIL 이 남으면 [5] 로 롤백하고 FAIL 줄 원문을 나에게 보여 줘.
 3) 추가로 Cloud Run 직접 주소도 한 번 점검해:
    `python verify_live_deploy.py --url <[0]-3) 에서 본 status.url>`
+4) 검색 차단 확인: `curl -s https://hoopstat.web.app/robots.txt` 결과에 `Disallow: /` 가 있고,
+   `curl -sI https://hoopstat.web.app/ | grep -i x-robots-tag` 결과에 `noindex` 가 있어야 한다(HOOPSTAT_ALLOW_INDEX=0).
+5) 나(사용자)에게 이렇게 안내해 줘: "https://hoopstat.web.app/admin 에 초기 비밀번호 qwer1234 로 로그인하면
+   '🔐 첫 로그인 비밀번호 변경' 창이 뜹니다. 현재 비밀번호(qwer1234)와 새 비밀번호(8자 이상)를 입력해 지금 바로 바꿔 주세요.
+   바꾼 뒤에는 새 비밀번호로만 로그인되고, 오른쪽 위 [비밀번호 변경] 버튼으로 언제든 다시 바꿀 수 있습니다."
+   새 비밀번호는 나만 알면 되니 너에게 알려 달라고 하지 마.
 
 [5. 문제 시 롤백]
    gcloud run services update-traffic hoopstat-web --region asia-northeast3 --to-revisions <[0]-3) 에서 적어 둔 이전 리비전>=100
@@ -82,7 +112,8 @@
 [6. 보고]
 아래를 한국어로 짧게 정리해 줘:
 - pull 로 받은 커밋 범위(이전 HEAD → 새 HEAD), 새 Cloud Run 리비전 이름
-- 환경변수 HOOPSTAT_ADMIN_PIN / HOOPSTAT_AUTH_SECRET 설정 여부(값은 쓰지 말 것)
+- 환경변수 HOOPSTAT_ADMIN_PIN / HOOPSTAT_ALLOW_INDEX / HOOPSTAT_AUTH_SECRET 설정 여부(AUTH_SECRET 값은 쓰지 말 것, 새로 만들었는지 여부만)
+- GitHub 시크릿 HOOPSTAT_ADMIN_PIN 일치 확인 여부, 검색 차단(robots.txt · X-Robots-Tag) 확인 결과
 - verify_live_deploy.py 결과(통과/실패/경고 건수와 FAIL·WARN 줄 원문)
 - 롤백했다면 그 사유
 ```
@@ -97,7 +128,10 @@
 - [ ] 로그인 후 선수/팀 찜 → 다른 기기에서 같은 계정으로 로그인하면 그대로 보이는지 (`user_favorites` 테이블은 첫 호출 때 자동 생성)
 - [ ] 팀 페이지 **"⚔️ 상대팀 맞대결 전적 비교"** 에서 상대팀 선택 → 전적·최근 경기 표시
 - [ ] 선수 상세 **"📈 최근 10경기 득점 · 공헌도(EFF) 성장 추이"** 차트(2경기 이상 뛴 선수)
-- [ ] `/admin` 에 새 PIN 으로 로그인되는지
+- [ ] `/admin` 에 초기 비밀번호 `qwer1234` 로 로그인 → **"🔐 첫 로그인 비밀번호 변경"** 창이 자동으로 뜨는지 → 새 비밀번호로 변경
+- [ ] 변경 후: 로그아웃 → 초기 비밀번호(`qwer1234`)로는 로그인 **안 됨**, 새 비밀번호로는 로그인되고 5개 탭(대시보드·선수·신청/문의·정정/삭제·회원)이 모두 열리는지
+- [ ] 다음 날 GitHub Actions(일정·스탯·유튜브·뮤즈 동기화) 실행 결과가 초록색(성공)인지 — 비밀번호를 바꿔도 크론은 환경변수 PIN 으로 계속 동작
+- [ ] 구글·네이버에서 `site:hoopstat.web.app` 검색 시 결과가 없는지(검색 차단 유지)
 
 ## `verify_live_deploy.py` 가 점검하는 항목
 

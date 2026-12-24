@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D + ep6 + fp7)
+HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D + ep6 + fp7 + 관리자 PIN 변경)
 
 실행:  python -m unittest -v tests/test_web_qa.py
 
@@ -2600,6 +2600,265 @@ class TestFp7Frontend(QABase):
         for needle in ("const HS_DUP_JERSEY_MARK = '(중복백넘버)';", "function hsSplitDupJersey(", "function hsNormalizeApi(",
                        "return hsNormalizeApi(await r.json());", "node.jersey_dup = true;", "node.name_display = hsWithDupMark(node.name_display);"):
             self.assertIn(needle, js)
+
+
+# ==================== gp8: 관리자 첫 로그인 비밀번호(PIN) 변경 · DB 해시 저장 · 크론 호환 ====================
+class TestAdminPinChange(BatchDBase):
+    """초기 PIN(HOOPSTAT_ADMIN_PIN 명시 설정) → must_change_pin → POST /api/admin/pin/change → 구 PIN 거부·신 PIN 통과.
+    크론 4개 엔드포인트는 PIN 을 바꾼 뒤에도 환경변수 PIN 을 계속 받는다."""
+
+    ENV_PIN = "qwer1234"
+    NEW_PIN = "Hoop!Stat-9471"
+    CRON_PATHS = ("/api/admin/schedules/sync", "/api/admin/stats/sync", "/api/admin/youtube/team-rotation", "/api/admin/muse/sync")
+
+    def setUp(self):
+        super().setUp()
+        self._reset_pin_store()
+        self.addCleanup(self._reset_pin_store)   # 다른 테스트 클래스는 다시 기본 PIN·DB 해시 없음 상태로 돈다
+        self._use_env_pin(self.ENV_PIN, False)
+
+    def _use_env_pin(self, value, is_default):
+        for name, val in (("ADMIN_PIN", value), ("_ADMIN_PIN_IS_DEFAULT", is_default)):
+            patcher = mock.patch.object(web_server, name, val)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _reset_pin_store():
+        conn = db.get_connection()
+        try:
+            web_server._ensure_admin_settings_table(conn)
+            conn.execute("DELETE FROM admin_settings")
+            conn.commit()
+        finally:
+            conn.close()
+        with web_server._ADMIN_PIN_LOCK:
+            web_server._ADMIN_PIN_STATE.update({"hash": None, "ok_hash": "", "ok_digest": b""})
+
+    def _fresh_limits(self):
+        with web_server._RL_LOCK:
+            web_server._RL_ADMIN.clear()
+            web_server._RL_PIN_FAIL.clear()
+
+    def _hdr(self, pin):
+        return {"X-Admin-Pin": pin}
+
+    def _change(self, current, new, header=None):
+        return client.post("/api/admin/pin/change", json={"current_pin": current, "new_pin": new},
+                           headers=self._hdr(current if header is None else header))
+
+    def _stored(self):
+        return self._rows("SELECT key, value, updated_at FROM admin_settings")
+
+    def _cron_mocks(self):
+        muse = mock.Mock()
+        muse.sync_from_gdrive.return_value = {"ok": True, "schedules_added": 0, "games_added": 0}
+        rotation = mock.Mock()
+        rotation.run_team_rotation.return_value = {"ok": True, "games_added": 0}
+        return (
+            mock.patch.object(web_server.auto_schedule_sync, "sync_all", return_value={"mode": "full", "upserted": 0}),
+            mock.patch.object(web_server.auto_stats_sync, "sync_recent_stats", return_value={"added": 0}),
+            mock.patch.dict(sys.modules, {"import_muse_2026_pg": muse, "sync_youtube_team_rotation": rotation}),
+        )
+
+    def test_admin_settings_table_is_created_automatically(self):
+        conn = db.get_connection()
+        try:
+            conn.execute("DROP TABLE IF EXISTS admin_settings")
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(web_server, "_ADMIN_SETTINGS_READY", False):
+            r = client.post("/api/admin/auth/check", json={}, headers=self._hdr(self.ENV_PIN))
+            self.assertEqual(r.status_code, 200, r.text[:200])
+        cols = self._rows("PRAGMA table_info(admin_settings)")
+        self.assertEqual([(c["name"], c["type"], c["pk"]) for c in cols],
+                         [("key", "TEXT", 1), ("value", "TEXT", 0), ("updated_at", "TEXT", 0)])
+        self.assertEqual(self._stored(), [])
+
+    def test_initial_env_pin_opens_every_tab_and_asks_for_change(self):
+        with mock.patch.object(web_server, "_ON_CLOUD_RUN", True):
+            for path in ("/api/admin/auth/check", "/api/admin/verify"):
+                r = client.post(path, json={}, headers=self._hdr(self.ENV_PIN))
+                self.assertEqual(r.status_code, 200, path)
+                self.assertEqual(r.json(), {"ok": True, "must_change_pin": True}, path)
+                self.assertEqual(r.headers.get("cache-control"), "private, no-store", path)
+            for path in TestBatchDAdminApi.ADMIN_GETS:   # 개인정보 탭(회원·신청·삭제요청·재설정)까지 모두 열린다
+                self.assertEqual(client.get(path, headers=self._hdr(self.ENV_PIN)).status_code, 200, path)
+            d = client.get("/api/admin/overview", headers=self._hdr(self.ENV_PIN)).json()
+        self.assertTrue(d["must_change_pin"])
+        self.assertFalse(d["pin_changed"])
+        self.assertFalse(d["pin_is_default"])
+        self.assertFalse(d["pii_locked"])
+        self.assertEqual(client.post("/api/admin/auth/check", json={}, headers=self._hdr("2026")).status_code, 403)
+        self.assertEqual(client.post("/api/admin/auth/check", json={}).status_code, 403)
+
+    def test_public_default_pin_never_asks_and_cannot_claim_pin_on_cloud_run(self):
+        self._use_env_pin("2026", True)
+        r = client.post("/api/admin/auth/check", json={}, headers=self._hdr("2026"))
+        self.assertEqual(r.json(), {"ok": True, "must_change_pin": False})
+        d = client.get("/api/admin/overview", headers=self._hdr("2026")).json()
+        self.assertEqual((d["must_change_pin"], d["pin_is_default"], d["pin_changed"]), (False, True, False))
+        with mock.patch.object(web_server, "_ON_CLOUD_RUN", True):
+            r = self._change("2026", self.NEW_PIN)
+        self.assertEqual(r.status_code, 409, r.text[:200])
+        self.assertEqual(self._stored(), [])
+
+    def test_explicit_2026_env_value_counts_as_public_default(self):
+        with open(os.path.join(ROOT, "web_server.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('_ADMIN_PIN_ENV.strip() in ("", _DEFAULT_ADMIN_PIN)', src)
+
+    def test_change_rejects_bad_input_without_saving(self):
+        cases = (
+            ("short", "Ab1!xyz", 400), ("same as current", self.ENV_PIN, 400), ("space inside", "abcd efgh12", 400),
+            ("non-ascii", "비밀번호가여덟자이상", 400), ("too long", "a1" * 33, 400), ("repeated", "aaaaaaaa", 400),
+            ("common", "Password1", 400), ("empty", "", 400),
+        )
+        for label, new, status in cases:
+            r = self._change(self.ENV_PIN, new)
+            self.assertEqual(r.status_code, status, f"{label}: {r.text[:200]}")
+            self.assertTrue(r.json()["detail"], label)
+        self._fresh_limits()
+        self.assertEqual(self._change("wrong-current", self.NEW_PIN).status_code, 403)
+        self.assertEqual(self._change("wrong-current", self.NEW_PIN, header=self.ENV_PIN).status_code, 403, "본문 current_pin 도 맞아야 한다")
+        self.assertEqual(self._change(self.ENV_PIN, self.NEW_PIN, header="wrong-header").status_code, 403)
+        r = client.post("/api/admin/pin/change", json={"current_pin": "", "new_pin": self.NEW_PIN})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self._stored(), [])
+        self.assertEqual(client.get("/api/admin/overview", headers=self._hdr(self.ENV_PIN)).status_code, 200, "실패한 변경은 기존 PIN 을 건드리지 않는다")
+
+    def test_change_stores_pbkdf2_hash_then_old_pin_fails_and_new_pin_passes(self):
+        r = self._change(self.ENV_PIN, self.NEW_PIN)
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual((r.json()["ok"], r.json()["must_change_pin"]), (True, False))
+        self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+        self.assertNotIn(self.NEW_PIN, r.text)
+        rows = self._stored()
+        self.assertEqual([x["key"] for x in rows], ["admin_pin_hash"])
+        scheme, iters, salt, digest = rows[0]["value"].split("$")
+        self.assertEqual((scheme, int(iters) >= 200_000, len(salt), len(digest)), ("pbkdf2", True, 32, 64))
+        self.assertNotIn(self.NEW_PIN, rows[0]["value"])
+        self.assertTrue(rows[0]["updated_at"])
+        # 구 PIN 은 /admin 전체에서 거부
+        self._fresh_limits()
+        for path in ("/api/admin/overview", "/api/admin/users", "/api/admin/players"):
+            self.assertEqual(client.get(path, headers=self._hdr(self.ENV_PIN)).status_code, 403, path)
+        for path in ("/api/admin/auth/check", "/api/admin/verify", "/api/admin/cache/refresh"):
+            self.assertEqual(client.post(path, json={}, headers=self._hdr(self.ENV_PIN)).status_code, 403, path)
+        self.assertEqual(client.post("/api/admin/verify", json={"pin": self.ENV_PIN}).status_code, 403, "본문 pin 하위 호환 경로도 구 PIN 거부")
+        self.assertEqual(self._change(self.ENV_PIN, "Another-Pin-55").status_code, 403, "구 PIN 으로는 다시 바꿀 수 없다")
+        # 신 PIN 은 통과 (기억해 둔 인증 상태를 지워도 = 다른 인스턴스에서도 DB 해시로 통과)
+        self._fresh_limits()
+        with web_server._ADMIN_PIN_LOCK:
+            web_server._ADMIN_PIN_STATE.update({"hash": None, "ok_hash": "", "ok_digest": b""})
+        r = client.post("/api/admin/auth/check", json={}, headers=self._hdr(self.NEW_PIN))
+        self.assertEqual(r.json(), {"ok": True, "must_change_pin": False})
+        with mock.patch.object(web_server, "_ON_CLOUD_RUN", True):
+            for path in TestBatchDAdminApi.ADMIN_GETS:
+                self.assertEqual(client.get(path, headers=self._hdr(self.NEW_PIN)).status_code, 200, path)
+            d = client.get("/api/admin/overview", headers=self._hdr(self.NEW_PIN)).json()
+        self.assertEqual((d["must_change_pin"], d["pin_changed"], d["pin_is_default"], d["pii_locked"]), (False, True, False, False))
+        self.assertNotIn("pbkdf2$", json.dumps(d))
+
+    def test_pin_can_be_changed_again_any_time(self):
+        self.assertEqual(self._change(self.ENV_PIN, self.NEW_PIN).status_code, 200)
+        first_hash = self._stored()[0]["value"]
+        self.assertEqual(self._change(self.NEW_PIN, self.ENV_PIN).status_code, 400, "초기 비밀번호로 되돌릴 수 없다")
+        third = "Third-Pin_2027"
+        self.assertEqual(self._change(self.NEW_PIN, third).status_code, 200)
+        rows = self._stored()
+        self.assertEqual(len(rows), 1)
+        self.assertNotEqual(rows[0]["value"], first_hash)
+        self._fresh_limits()
+        self.assertEqual(client.get("/api/admin/overview", headers=self._hdr(self.NEW_PIN)).status_code, 403)
+        self.assertEqual(client.get("/api/admin/overview", headers=self._hdr(third)).status_code, 200)
+
+    def test_concurrent_change_only_one_wins(self):
+        """검증과 저장 사이에 다른 곳에서 먼저 바꾸면(읽은 해시가 달라지면) 덮어쓰지 않고 409."""
+        self.assertEqual(self._change(self.ENV_PIN, self.NEW_PIN).status_code, 200)
+        real_read = web_server._read_admin_pin_hash
+        other_hash = web_server._hash_password("Someone-Else-77")
+
+        def read_then_lose_race(conn):
+            stored = real_read(conn)
+            conn.execute("UPDATE admin_settings SET value = ? WHERE key = 'admin_pin_hash'", (other_hash,))
+            return stored
+
+        with mock.patch.object(web_server, "_read_admin_pin_hash", side_effect=read_then_lose_race):
+            r = self._change(self.NEW_PIN, "Loser-Pin-4242")
+        self.assertEqual(r.status_code, 409, r.text[:200])
+        self.assertEqual(self._stored()[0]["value"], other_hash)
+
+    def test_cron_sync_endpoints_accept_env_pin_and_new_pin_after_change(self):
+        self.assertEqual(self._change(self.ENV_PIN, self.NEW_PIN).status_code, 200)
+        p1, p2, p3 = self._cron_mocks()
+        with p1 as sync_all, p2 as stats_sync, p3:
+            for path in self.CRON_PATHS:
+                self._fresh_limits()
+                # GitHub Actions 크론이 보내는 형태: 본문 {"pin": <HOOPSTAT_ADMIN_PIN 시크릿>}
+                r = client.post(path, json={"pin": self.ENV_PIN, "api_key": ""})
+                self.assertEqual(r.status_code, 200, f"{path} env body pin → {r.text[:200]}")
+                self.assertEqual(client.post(path, json={}, headers=self._hdr(self.ENV_PIN)).status_code, 200, f"{path} env header")
+                self.assertEqual(client.post(path, json={}, headers=self._hdr(self.NEW_PIN)).status_code, 200, f"{path} new header")
+                self.assertEqual(client.post(path, json={"pin": self.NEW_PIN}).status_code, 200, f"{path} new body pin")
+                self.assertEqual(client.post(path, json={"pin": "wrong-pin"}).status_code, 403, path)
+                self.assertEqual(client.post(path, json={"pin": "2026"}).status_code, 403, path)
+                self.assertEqual(client.post(path, json={}).status_code, 403, path)
+            self.assertEqual(sync_all.call_count, 4)
+            self.assertEqual(stats_sync.call_count, 4)
+            self.assertEqual(sys.modules["import_muse_2026_pg"].sync_from_gdrive.call_count, 4)
+            self.assertEqual(sys.modules["sync_youtube_team_rotation"].run_team_rotation.call_count, 4)
+        # 환경변수 PIN 은 크론 4개 밖에서는 계속 거부된다
+        self._fresh_limits()
+        self.assertEqual(client.get("/api/admin/overview", headers=self._hdr(self.ENV_PIN)).status_code, 403)
+
+    def test_cron_sync_never_accepts_public_default_after_change(self):
+        self.assertEqual(self._change(self.ENV_PIN, self.NEW_PIN).status_code, 200)
+        self._use_env_pin("2026", True)   # 환경변수를 지운(기본값) 서버: 2026 으로는 크론도 열리지 않는다
+        p1, p2, p3 = self._cron_mocks()
+        with p1 as sync_all, p2, p3:
+            for path in self.CRON_PATHS:
+                self._fresh_limits()
+                self.assertEqual(client.post(path, json={"pin": "2026"}).status_code, 403, path)
+                self.assertEqual(client.post(path, json={"pin": self.NEW_PIN}).status_code, 200, path)
+            self.assertEqual(sync_all.call_count, 1)
+
+    def test_unreadable_pin_store_fails_closed_except_cron_env_pin(self):
+        p1, p2, p3 = self._cron_mocks()
+        with mock.patch.object(web_server, "_load_admin_pin_hash", return_value=None), p1, p2, p3:
+            for pin in (self.ENV_PIN, self.NEW_PIN):
+                r = client.get("/api/admin/overview", headers=self._hdr(pin))
+                self.assertEqual(r.status_code, 503, r.text[:200])
+            self.assertEqual(client.post("/api/admin/auth/check", json={}, headers=self._hdr(self.ENV_PIN)).status_code, 503)
+            self.assertEqual(client.post("/api/admin/schedules/sync", json={"pin": self.ENV_PIN}).status_code, 200)
+            self.assertEqual(client.post("/api/admin/schedules/sync", json={"pin": "wrong-pin"}).status_code, 503)
+
+    def test_wrong_pin_lockout_still_applies_with_db_pin(self):
+        self.assertEqual(self._change(self.ENV_PIN, self.NEW_PIN).status_code, 200)
+        self._fresh_limits()
+        with mock.patch.object(web_server, "_PIN_FAIL_MAX_CLIENT", 3):
+            for _ in range(3):
+                self.assertEqual(client.get("/api/admin/overview", headers=self._hdr("guess-0000")).status_code, 403)
+            self.assertEqual(client.get("/api/admin/overview", headers=self._hdr("guess-0000")).status_code, 429)
+            self.assertEqual(client.get("/api/admin/overview", headers=self._hdr(self.NEW_PIN)).status_code, 429, "잠금 중에는 맞는 PIN 도 대기")
+
+    def test_admin_page_has_change_modal_and_wiring(self):
+        html = self._read("admin.html")
+        for needle in ('id="pin-change-btn"', ">비밀번호 변경</button>", 'id="pin-modal"', 'role="dialog"', "🔐 첫 로그인 비밀번호 변경",
+                       'id="pin-form"', 'id="pin-current"', 'id="pin-new"', 'id="pin-new2"', 'id="pin-save-btn"', 'id="pin-err"',
+                       'id="pin-cancel-btn"', 'id="pin-logout-btn"', "/static/admin.js?v=20261224pin1"):
+            self.assertIn(needle, html)
+        self.assertIn('id="pin-modal" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title" hidden', html, "처음에는 숨김")
+        js = self._read("admin.js")
+        for needle in ("'/api/admin/auth/check'", "'/api/admin/pin/change'", "must_change_pin", "openPinModal(true)", "openPinModal(false)",
+                       "current_pin: cur, new_pin: next", "sessionStorage.setItem(PIN_KEY, next)", "pin = next;",
+                       "🔐 첫 로그인 비밀번호 변경", "if (next !== next2)"):
+            self.assertIn(needle, js)
+        self.assertNotIn("localStorage", js)
+        self.assertNotIn("innerHTML", js)
+        self.assertNotIn(self.ENV_PIN, js + html)
+        self.assertIn(self._read("admin.js")[:40], client.get("/static/admin.js").text)
 
 
 if __name__ == "__main__":

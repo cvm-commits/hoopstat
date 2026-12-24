@@ -110,6 +110,13 @@
     background: #f5f7fa; color: #0b1220; font-weight: 700; font-size: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.45); z-index: 50; }
   .toast.bad { background: #ffdede; color: #7a1414; }
 
+  /* 비밀번호 변경 창 */
+  .modal { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 20px; overflow-y: auto; background: rgba(4, 8, 16, .82); }
+  .modal-card { width: 100%; max-width: 400px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 18px; padding: 26px 24px; box-shadow: 0 20px 60px rgba(0,0,0,.55); }
+  .modal-card h1 { margin: 0 0 6px; font-size: 19px; }
+  .modal-card p { margin: 0 0 16px; color: var(--ink-2); font-size: 13.5px; }
+  .modal-card label { display: block; margin: 12px 0 6px; }
+
   @media (max-width: 640px) {
     main { padding: 16px 12px 60px; }
     .top-in { padding: 0 12px; }
@@ -148,6 +155,7 @@
         </div>
         <div class="top-actions">
           <a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener">사이트 열기</a>
+          <button class="btn btn-ghost btn-sm" type="button" id="pin-change-btn">비밀번호 변경</button>
           <button class="btn btn-ghost btn-sm" type="button" id="logout-btn">로그아웃</button>
         </div>
       </div>
@@ -232,8 +240,29 @@
     </main>
   </div>
 
+  <!-- 관리자 비밀번호(PIN) 변경: 초기 비밀번호로 처음 로그인하면 자동으로 뜬다 -->
+  <div class="modal" id="pin-modal" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title" hidden>
+    <form class="modal-card" id="pin-form" autocomplete="off">
+      <h1 id="pin-modal-title">🔐 첫 로그인 비밀번호 변경</h1>
+      <p id="pin-modal-desc">초기 비밀번호로 로그인하셨습니다. 안전을 위해 지금 새 비밀번호로 바꿔 주세요.</p>
+      <label for="pin-current" class="meta">현재 비밀번호</label>
+      <input class="inp" id="pin-current" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <label for="pin-new" class="meta">새 비밀번호 (영문·숫자·기호 8자 이상, 공백 없이)</label>
+      <input class="inp" id="pin-new" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="8" maxlength="64" required>
+      <label for="pin-new2" class="meta">새 비밀번호 확인</label>
+      <input class="inp" id="pin-new2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="8" maxlength="64" required>
+      <button class="btn btn-block" type="submit" id="pin-save-btn">비밀번호 변경</button>
+      <div class="err" id="pin-err" role="alert"></div>
+      <div class="row">
+        <button class="btn btn-ghost btn-sm" type="button" id="pin-cancel-btn">닫기</button>
+        <button class="btn btn-ghost btn-sm" type="button" id="pin-logout-btn">로그아웃</button>
+      </div>
+      <p class="meta" style="margin:14px 0 0;">새 비밀번호는 잊지 않도록 따로 적어 두세요. 새벽 자동 수집(크론)은 비밀번호를 바꿔도 그대로 동작합니다.</p>
+    </form>
+  </div>
+
   <div class="toast" id="toast" role="status" hidden></div>
 
-<script src="/static/admin.js?v=20261223dp5"></script>
+<script src="/static/admin.js?v=20261224pin1"></script>
 </body>
 </html>
