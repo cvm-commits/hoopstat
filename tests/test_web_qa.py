@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D + ep6 + fp7 + 관리자 PIN 변경)
+HoopStat 웹 영구 회귀 QA 스위트 (Phase 1~5 + Batch B + Batch C + Batch D + ep6 + fp7 + 관리자 PIN 변경 + Wave 1)
 
 실행:  python -m unittest -v tests/test_web_qa.py
 
@@ -661,7 +661,7 @@ class TestPhase5Frontend(QABase):
         html = self._read("index.html")
         m = re.search(r'/static/app\.js\?v=([0-9A-Za-z]+)', html)
         self.assertIsNotNone(m)
-        self.assertTrue(m.group(1).endswith(("p5", "p6", "p7")), m.group(1))  # Batch C·D 는 …cp5/…dp5, ep6 → …ep6, fp7 → …fp7 (TestEp6Frontend 에서 정확한 값 검증)
+        self.assertTrue(m.group(1).endswith(("p5", "p6", "p7", "w1")), m.group(1))  # Batch C·D 는 …cp5/…dp5, ep6 → …ep6, fp7 → …fp7, Wave 1 → …w1 (TestEp6Frontend 에서 정확한 값 검증)
         self.assertIn(m.group(1), client.get("/").text)
 
     def test_app_js_wires_new_features(self):
@@ -1050,7 +1050,7 @@ class TestBatchCFrontend(QABase):
         html = self._read("index.html")
         versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
         self.assertEqual(len(versions), 1, versions)
-        self.assertIn(versions.pop()[-3:], ("cp5", "dp5", "ep6", "fp7"))  # 현재 배포 버전은 …fp7 (TestEp6Frontend 에서 정확한 값 검증)
+        self.assertIn(versions.pop()[-3:], ("cp5", "dp5", "ep6", "fp7", "5w1"))  # 현재 배포 버전은 …25w1 (TestEp6Frontend 에서 정확한 값 검증)
 
     def test_team_view_and_stat_tabs_markup(self):
         html = self._read("index.html")
@@ -1193,13 +1193,13 @@ class TestBatchDPages(BatchDBase):
     def test_index_links_and_cache_version_batch_d(self):
         html = self._read("index.html")
         versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
-        self.assertEqual(versions, {"20261224fp7"})  # ep6·fp7 에서 index.html 의 app.js·styles.css 버전만 올렸다(전용 페이지 자산은 …dp5 유지)
+        self.assertEqual(versions, {"20261225w1"})  # ep6·fp7·Wave 1 에서 index.html 의 app.js·styles.css 버전을 올렸다(auth.js·request_removal.js 는 …dp5 유지)
         for needle in ('href="/terms"', 'href="/privacy"', 'href="/request-removal"', "이용약관", "개인정보처리방침",
                        "정보 정정·삭제 요청", 'id="btn-signup-top" href="/signup"', 'href="/login?tab=reset"',
                        'class="btn-ghost mobile-more-link" data-guest-only href="/signup"', 'onclick="openAuthModal()"'):
             self.assertIn(needle, html)
         home = client.get("/").text
-        for needle in ("20261224fp7", 'href="/request-removal"', 'href="/signup"'):
+        for needle in ("20261225w1", 'href="/request-removal"', 'href="/signup"'):
             self.assertIn(needle, home)
         self.assertIn("agree_terms: true", self._read("app.js"))
 
@@ -2063,10 +2063,10 @@ class TestEp6Frontend(QABase):
 
     def test_index_cache_version_ep6(self):
         html = self._read("index.html")
-        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261224fp7"})
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261225w1"})
         home = client.get("/").text
-        self.assertIn("app.js?v=20261224fp7", home)
-        self.assertIn("styles.css?v=20261224fp7", home)
+        self.assertIn("app.js?v=20261225w1", home)
+        self.assertIn("styles.css?v=20261225w1", home)
 
     def test_index_markup(self):
         html = self._read("index.html")
@@ -2155,7 +2155,7 @@ class TestEp6Frontend(QABase):
 class TestEp6DeployVerifier(QABase):
     """묶음 4: verify_live_deploy.py 가 이 서버를 그대로 통과하는지(HTTP 대신 TestClient 로 연결) + 배포 프롬프트 문서."""
 
-    def _run(self, expect_version="20261224fp7"):
+    def _run(self, expect_version="20261225w1"):
         import contextlib
         import io
         import verify_live_deploy as v
@@ -2191,7 +2191,7 @@ class TestEp6DeployVerifier(QABase):
         with open(os.path.join(ROOT, "docs", "cloud_run_deploy_prompt.md"), encoding="utf-8") as f:
             doc = f.read()
         for needle in ("git pull origin main", "gcloud run deploy hoopstat-web --source .", "asia-northeast3", "pillow", "HOOPSTAT_ADMIN_PIN",
-                       "HOOPSTAT_AUTH_SECRET", "--update-env-vars", "python verify_live_deploy.py", "update-traffic", "20261224fp7"):
+                       "HOOPSTAT_AUTH_SECRET", "--update-env-vars", "python verify_live_deploy.py", "update-traffic", "20261225w1"):
             self.assertIn(needle, doc)
         self.assertNotIn("postgresql://", doc)   # 접속 문자열·비밀값을 문서에 적지 않는다
 
@@ -2532,8 +2532,8 @@ class TestFp7Frontend(QABase):
 
     def test_index_cache_version_fp7(self):
         html = self._read("index.html")
-        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261224fp7"})
-        self.assertIn("app.js?v=20261224fp7", client.get("/").text)
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261225w1"})
+        self.assertIn("app.js?v=20261225w1", client.get("/").text)
 
     def test_index_markup(self):
         html = self._read("index.html")
@@ -2859,6 +2859,1581 @@ class TestAdminPinChange(BatchDBase):
         self.assertNotIn("innerHTML", js)
         self.assertNotIn(self.ENV_PIN, js + html)
         self.assertIn(self._read("admin.js")[:40], client.get("/static/admin.js").text)
+
+
+# ==================== Wave 1 (2026-12-25): 감사 리포트 핵심 오류 · 느린 API · 글꼴 무게 · 앱 스토어 심사 필수 항목 ====================
+class W1Base(BatchDBase):
+    """Wave 1 공통 도우미: 임시 DB에 검증용 행을 넣고, 끝나면 지우고, 서버 캐시를 비운다(운영 DB는 건드리지 않는다)."""
+
+    PREFIX = ""   # 이 접두어로 시작하는 팀·선수·경기를 tearDownClass 에서 지운다
+
+    @staticmethod
+    def _exec(sql, params=()):
+        conn = db.get_connection()
+        try:
+            cur = conn.execute(sql, params)
+            conn.commit()
+            return cur.lastrowid
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _execmany(sql, rows):
+        conn = db.get_connection()
+        try:
+            conn.executemany(sql, rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+    @classmethod
+    def _add_team(cls, name, cat, sido="서울특별시", sigungu="강남구", lat=None, lng=None):
+        return cls._exec(
+            "INSERT INTO teams (team_name, region_sido, region_sigungu, category, lat, lng) VALUES (?, ?, ?, ?, ?, ?)",
+            (name, sido, sigungu, cat, lat, lng),
+        )
+
+    @classmethod
+    def _add_player(cls, team, jersey, real_name, public=1, cat=""):
+        return cls._exec(
+            "INSERT INTO players (team_name, jersey_no, real_name, is_name_public, home_category) VALUES (?, ?, ?, ?, ?)",
+            (team, str(jersey), real_name, public, cat),
+        )
+
+    @classmethod
+    def _add_game(cls, tour, date, cat, ta, tb, official=(None, None), status="완료", yt_url="", yt_id="", **cols):
+        names = ["tournament", "game_date", "category", "team_a", "team_b", "youtube_url", "youtube_id", "created_at",
+                 "analysis_status", "score_a_official", "score_b_official"]
+        vals = [tour, date, cat, ta, tb, yt_url, yt_id, "2026-12-25 09:00:00", status, official[0], official[1]]
+        for k, v in cols.items():
+            names.append(k)
+            vals.append(v)
+        marks = ", ".join("?" for _ in names)
+        return cls._exec(f"INSERT INTO games ({', '.join(names)}) VALUES ({marks})", tuple(vals))
+
+    @classmethod
+    def _add_events(cls, gid, pid, etype, n, ts=0):
+        cls._execmany(
+            "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(gid, pid, etype, POINTS.get(etype, 0), ts + i if ts else 0, "", "기록지") for i in range(n)],
+        )
+
+    @classmethod
+    def _purge_prefix(cls, prefix):
+        like = prefix + "%"
+        conn = db.get_connection()
+        try:
+            games = "SELECT id FROM games WHERE team_a LIKE ? OR team_b LIKE ?"
+            players = "SELECT id FROM players WHERE team_name LIKE ?"
+            conn.execute(f"DELETE FROM events WHERE game_id IN ({games})", (like, like))
+            conn.execute(f"DELETE FROM events WHERE player_id IN ({players})", (like,))
+            conn.execute(f"DELETE FROM game_videos WHERE game_id IN ({games})", (like, like))
+            conn.execute(
+                f"DELETE FROM player_merge_requests WHERE primary_player_id IN ({players}) OR secondary_player_id IN ({players})",
+                (like, like),
+            )
+            conn.execute("DELETE FROM games WHERE team_a LIKE ? OR team_b LIKE ?", (like, like))
+            conn.execute("DELETE FROM players WHERE team_name LIKE ?", (like,))
+            conn.execute("DELETE FROM teams WHERE team_name LIKE ?", (like,))
+            conn.commit()
+        finally:
+            conn.close()
+        web_server._cache_clear()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.PREFIX:
+            cls._purge_prefix(cls.PREFIX)
+        super().tearDownClass()
+
+    @staticmethod
+    def _js_fn(js, head):
+        """app.js 에서 head 로 시작하는 최상위 함수 본문(다음 줄 머리의 닫는 중괄호까지)을 잘라 준다."""
+        start = js.index(head)
+        return js[start:js.index("\n}\n", start) + 3]
+
+
+class _NoSqliteOnlyConn:
+    """sqlite3 연결을 감싸 SQLite 전용 기능(create_function 등) 호출을 실패로 만들고, 실행한 SQL 을 기록한다.
+    운영 PostgreSQL 연결(pg_adapter)에는 이 기능들이 없어 500 이 났다 → 같은 조건을 테스트에서 재현한다."""
+
+    def __init__(self, real, log):
+        self._real, self._log = real, log
+
+    def execute(self, sql, params=()):
+        self._log.append(sql)
+        return self._real.execute(sql, params)
+
+    def create_function(self, *a, **k):
+        raise AssertionError("SQLite 전용 create_function 을 호출했습니다(PostgreSQL 에서는 500).")
+
+    create_aggregate = create_collation = create_function
+
+    def close(self):
+        return self._real.close()
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+class TestW1SimilarPlayers(W1Base):
+    """① /api/players/{id}/similar — 운영 PostgreSQL 500 수정(SQLite 전용 함수 제거) + 실명 전체 노출 규칙 유지."""
+
+    PREFIX = "W1동명 "
+    CATN = "W1 동명검증"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        ta, tb, tc = cls.PREFIX + "에이", cls.PREFIX + "비", cls.PREFIX + "씨"
+        cls.ta, cls.tb, cls.tc = ta, tb, tc
+        for t in (ta, tb, tc):
+            cls._add_team(t, cls.CATN)
+        cls.spaced = cls._add_player(ta, 7, "김 득점", 1, cls.CATN)        # 띄어 쓴 같은 이름(공개)
+        cls.private = cls._add_player(tb, 8, "김득점", 0, cls.CATN)        # 같은 이름(비공개 플래그)
+        cls.longer = cls._add_player(ta, 9, "김득점왕", 1, cls.CATN)       # 다른 이름(글자가 더 붙음)
+        cls.unknown = cls._add_player(ta, "미상", "김득점", 1, cls.CATN)   # 등번호 미상 → 후보 아님
+        cls.merged = cls._add_player(tc, 10, "김득점", 1, cls.CATN)        # 이미 병합 승인된 기록 → 후보 아님
+        cls.wild_base = cls._add_player(ta, 11, "가_나%다", 1, cls.CATN)   # LIKE 특수문자(_ · %)가 든 이름
+        cls.wild_same = cls._add_player(tb, 12, "가_ 나%다", 1, cls.CATN)
+        cls.wild_decoy = cls._add_player(tb, 13, "가X나YY다", 1, cls.CATN)  # 이스케이프가 없으면 LIKE 에 걸리는 이름
+        cls.solo = cls._add_player(tc, 14, "더블유원유일", 1, cls.CATN)     # 같은 이름이 없는 선수
+        cls.nameless = cls._add_player(tc, 15, "", 1, cls.CATN)             # 실명 미등록
+        g1 = cls._add_game("W1 동명전", "2026-08-01", cls.CATN, ta, tb)
+        g2 = cls._add_game("W1 동명전", "2026-08-02", cls.CATN, ta, tb)
+        cls._add_events(g1, cls.spaced, "2점", 3)
+        cls._add_events(g2, cls.spaced, "2점", 2)
+        cls._add_events(g1, cls.private, "2점", 2)
+        cls._add_events(g1, cls.merged, "3점", 5)
+        cls._exec(
+            "INSERT INTO player_merge_requests (primary_player_id, secondary_player_id, action_type, status, created_at)"
+            " VALUES (?, ?, 'merge', '승인', '2026-12-25 09:00:00')",
+            (IDS["scorer"], cls.merged),
+        )
+        web_server._cache_clear()
+
+    def _similar(self, pid, **params):
+        return client.get(f"/api/players/{pid}/similar", params=params or None)
+
+    def test_returns_200_with_same_name_candidates(self):
+        r = self._similar(IDS["scorer"])
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        cands = r.json()["candidates"]
+        self.assertEqual([c["player_id"] for c in cands], [self.spaced, self.private])   # 출전 경기 많은 순
+        first = cands[0]
+        self.assertEqual((first["team_name"], first["jersey_no"], first["real_name"]), (self.ta, "7", "김 득점"))
+        self.assertEqual((first["category"], first["games_played"], first["total_pts"]), (self.CATN, 2, 10))
+        self.assertEqual((cands[1]["games_played"], cands[1]["total_pts"]), (1, 4))
+        for c in cands:
+            self.assertEqual(set(c) - {"jersey_dup"}, {"player_id", "team_name", "jersey_no", "real_name", "category", "games_played", "total_pts"})
+
+    def test_reverse_lookup_and_limit(self):
+        ids = [c["player_id"] for c in self._similar(self.spaced).json()["candidates"]]
+        self.assertEqual(ids, [IDS["scorer"], self.private])                 # 기준 선수 자신·미상·병합 승인 기록은 빠진다
+        self.assertEqual(len(self._similar(IDS["scorer"], limit=1).json()["candidates"]), 1)
+        self.assertEqual(self._similar(self.solo).json(), {"candidates": []})
+        self.assertEqual(self._similar(self.nameless).json(), {"candidates": []})
+        self.assertEqual(self._similar(self.longer).json(), {"candidates": []})
+
+    def test_like_special_characters_are_escaped(self):
+        ids = [c["player_id"] for c in self._similar(self.wild_base).json()["candidates"]]
+        self.assertEqual(ids, [self.wild_same])
+        self.assertNotIn(self.wild_decoy, ids)
+
+    def test_runs_without_sqlite_only_features(self):
+        """PostgreSQL 에 없는 기능(사용자 정의 함수)을 쓰지 않는다 → 운영 DB에서도 같은 SQL 로 돈다."""
+        log = []
+        real_get = db.get_connection
+        with mock.patch.object(db, "get_connection", side_effect=lambda: _NoSqliteOnlyConn(real_get(), log)):
+            out = db.find_similar_players(IDS["scorer"], 12, True)
+            self.assertEqual([c["player_id"] for c in out], [self.spaced, self.private])
+            r = self._similar(IDS["scorer"])
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        self.assertGreaterEqual(len(log), 3)
+        joined = "\n".join(log).lower()
+        for banned in ("hs_name_key", "name_key(", "is_name_public = 1", "is_name_public=1", "group_concat", "ifnull(", "instr("):
+            self.assertNotIn(banned, joined)
+        import inspect
+        src = inspect.getsource(db.find_similar_players)
+        self.assertNotIn("create_function", src)
+        # GROUP BY 는 집계하지 않는 열을 모두 적는다(PostgreSQL 은 빠진 열이 있으면 오류)
+        for sql in log:
+            if "group by" in sql.lower():
+                self.assertRegex(" ".join(sql.lower().split()), r"select player_id, count\(distinct game_id\) as games_played, .* group by player_id$")
+
+    def test_real_name_rule_all_names_shown_by_default(self):
+        """선수 실명 전체 노출 규칙: 공개 플래그가 0 인 선수도 같은 이름 후보로 나오고, 비공개 선수 기준 조회도 된다."""
+        self.assertTrue(web_server._SHOW_ALL_REAL_NAMES)
+        by_private = [c["player_id"] for c in self._similar(self.private).json()["candidates"]]
+        self.assertEqual(by_private, [IDS["scorer"], self.spaced])
+        self.assertIn("김득점", json.dumps(self._similar(self.spaced).json(), ensure_ascii=False))
+        with mock.patch.object(web_server, "_SHOW_ALL_REAL_NAMES", False):
+            ids = [c["player_id"] for c in self._similar(IDS["scorer"]).json()["candidates"]]
+            self.assertEqual(ids, [self.spaced])                              # 스위치를 끄면 공개 선수만
+            self.assertEqual(self._similar(self.private).json(), {"candidates": []})
+
+    def test_missing_and_out_of_range_ids(self):
+        self.assertEqual(self._similar(98765432).status_code, 404)
+        self.assertEqual(self._similar(98765432).json()["detail"], "선수를 찾을 수 없습니다.")
+        for bad in (0, -3, 2147483648, 99999999999999999999):
+            self.assertEqual(self._similar(bad).status_code, 404, bad)        # DB 정수 범위 밖 → 500 이 아니라 404
+        self.assertEqual(self._similar("abc").status_code, 422)
+        for bad_limit in (0, 101, "x"):
+            self.assertEqual(self._similar(IDS["scorer"], limit=bad_limit).status_code, 422, bad_limit)
+
+    def test_db_error_is_not_leaked(self):
+        boom = RuntimeError('function hs_name_key(text) does not exist LINE 1: SELECT p.id FROM players')
+        with mock.patch.object(db, "find_similar_players", side_effect=boom), mock.patch("builtins.print"):
+            r = self._similar(IDS["scorer"])
+        self.assertEqual(r.status_code, 503)
+        self.assertNotIn("hs_name_key", r.text)
+        self.assertNotIn("SELECT", r.text)
+        self.assertIn("다시 시도", r.json()["detail"])
+
+    def test_player_detail_page_wiring(self):
+        js = self._read("app.js")
+        self.assertIn("/similar", js)
+        self.assertIn("candidates", js)
+
+
+class TestW1TeamRecordNoFakeDraws(W1Base):
+    """② 점수 없는 0:0(분석 대기) 경기를 무승부로 세지 않는다 — db.py · web_server.py · refresh_pg_summary_cache.py."""
+
+    PREFIX = "W1무승부 "
+    CATN = "W1 무승부검증"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        a, b, c = cls.PREFIX + "알파", cls.PREFIX + "베타", cls.PREFIX + "감마"
+        cls.a, cls.b, cls.c = a, b, c
+        cls._add_team(a, cls.CATN, "제주특별자치도", "제주시", 33.4996, 126.5312)
+        cls._add_team(b, cls.CATN, "제주특별자치도", "서귀포시")
+        cls._add_team(c, cls.CATN, "제주특별자치도", "제주시")
+        cls.pa = cls._add_player(a, 4, "무승부알파일", 1, cls.CATN)
+        cls.pb = cls._add_player(b, 5, "무승부베타일", 1, cls.CATN)
+        tour = "W1 무승부컵"
+        cls.g_win = cls._add_game(tour, "2026-09-01", cls.CATN, a, b)                                   # 10:6 알파 승
+        cls._add_events(cls.g_win, cls.pa, "2점", 5)
+        cls._add_events(cls.g_win, cls.pb, "2점", 3)
+        cls.g_wait = cls._add_game(tour, "2026-09-02", cls.CATN, a, b, status="분석중")                 # 점수 없음(분석 대기)
+        cls.g_zero = cls._add_game(tour, "2026-09-03", cls.CATN, a, b, official=(0, 0))                 # 0:0 자리표시값
+        cls.g_tie = cls._add_game(tour, "2026-09-04", cls.CATN, a, b, official=(36, 36))                # 진짜 동점
+        cls.g_half = cls._add_game(tour, "2026-09-05", cls.CATN, a, c, official=(None, 7))              # 공식 점수 한 칸만 → 미집계
+        cls.g_nopts = cls._add_game(tour, "2026-09-06", cls.CATN, a, b)                                 # 리바운드만 기록(득점 0)
+        cls._add_events(cls.g_nopts, cls.pa, "리바운드", 3)
+        cls.g_only = cls._add_game(tour, "2026-09-07", cls.CATN, c, b, status="분석중")                 # 감마는 점수 없는 경기뿐
+        web_server._cache_clear()
+
+    def _team(self, rows, name):
+        return next((r for r in rows if r["team_name"] == name), None)
+
+    def test_is_unscored_game_rule(self):
+        f = db.is_unscored_game
+        for args in ((None, None, 0, 0), (0, 0, 0, 0), (None, 7, 0, 0), (0, 0, None, None), ("", "", 0, 0)):
+            self.assertTrue(f(*args), args)
+        for args in ((36, 36, 0, 0), (None, None, 8, 8), (0, 0, 2, 0), (10, 6, 0, 0), (None, None, 0, 2)):
+            self.assertFalse(f(*args), args)
+        self.assertEqual(db.TEAM_RECORD_VERSION, 2)
+
+    def test_db_team_rankings_skip_unscored_games(self):
+        rows = db.get_team_rankings(category_filter=self.CATN)
+        a, b = self._team(rows, self.a), self._team(rows, self.b)
+        self.assertEqual((a["games"], a["wins"], a["losses"], a["draws"]), (2, 1, 0, 1))
+        self.assertEqual((b["games"], b["wins"], b["losses"], b["draws"]), (2, 0, 1, 1))
+        self.assertEqual((a["pts_for"], a["pts_against"], a["avg_pts"]), (46, 42, 23.0))   # 10+36 / 6+36 — 0:0 경기는 평균에도 안 들어간다
+        self.assertIsNone(self._team(rows, self.c), "점수 없는 경기만 있는 팀은 전적 행이 없어야 한다")
+        self.assertTrue(all(r["rec_v"] == db.TEAM_RECORD_VERSION for r in rows))
+        self.assertEqual(a["tournaments"], 1)
+
+    def test_api_team_rankings(self):
+        data = self.get_json("/api/rankings/teams", category=self.CATN, min_games=1, min_tournaments=1, per_cat_limit=50)
+        teams = [t for g in data["groups"] for t in g["teams"]]
+        self.assertEqual({t["team_name"] for t in teams}, {self.a, self.b})
+        a = self._team(teams, self.a)
+        self.assertEqual((a["games"], a["wins"], a["losses"], a["draws"]), (2, 1, 0, 1))
+        self.assertEqual(sum(t["draws"] for t in teams), 2)                  # 진짜 동점 1경기 = 양 팀 1무씩
+
+    def test_stale_summary_rows_without_version_are_ignored(self):
+        """재집계 전의 사전 집계 행(가짜 무승부 포함, rec_v 없음)은 쓰지 않고 새 규칙으로 직접 계산한다."""
+        self._exec("CREATE TABLE IF NOT EXISTS team_summary_cache (team_name TEXT, category TEXT, payload_json TEXT NOT NULL)")
+        try:
+            stale = {"team_name": self.a, "display_team_name": self.a, "category": self.CATN, "region_sido": "제주특별자치도",
+                     "region_sigungu": "제주시", "region_full": "제주특별자치도 제주시", "games": 7, "wins": 1, "losses": 0, "draws": 6,
+                     "pts_for": 46, "pts_against": 42, "reb": 0, "ast": 0, "stl": 0, "fg3": 0, "tournaments": 1, "win_rate": 14.3,
+                     "power_win_rate": 27.3, "avg_pts": 6.6, "avg_allowed": 6.0, "pt_diff": 0.6}
+            self._exec("INSERT INTO team_summary_cache (team_name, category, payload_json) VALUES (?, ?, ?)",
+                       (self.a, self.CATN, json.dumps(stale, ensure_ascii=False)))
+            web_server._cache_clear()
+            a = self._team(web_server._get_team_summary_base(), self.a)
+            self.assertEqual((a["games"], a["draws"]), (2, 1), "옛 판 행(무승부 6)이 그대로 쓰였다")
+            # 새 규칙 판(rec_v=2)으로 다시 만든 사전 집계는 그대로 쓴다
+            fresh = dict(stale, games=2, draws=1, rec_v=db.TEAM_RECORD_VERSION, avg_pts=99.9)
+            self._exec("DELETE FROM team_summary_cache")
+            self._exec("INSERT INTO team_summary_cache (team_name, category, payload_json) VALUES (?, ?, ?)",
+                       (self.a, self.CATN, json.dumps(fresh, ensure_ascii=False)))
+            web_server._cache_clear()
+            rows = web_server._get_team_summary_base()
+            self.assertEqual([(r["team_name"], r["avg_pts"]) for r in rows], [(self.a, 99.9)])
+        finally:
+            self._exec("DROP TABLE IF EXISTS team_summary_cache")
+            web_server._cache_clear()
+
+    def test_team_profile_and_h2h(self):
+        prof = self.get_json("/api/teams/profile", team=self.a)
+        rec = prof["record"]
+        self.assertEqual((rec["games"], rec["wins"], rec["losses"], rec["draws"]), (2, 1, 0, 1))
+        self.assertEqual(rec["record_str"], "1승 0패 1무")
+        self.assertEqual(rec["total_games"], 6)
+        by_id = {g["id"]: g for g in prof["recent_games"]}
+        for gid in (self.g_wait, self.g_zero, self.g_half, self.g_nopts):
+            self.assertEqual((by_id[gid]["has_score"], by_id[gid]["result"]), (False, ""), gid)
+        self.assertEqual((by_id[self.g_tie]["has_score"], by_id[self.g_tie]["result"]), (True, "무"))
+        self.assertEqual(by_id[self.g_win]["result"], "승")
+        gamma = self.get_json("/api/teams/profile", team=self.c)["record"]
+        self.assertEqual((gamma["games"], gamma["draws"], gamma["record_str"]), (0, 0, "0승 0패"))
+        h2h = self.get_json("/api/teams/h2h", team_a=self.a, team_b=self.b)["record"]
+        self.assertEqual((h2h["games"], h2h["wins"], h2h["losses"], h2h["draws"]), (2, 1, 0, 1))
+
+    def test_games_list_winner_is_empty_for_unscored(self):
+        games = {g["id"]: g for g in self.get_json("/api/games", query="W1 무승부컵", limit=50)["games"]}
+        self.assertEqual(len(games), 7)
+        for gid in (self.g_wait, self.g_zero, self.g_half, self.g_nopts, self.g_only):
+            self.assertEqual((games[gid]["score_a"], games[gid]["score_b"], games[gid]["winner"]), (0, 0, ""), gid)
+        self.assertEqual(games[self.g_tie]["winner"], "무승부")
+        self.assertEqual(games[self.g_win]["winner"], self.a)
+
+    def test_player_game_log_shows_pending_instead_of_fake_draw(self):
+        log = {g["game_id"]: g["result_str"] for g in db.get_player_game_log(self.pa)}
+        self.assertEqual(log, {self.g_win: "승 (10:6)", self.g_nopts: "결과 미집계"})
+        data = self.get_json(f"/api/players/{self.pa}", lite=1, fresh=1)
+        self.assertEqual({g["game_id"]: g["result_str"] for g in data["game_log"]}, log)
+        self.assertNotIn("무 (0:0)", json.dumps(data, ensure_ascii=False))
+
+    def test_region_rankings_shared_base_matches_direct_aggregation(self):
+        """지역 순위(10.8초 → 메모리 계산): 미리 읽어 둔 전체 팀 전적·선수 요약으로 계산한 결과가 DB를 직접 집계한 결과와 같다."""
+        all_teams = db.get_team_rankings()
+        all_players = db.get_player_stats_summary(include_unknown=True)
+        snapshot = json.dumps([all_teams, all_players], ensure_ascii=False, sort_keys=True, default=str)
+        for level in ("시·도별", "시·군·구별"):
+            for cat, sido in (("전체", "전체"), (self.CATN, "전체"), (CAT, "서울특별시"), ("전체", "제주특별자치도"), (BULK_CAT, "부산광역시")):
+                direct = db.get_region_rankings(category_filter=cat, sido_filter=sido, level=level)
+                shared = db.get_region_rankings(category_filter=cat, sido_filter=sido, level=level,
+                                                team_rows=all_teams, players=all_players)
+                self.assertEqual(shared, direct, (level, cat, sido))
+        self.assertEqual(json.dumps([all_teams, all_players], ensure_ascii=False, sort_keys=True, default=str), snapshot, "넘긴 목록을 바꾸면 안 된다")
+
+    def test_region_rankings_tolerate_live_rows_without_label(self):
+        """사전 집계에 아직 없는 신규 선수는 실시간 계산 행(player_label 없음)으로 선수 요약에 섞인다 → 지역 순위가 500 이 되면 안 된다."""
+        live = web_server._fetch_player_summary_live(self.pa)
+        self.assertNotIn("player_label", live)
+        rows = db.get_region_rankings(category_filter=self.CATN, level="시·군·구별", team_rows=db.get_team_rankings(), players=[live])
+        mvp = {r["region_full"]: r["region_mvp"] for r in rows}
+        self.assertEqual(mvp["제주특별자치도 제주시"], f"{self.a} #4 무승부알파일 (평균 5.0점)")
+        nameless = dict(live, name_display="미등록", real_name="")
+        rows = db.get_region_rankings(category_filter=self.CATN, level="시·도별", team_rows=db.get_team_rankings(), players=[nameless])
+        self.assertEqual(rows[0]["region_mvp"], f"{self.a} #4 (이름 미등록) (평균 5.0점)")
+        # 등번호가 비어 있는 행도 "#None" 으로 찍히지 않는다(등번호 0 은 그대로 보인다)
+        for jersey, shown in ((None, "#미상"), ("", "#미상"), ("0", "#0"), (0, "#0")):
+            rows = db.get_region_rankings(category_filter=self.CATN, level="시·도별", team_rows=db.get_team_rankings(),
+                                          players=[dict(live, jersey_no=jersey)])
+            self.assertEqual(rows[0]["region_mvp"], f"{self.a} {shown} 무승부알파일 (평균 5.0점)", repr(jersey))
+
+    def test_region_rankings_api_uses_memory_bases_and_cache(self):
+        web_server._cache_clear()
+        self.get_json(f"/api/players/{self.pa}", lite=1)     # 신규 선수 상세를 먼저 열면 실시간 계산 행이 선수 요약 맵에 들어간다
+        regions = self.get_json("/api/rankings/regions", level="시·군·구별", category=self.CATN)["regions"]
+        got = {r["region_full"]: (r["team_count"], r["total_games"], r["total_wins"]) for r in regions}
+        self.assertEqual(got, {"제주특별자치도 제주시": (1, 2, 1), "제주특별자치도 서귀포시": (1, 2, 0)})   # 전적 없는 감마는 안 들어간다
+        self.assertEqual({r["region_full"]: r["region_mvp"] for r in regions}["제주특별자치도 제주시"],
+                         f"{self.a} #4 무승부알파일 (평균 5.0점)")
+        self.assertNotIn(self.c, json.dumps(regions, ensure_ascii=False))
+        # 기본 행이 메모리에 있으면 다른 조건의 첫 요청도 DB 집계를 다시 돌리지 않는다
+        with mock.patch.object(db, "get_team_rankings", wraps=db.get_team_rankings) as m_t, \
+                mock.patch.object(db, "get_player_stats_summary", wraps=db.get_player_stats_summary) as m_p, \
+                mock.patch.object(db, "get_region_rankings", wraps=db.get_region_rankings) as m_r:
+            sido_rows = self.get_json("/api/rankings/regions", level="시·도별", category=self.CATN)["regions"]
+            self.get_json("/api/rankings/regions", level="시·도별", category=self.CATN)             # 두 번째는 응답 캐시
+        self.assertEqual(m_r.call_count, 1)
+        m_t.assert_not_called()
+        m_p.assert_not_called()
+        self.assertEqual([(r["region_full"], r["team_count"], r["total_games"]) for r in sido_rows], [("제주특별자치도", 2, 4)])
+        self.assertEqual(self.get_json("/api/rankings/regions", level="없는 단위")["regions"],
+                         self.get_json("/api/rankings/regions", level="시·도별")["regions"])
+
+    def test_team_directory_uses_the_same_record_rule(self):
+        d = self.get_json("/api/teams/directory", query=self.PREFIX.strip())
+        rows = {t["team_name"]: t for t in d["teams"]}
+        self.assertEqual(set(rows), {self.a, self.b, self.c})
+        self.assertEqual(rows[self.a]["record_str"], "1승 0패 1무 (50.0%)")
+        self.assertEqual(rows[self.a]["games"], 2)
+        self.assertNotIn("record_str", rows[self.c])                               # 기본값("경기 수집 대기")은 defaults 로 한 번만
+        self.assertEqual(d["defaults"]["record_str"], "경기 수집 대기")
+        self.assertEqual(rows[self.c]["games"], 0)
+
+    def test_refresh_script_uses_the_same_aggregation_and_is_gated(self):
+        with open(os.path.join(ROOT, "refresh_pg_summary_cache.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("db.get_team_rankings()", src)                     # 팀 사전 집계 = db.get_team_rankings (rec_v 포함)
+        self.assertNotIn('execute("TRUNCATE', src)
+        self.assertIn('cur.execute("DELETE FROM team_summary_cache")', src)
+        import refresh_pg_summary_cache as rps
+        self.assertFalse(os.environ.get("DATABASE_URL"))
+        with mock.patch.object(rps, "main", side_effect=AssertionError("테스트에서 재집계가 실행되면 안 된다")) as m:
+            with mock.patch.dict(os.environ, {"HOOPSTAT_AUTO_REFRESH_SUMMARY": "1"}):
+                self.assertIs(rps.refresh_all(), False)                  # DATABASE_URL 이 없으면 스위치가 켜져 있어도 돌지 않는다
+            self.assertIs(rps.refresh_all(), False)
+        m.assert_not_called()
+        fn = src[src.index("def refresh_all()"):]
+        self.assertLess(fn.index('os.environ.get("DATABASE_URL"'), fn.index("HOOPSTAT_AUTO_REFRESH_SUMMARY\", \"\")"))
+        self.assertLess(fn.index("HOOPSTAT_AUTO_REFRESH_SUMMARY\", \"\")"), fn.index("    main()"))
+
+
+class TestW1RankingSeasonFallback(W1Base):
+    """④ 새해 초(2027-01-01) 빈 순위표 방지: 올해 시즌에 기준을 채운 선수가 3명 미만이면 직전 시즌 순위를 기본으로 보여 준다."""
+
+    PREFIX = "W1시즌 "
+    CATN = "W1 시즌검증"
+
+    def setUp(self):
+        super().setUp()
+        web_server._cache_clear()
+
+    def tearDown(self):
+        self._purge_prefix(self.PREFIX)     # 캐시도 함께 비운다
+        super().tearDown()
+
+    @staticmethod
+    def _at(y, m, d):
+        import datetime
+        return mock.patch.object(web_server, "_kst_now", return_value=datetime.datetime(y, m, d, 0, 30, 0))
+
+    def _rank(self, **params):
+        return self.get_json("/api/rankings/players", **params)
+
+    def _seed_season(self, date, jerseys):
+        ta, tb = self.PREFIX + "가", self.PREFIX + "나"
+        for t in (ta, tb):
+            self._exec("INSERT OR IGNORE INTO teams (team_name, region_sido, region_sigungu, category) VALUES (?, '서울특별시', '강남구', ?)", (t, self.CATN))
+        gid = self._add_game("W1 새해컵", date, self.CATN, ta, tb)
+        for j in jerseys:
+            self._add_events(gid, self._add_player(ta, j, f"새해선수{j}", 1, self.CATN), "2점", 2)
+        web_server._cache_clear()
+
+    def test_new_year_falls_back_to_previous_season(self):
+        with self._at(2027, 1, 1):
+            d = self._rank()
+            self.assertEqual((d["period"], d["requested_period"], d["fallback"], d["fallback_from"], d["season"]),
+                             ("2026", "current", True, "2027", "2027"))
+            self.assertGreaterEqual(d["total"], 3)
+            names = [p["name_display"] for p in d["players"]]
+            self.assertEqual(names[0], "김득점")
+            self.assertIn("이공헌", names)                       # 선수 실명 전체 노출 규칙 유지(비공개 플래그 선수도 실명)
+            self.assertNotIn("미등록", names)
+            for alias in ("current", "season", " "):
+                d2 = self._rank(period=alias)
+                self.assertEqual((d2["period"], d2["fallback"], d2["fallback_from"]), ("2026", True, "2027"), alias)
+            # 폴백한 시즌 기준으로 필터·페이징이 이어진다
+            p1 = self._rank(category=CAT, limit=5)
+            p2 = self._rank(category=CAT, limit=5, offset=5)
+            self.assertEqual((p1["period"], p2["period"], p1["has_more"]), ("2026", "2026", True))
+            self.assertFalse({p["player_id"] for p in p1["players"]} & {p["player_id"] for p in p2["players"]})
+
+    def test_explicit_year_never_falls_back(self):
+        with self._at(2027, 1, 1):
+            d = self._rank(period="2027")
+            self.assertEqual((d["period"], d["requested_period"], d["fallback"], d["fallback_from"], d["total"], d["players"]),
+                             ("2027", "2027", False, "", 0, []))
+            d = self._rank(period="2026")
+            self.assertEqual((d["period"], d["fallback"], d["fallback_from"]), ("2026", False, ""))
+            self.assertGreaterEqual(d["total"], 3)
+            d = self._rank(period="all")
+            self.assertEqual((d["period"], d["fallback"]), ("all", False))
+
+    def test_no_fallback_during_the_season(self):
+        with self._at(2026, 12, 25):
+            d = self._rank()
+            self.assertEqual((d["period"], d["requested_period"], d["fallback"], d["fallback_from"], d["season"]),
+                             ("2026", "current", False, "", "2026"))
+            self.assertGreaterEqual(d["total"], 3)
+
+    def test_threshold_is_three_qualified_players(self):
+        self._seed_season("2027-01-01", (41, 42))
+        with self._at(2027, 1, 2):
+            d = self._rank()
+            self.assertEqual((d["period"], d["fallback"]), ("2026", True))        # 새 시즌 2명 → 아직 직전 시즌
+        self._seed_season("2027-01-02", (43,))
+        with self._at(2027, 1, 2):
+            d = self._rank()
+            self.assertEqual((d["period"], d["fallback"], d["fallback_from"], d["total"]), ("2027", False, "", 3))
+            self.assertEqual({p["name_display"] for p in d["players"]}, {"새해선수41", "새해선수42", "새해선수43"})
+
+    def test_empty_rows_do_not_count_as_a_started_season(self):
+        rows = [{"jersey_no": "1", "games_played": 0}, {"jersey_no": "2", "games_played": 0}, {"jersey_no": "3", "games_played": 0},
+                {"jersey_no": "4", "games_played": 2}, {"jersey_no": "미상", "games_played": 9}, {"jersey_no": "5", "games_played": 9, "pro_badge": "KBL"}]
+        with mock.patch.object(web_server, "_psc_base_rows", return_value=rows):
+            self.assertEqual(web_server._rank_qualified_count("2027", 0), 1)
+            self.assertEqual(web_server._rank_qualified_count("2027", 1), 1)
+            self.assertEqual(web_server._rank_qualified_count("2027", 3), 0)
+        with self._at(2027, 1, 1):
+            d = self._rank(min_games=0)
+            self.assertEqual((d["period"], d["fallback"]), ("2026", True))
+
+    def test_both_seasons_empty_keeps_current_year(self):
+        with self._at(2031, 1, 1):
+            d = self._rank()
+            self.assertEqual((d["period"], d["fallback"], d["fallback_from"], d["total"], d["players"]), ("2031", False, "", 0, []))
+
+    def test_frontend_shows_season_note(self):
+        self.assertIn('id="rp-season-note"', self._read("index.html"))
+        js = self._read("app.js")
+        note = self._js_fn(js, "function syncRankSeasonNote(")
+        for needle in ("data.fallback && data.fallback_from", "rp-season-note", "시즌 순위를 보여 드립니다", "note.hidden = false"):
+            self.assertIn(needle, note)
+        self.assertIn("rankPeriod: 'current'", js)
+        self.assertIn("syncRankSeasonNote(", self._js_fn(js, "async function loadPlayerRankings("))
+        self.assertIn(".season-fallback-note", self._read("styles.css"))
+
+
+class TestW1OfficialRecordsPaging(W1Base):
+    """⑥ 공식 기록(5.2MB · 16만 DOM) → 서버 페이징(limit/offset, 기본 100건) + 10분 캐시."""
+
+    N_A, N_B = 150, 80
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        rows = [("w1-qa", "W1 공식리그", "예선", "W1 공식검증", "W1공식A", str(i % 100), f"공식선수A{i:03d}", 4, 400 - i, 8, 4, 2, 1,
+                 "내부비고-w1", "https://example.com/w1-internal-source") for i in range(cls.N_A)]
+        rows += [("w1-qa", "W1 공식리그 B조", "예선", "W1 공식검증", "W1공식B", str(i % 100), f"공식선수B{i:03d}", 2, 7, 3, 1, 0, 0, "", "")
+                 for i in range(cls.N_B)]                                           # 득점이 모두 같은 80행(페이지 경계 안정성)
+        cls._execmany(
+            "INSERT INTO official_records (source, league_name, stage, category, team_name, jersey_no, player_name,"
+            " games, pts, reb, ast, stl, blk, note, source_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
+        web_server._cache_clear()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._exec("DELETE FROM official_records WHERE source = 'w1-qa'")
+        web_server._cache_clear()
+        super().tearDownClass()
+
+    def _page(self, **params):
+        return self.get_json("/api/official-records", **params)
+
+    def test_default_page_is_100_rows_with_totals(self):
+        total = self._rows("SELECT COUNT(*) AS n FROM official_records")[0]["n"]
+        self.assertEqual(total, self.N_A + self.N_B)
+        r = client.get("/api/official-records")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertEqual((len(d["records"]), d["total"], d["limit"], d["offset"], d["has_more"]), (100, total, 100, 0, True))
+        self.assertEqual(set(d), {"records", "total", "limit", "offset", "has_more"})
+        first = d["records"][0]
+        self.assertEqual(tuple(first), db.OFFICIAL_LIST_COLUMNS)                    # 화면에 쓰는 열만
+        self.assertEqual((first["team_name"], first["player_name"], first["pts"], first["games"], first["ppg"], first["rpg"]),
+                         ("W1공식A", "공식선수A000", 400, 4, 100.0, 2.0))
+        for hidden in ("내부비고-w1", "w1-internal-source", '"note"', '"source_url"', '"stage"'):
+            self.assertNotIn(hidden, r.text)
+        self.assertLess(len(r.content), 40_000)                                    # 한 번에 5.2MB → 수십 KB
+
+    def test_pages_are_stable_and_complete(self):
+        seen, offset = [], 0
+        while True:
+            d = self._page(limit=100, offset=offset)
+            seen += [rec["id"] for rec in d["records"]]
+            if not d["has_more"]:
+                break
+            offset += 100
+        self.assertEqual(offset, 200)
+        expected = [r["id"] for r in self._rows("SELECT id FROM official_records ORDER BY team_name, pts DESC, id")]
+        self.assertEqual(seen, expected)                                            # 겹치거나 빠지는 행 없이 전부
+        self.assertEqual(len(set(seen)), self.N_A + self.N_B)
+
+    def test_limit_and_offset_are_clamped(self):
+        d = self._page(limit=500)
+        self.assertEqual((d["limit"], len(d["records"]), d["has_more"]), (200, 200, True))
+        for bad in (0, -9):
+            d = self._page(limit=bad)
+            self.assertEqual((d["limit"], len(d["records"])), (1, 1), bad)
+        self.assertEqual(self._page(offset=-5)["offset"], 0)
+        d = self._page(offset=999_999)
+        self.assertEqual((d["records"], d["has_more"], d["total"]), ([], False, self.N_A + self.N_B))
+        self.assertEqual(self._page(offset=10**12)["offset"], web_server._MAX_PAGE_OFFSET)
+        for bad in ("abc", "1.5"):
+            self.assertEqual(client.get("/api/official-records", params={"limit": bad}).status_code, 422, bad)
+
+    def test_search_and_team_filter_count_the_whole_set(self):
+        d = self._page(team="W1공식B")
+        self.assertEqual((d["total"], len(d["records"]), d["has_more"]), (self.N_B, self.N_B, False))
+        d = self._page(query="공식선수A01")
+        self.assertEqual((d["total"], [r["player_name"] for r in d["records"]]), (10, [f"공식선수A01{k}" for k in range(10)]))
+        d = self._page(query="b조", limit=50)                                        # 리그명 검색(대소문자 무시)
+        self.assertEqual((d["total"], len(d["records"]), d["has_more"]), (self.N_B, 50, True))
+        d = self._page(query="없는검색어zz")
+        self.assertEqual((d["total"], d["records"], d["has_more"]), (0, [], False))
+
+    def test_full_list_is_read_from_db_once(self):
+        web_server._cache_clear()
+        with mock.patch.object(db, "get_official_record_rows", wraps=db.get_official_record_rows) as m:
+            for off in (0, 100, 200):
+                self._page(offset=off)
+            self._page(query="b조")
+            self._page(team="W1공식A", limit=10)
+        loads = [c for c in m.call_args_list if c.kwargs.get("conn") is None]   # 연결을 넘겨받은 안쪽 호출은 같은 적재의 일부
+        self.assertEqual(len(loads), 1)
+
+    def test_frontend_requests_pages_and_appends(self):
+        js = self._read("app.js")
+        self.assertIn("const OFFICIAL_PAGE_SIZE = 100;", js)
+        fn = self._js_fn(js, "async function loadOfficialRecords(")
+        for needle in ("limit=${OFFICIAL_PAGE_SIZE}&offset=${offset}", "data.has_more", "insertAdjacentHTML"):
+            self.assertIn(needle, fn)
+        self.assertIn('data-hs-act="officialMore"', js)
+        self.assertIn("officialMore: () => loadOfficialRecords(true)", js)
+
+
+class TestW1TeamDirectoryPaging(W1Base):
+    """⑥ 전국 팀 지도(4.8초 · 2.1MB) → 메모리 계산 + 경량 필드 + 목록 페이징(지도 좌표는 첫 요청에만) + 10분 캐시."""
+
+    PREFIX = "W1지도 "
+    CATN = "W1 지도검증"
+    N = 130
+    SLIM_KEYS = {"team_name", "team_type", "category", "region_full", "games", "lat", "lng", "address", "gender", "inquiry_info", "record_str", "avg_pts"}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._execmany(
+            "INSERT INTO teams (team_name, region_sido, region_sigungu, category, team_type, lat, lng, address, inquiry_info)"
+            " VALUES (?, '강원특별자치도', '춘천시', ?, '유소년클럽', ?, ?, ?, ?)",
+            [(f"{cls.PREFIX}{i:03d}", cls.CATN, (37.8 + i * 0.001) if i % 2 == 0 else None, (127.7 + i * 0.001) if i % 2 == 0 else None,
+              "강원특별자치도 춘천시 체육관로 1" if i == 0 else "", "체육관 안내 데스크 문의" if i == 1 else "") for i in range(cls.N)],
+        )
+        web_server._cache_clear()
+
+    def _dir(self, **params):
+        return self.get_json("/api/teams/directory", **params)
+
+    def test_first_page_shape_and_slim_rows(self):
+        d = self._dir(category=self.CATN)
+        self.assertEqual(set(d), {"total", "with_coords", "defaults", "teams", "limit", "offset", "has_more", "map_teams"})
+        self.assertEqual((d["total"], d["with_coords"], d["limit"], d["offset"], d["has_more"], len(d["teams"]), len(d["map_teams"])),
+                         (self.N, 65, 60, 0, True, 60, 65))
+        self.assertEqual(d["defaults"], {"gender": "혼성", "inquiry_info": "협회·구단 공식 채널 문의", "record_str": "경기 수집 대기", "avg_pts": 0.0})
+        for t in d["teams"] + d["map_teams"]:
+            self.assertLessEqual(set(t), self.SLIM_KEYS)
+            self.assertEqual(t["region_full"], "강원특별자치도 춘천시")
+        self.assertTrue(all("lat" in t and "lng" in t for t in d["map_teams"]))
+        rows = {t["team_name"]: t for t in d["teams"]}
+        self.assertEqual(rows[self.PREFIX + "000"]["address"], "강원특별자치도 춘천시 체육관로 1")
+        self.assertEqual(rows[self.PREFIX + "001"]["inquiry_info"], "체육관 안내 데스크 문의")
+        self.assertEqual(set(rows[self.PREFIX + "003"]), {"team_name", "team_type", "category", "region_full", "games"})   # 기본값·빈 값은 생략
+
+    def test_table_pages_continue_without_resending_map_points(self):
+        names = []
+        for off in (0, 60, 120):
+            d = self._dir(category=self.CATN, offset=off)
+            names += [t["team_name"] for t in d["teams"]]
+            self.assertEqual("map_teams" in d, off == 0, off)
+            self.assertEqual((d["offset"], d["has_more"], d["total"]), (off, off + 60 < self.N, self.N))
+        self.assertEqual(names, [f"{self.PREFIX}{i:03d}" for i in range(self.N)])
+        d = self._dir(category=self.CATN, limit=1000)
+        self.assertEqual((d["limit"], len(d["teams"]), d["has_more"]), (200, self.N, False))
+        self.assertEqual(self._dir(category=self.CATN, limit=0)["limit"], 1)
+        self.assertEqual(self._dir(category=self.CATN, offset=-3)["offset"], 0)
+
+    def test_same_result_as_direct_db_aggregation_but_smaller(self):
+        direct_all = db.get_teams_directory()
+        whole = self._dir(limit=200)
+        self.assertEqual(whole["total"], len(direct_all))
+        self.assertEqual([t["team_name"] for t in whole["teams"]], [t["team_name"] for t in direct_all[:200]])
+        self.assertEqual({t["team_name"]: t["games"] for t in whole["teams"]}, {t["team_name"]: t["games"] for t in direct_all[:200]})
+        direct = db.get_teams_directory(category=self.CATN, query="w1지도 00")
+        api = self._dir(category=self.CATN, query="w1지도 00")
+        self.assertEqual([t["team_name"] for t in api["teams"]], [t["team_name"] for t in direct])
+        self.assertEqual(api["total"], 10)
+        legacy = len(json.dumps(direct_all, ensure_ascii=False).encode("utf-8"))
+        slim = len(client.get("/api/teams/directory").content)
+        self.assertLess(slim, legacy * 0.7, (slim, legacy))
+
+    def test_memory_bases_and_response_cache(self):
+        self._dir(category=self.CATN)                                               # 기본 행(팀 마스터 · 팀 전적) 예열
+        with mock.patch.object(db, "get_team_rankings", wraps=db.get_team_rankings) as m_t, \
+                mock.patch.object(db, "get_all_teams", wraps=db.get_all_teams) as m_a, \
+                mock.patch.object(db, "get_teams_directory", wraps=db.get_teams_directory) as m_d:
+            self._dir(category=self.CATN, offset=60)
+            self._dir(category=self.CATN, offset=60)                                # 같은 요청 → 응답 캐시
+            self._dir(sido="강원특별자치도")
+            self._dir(query="W1지도 00")
+            self._dir(query="W1지도 00")                                             # 자유 검색어는 캐시하지 않는다(키 폭증 방지)
+        m_t.assert_not_called()
+        m_a.assert_not_called()
+        self.assertEqual(m_d.call_count, 4)
+        for kw in m_d.call_args_list:
+            self.assertIsNotNone(kw.kwargs.get("teams"))
+            self.assertIsNotNone(kw.kwargs.get("rankings"))
+
+    def test_frontend_uses_map_points_and_paging(self):
+        js = self._read("app.js")
+        self.assertIn("const MAP_PAGE_SIZE = 60;", js)
+        fn = self._js_fn(js, "async function loadTeamsMap(")
+        for needle in ("limit=${MAP_PAGE_SIZE}", "data.map_teams", "data.defaults"):
+            self.assertIn(needle, fn)
+        self.assertIn('data-hs-act="mapMore"', js)
+        self.assertIn("mapMore: () => loadTeamsMap(true)", js)
+
+
+class TestW1AccountDeletion(W1Base):
+    """⑦ 앱 내 회원 탈퇴: DELETE /api/auth/account(비밀번호 확인 → 계정 삭제, 게시글은 작성자 익명화) + /account-deletion 페이지."""
+
+    PW = "qa-pass-1234"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        conn = db.get_connection()
+        try:
+            web_server._ensure_batch_d_tables(conn)
+            web_server._ensure_favorites_table(conn)
+        finally:
+            conn.close()
+
+    def _member(self, email, name="탈퇴검증회원"):
+        reg = self._register(email, password=self.PW, name=name)
+        return {"X-HS-Token": reg["token"]}, int(reg["user"]["id"])
+
+    def _delete(self, headers=None, body=None, method="DELETE", url="/api/auth/account"):
+        kw = {"headers": headers or {}}
+        if body is not None:
+            kw["json"] = body
+        return client.request(method, url, **kw)
+
+    def _user_exists(self, uid):
+        return bool(self._rows("SELECT id FROM users WHERE id = ?", (uid,)))
+
+    def _count(self, table, uid):
+        return self._rows(f"SELECT COUNT(*) AS n FROM {table} WHERE user_id = ?", (uid,))[0]["n"]
+
+    def test_page_is_public_and_script_safe(self):
+        r = client.get("/account-deletion")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("text/html", r.headers["content-type"])
+        csp = r.headers.get("content-security-policy", "")
+        for needle in ("script-src 'self'", "frame-ancestors 'none'", "connect-src 'self'", "form-action 'self'"):
+            self.assertIn(needle, csp)
+        self.assertIn("public", r.headers.get("cache-control", ""))                 # 로그인 없이 열리는 안내 페이지(개인정보는 HTML 에 없다)
+        for needle in ("<title>회원 탈퇴", 'id="del-form"', 'id="del-email"', 'id="del-pw"', 'id="del-agree"', 'id="del-submit"',
+                       'id="del-done"', 'id="del-msg"', "탈퇴한 회원", 'href="/request-removal"', 'href="/privacy"',
+                       "/static/account_deletion.js?v=20261225w1", "/static/pages.css?v=20261225w1"):
+            self.assertIn(needle, r.text)
+        html = self._read("account_deletion.html")
+        self.assertEqual(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html), [])
+        self.assertIsNone(re.search(r"\son[a-z]+\s*=", html))
+        js = client.get("/static/account_deletion.js")
+        self.assertEqual(js.status_code, 200)
+        for needle in ("call('DELETE', '/api/auth/account', { password: password }, token)", "call('POST', '/api/auth/account/delete'",
+                       "'/api/auth/me'", "'/api/auth/login'", "headers['X-HS-Token'] = token", "localStorage.removeItem(TOKEN_KEY)"):
+            self.assertIn(needle, js.text)
+        self.assertNotIn("innerHTML", js.text)
+        legacy = client.get("/account_deletion.html", follow_redirects=False)
+        self.assertEqual((legacy.status_code, legacy.headers.get("location")), (301, "/account-deletion"))
+        for old, new in (("/privacy.html", "/privacy"), ("/terms.html", "/terms"), ("/request_removal.html", "/request-removal")):
+            rr = client.get(old, follow_redirects=False)
+            self.assertEqual((rr.status_code, rr.headers.get("location")), (301, new), old)
+
+    def test_entry_links_in_app_menus(self):
+        index = self._read("index.html")
+        self.assertEqual(index.count('href="/account-deletion"'), 3)                # 로그인 창(내 계정) · 모바일 더보기 · 하단
+        for needle in ('<a href="/account-deletion" id="auth-delete-link">회원 탈퇴</a>',
+                       'class="btn-ghost mobile-more-link" data-user-only href="/account-deletion"'):
+            self.assertIn(needle, index)
+        self.assertIn("[data-user-only]", self._read("app.js"))
+        self.assertIn('<a href="/account-deletion">회원 탈퇴</a>', self._read("auth.html"))
+        for page in ("privacy.html", "terms.html", "account_deletion.html"):
+            self.assertIn('href="/account-deletion"', self._read(page), page)
+        self.assertIn('href="/account-deletion"', client.get("/login").text)
+
+    def test_legal_pages_describe_deletion_and_version_matches_signup_record(self):
+        """약관·방침 문구를 고쳤으면(회원 탈퇴 안내 추가) 가입 때 기록하는 문서 판도 같은 값이어야 한다."""
+        for page in ("privacy.html", "terms.html"):
+            html = self._read(page)
+            m = re.search(r"문서 판: (\d{4}-\d{2}-\d{2})", html)
+            self.assertIsNotNone(m, page)
+            self.assertEqual(m.group(1), web_server._TERMS_VERSION, page)
+            self.assertIn("탈퇴한 회원", html, page)                              # 탈퇴 뒤 게시글 처리 방식을 알린다
+        email = "w1-del-termsver@example.com"
+        self._register(email, password=self.PW, name="문서판확인")
+        row = self._rows("SELECT terms_version FROM users WHERE email = ?", (email,))[0]
+        self.assertEqual(row["terms_version"], web_server._TERMS_VERSION)
+
+    def test_requires_login(self):
+        for headers in ({}, {"X-HS-Token": "bad.token"}):
+            for method, url in (("DELETE", "/api/auth/account"), ("POST", "/api/auth/account/delete")):
+                r = self._delete(headers, {"password": self.PW}, method, url)
+                self.assertEqual(r.status_code, 401, (method, headers))
+                self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+        self.assertEqual(client.get("/api/auth/account").status_code, 405)
+
+    def test_requires_current_password(self):
+        h, uid = self._member("w1-del-nopw@example.com")
+        for body in (None, {}, {"password": ""}, {"password": 1234}, {"password": None}, {"pw": self.PW}, {"password": "x" * 201}):
+            r = self._delete(h, body)
+            self.assertEqual(r.status_code, 400, body)
+            self.assertEqual(r.json()["code"], "password_required", body)
+            self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+        r = client.request("DELETE", "/api/auth/account", headers=h, content=b"not-json")
+        self.assertEqual((r.status_code, r.json()["code"]), (400, "password_required"))
+        r = self._delete(h, {"password": "wrong-pass-0000"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(r.json()["detail"], "비밀번호가 올바르지 않습니다.")
+        self.assertTrue(self._user_exists(uid))
+        self.assertTrue(client.get("/api/auth/me", headers=h).json()["logged_in"])
+
+    def test_delete_removes_account_and_anonymizes_posts(self):
+        email = "w1-del-main@example.com"
+        h, uid = self._member(email, name="탈퇴예정자")
+        other_h, other_uid = self._member("w1-del-other@example.com", name="남는회원")
+        fav = {"players": [IDS["scorer"]], "teams": [{"name": TEAM_A, "cat": CAT}]}
+        self.assertEqual(client.put("/api/user/favorites", json=fav, headers=h).status_code, 200)
+        self.assertEqual(client.put("/api/user/favorites", json={"players": [IDS["fg"]], "teams": []}, headers=other_h).status_code, 200)
+        post = client.post("/api/board", json={"prefix": "문의", "title": "W1 탈퇴 전 문의", "content": "기록 정정 부탁드립니다"}, headers=h).json()["id"]
+        other_post = client.post("/api/board", json={"title": "W1 남는 글", "content": "남는 내용입니다"}, headers=other_h).json()["id"]
+        notice_mine = client.post("/api/tournaments/recruit", json={"title": "W1 회원 주최 대회"}, headers=h).json()["id"]
+        notice_org = client.post("/api/tournaments/recruit", json={"title": "W1 협회 주최 대회", "organizer": "QA 농구협회"}, headers=h).json()["id"]
+        other_notice = client.post("/api/tournaments/recruit", json={"title": "W1 남는 회원 대회"}, headers=other_h).json()["id"]
+        apply_body = {"team_name": "W1 신청팀", "contact_name": "담당자", "contact_phone": "010-1234-5678"}
+        for hh in (h, other_h):
+            r = client.post(f"/api/tournaments/recruit/{other_notice}/apply", json=apply_body, headers=hh)
+            self.assertEqual(r.status_code, 200, r.text[:200])
+        self._exec("INSERT INTO password_reset_codes (user_id, email, created_at) VALUES (?, ?, '2026-12-25 09:00:00')", (uid, email))
+        self.assertEqual(self._rows("SELECT organizer FROM tournament_notices WHERE id = ?", (notice_mine,))[0]["organizer"], "탈퇴예정자")
+        for table in ("user_favorites", "tournament_applications", "password_reset_codes"):
+            self.assertEqual(self._count(table, uid), 1, table)
+
+        r = self._delete(h, {"password": self.PW})
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        self.assertEqual(r.headers.get("cache-control"), "private, no-store")
+        body = r.json()
+        self.assertEqual((body["ok"], body["deleted"]), (True, True))
+        self.assertIn("탈퇴가 완료", body["message"])
+
+        # 계정 · 찜 목록 · 참가 신청(연락처) · 재설정 기록은 즉시 삭제
+        self.assertFalse(self._user_exists(uid))
+        self.assertEqual(self._rows("SELECT COUNT(*) AS n FROM users WHERE email = ?", (email,))[0]["n"], 0)
+        for table in ("user_favorites", "tournament_applications", "password_reset_codes"):
+            self.assertEqual(self._count(table, uid), 0, table)
+        # 게시글은 남기되 작성자를 익명화하고 회원 연결을 끊는다
+        row = self._rows("SELECT author_name, author_role, user_id, title, content FROM board_posts WHERE id = ?", (post,))[0]
+        self.assertEqual(row, {"author_name": "탈퇴한 회원", "author_role": "", "user_id": None, "title": "W1 탈퇴 전 문의", "content": "기록 정정 부탁드립니다"})
+        notices = {n["id"]: n for n in self._rows("SELECT id, organizer, user_id FROM tournament_notices WHERE id IN (?, ?)", (notice_mine, notice_org))}
+        self.assertEqual((notices[notice_mine]["organizer"], notices[notice_mine]["user_id"]), ("탈퇴한 회원", None))
+        self.assertEqual((notices[notice_org]["organizer"], notices[notice_org]["user_id"]), ("QA 농구협회", None))   # 단체명은 공고 내용 → 유지
+        public = client.get("/api/board").text + client.get("/api/tournaments/recruit").text
+        self.assertNotIn("탈퇴예정자", public)
+        self.assertIn("탈퇴한 회원", public)
+        # 다른 회원의 정보는 그대로
+        self.assertTrue(self._user_exists(other_uid))
+        self.assertEqual((self._count("user_favorites", other_uid), self._count("tournament_applications", other_uid)), (1, 1))
+        self.assertEqual(self._rows("SELECT author_name, user_id FROM board_posts WHERE id = ?", (other_post,))[0],
+                         {"author_name": "남는회원", "user_id": other_uid})
+        # 예전 로그인 토큰은 더 이상 통하지 않는다
+        self.assertFalse(client.get("/api/auth/me", headers=h).json()["logged_in"])
+        self.assertEqual(client.get("/api/user/favorites", headers=h).status_code, 401)
+        self.assertEqual(client.post("/api/board", json={"title": "W1 탈퇴 후 글", "content": "쓰면 안 됩니다"}, headers=h).status_code, 401)
+        self.assertEqual(self._delete(h, {"password": self.PW}).status_code, 401)   # 두 번 눌러도 안전
+        self.assertEqual(client.post("/api/auth/login", json={"email": email, "password": self.PW}).status_code, 401)
+        # 같은 이메일로 다시 가입할 수 있고, 새 계정에 예전 정보가 붙지 않는다
+        again = self._register(email, password=self.PW, name="다시가입")
+        self.assertNotEqual(int(again["user"]["id"]), uid)
+        fav2 = client.get("/api/user/favorites", headers={"X-HS-Token": again["token"]}).json()
+        self.assertEqual((fav2["exists"], fav2["favorites"]), (False, {"players": [], "teams": []}))
+        self.assertFalse(client.get("/api/auth/me", headers=h).json()["logged_in"], "예전 토큰이 새 계정으로 살아나면 안 된다")
+
+    def test_wrong_password_limit_and_post_alias(self):
+        h, uid = self._member("w1-del-limit@example.com")
+        for i in range(5):
+            self.assertEqual(self._delete(h, {"password": f"wrong-{i}-0000"}).status_code, 403, i)
+        r = self._delete(h, {"password": self.PW})
+        self.assertEqual(r.status_code, 429)                                        # 5번 틀리면 맞는 비밀번호도 10분 대기
+        self.assertTrue(r.headers.get("retry-after"))
+        self.assertTrue(self._user_exists(uid))
+        with web_server._RL_LOCK:
+            web_server._RL_FORM.clear()
+        r = self._delete(h, {"password": self.PW}, "POST", "/api/auth/account/delete")   # DELETE 본문이 막힌 환경용 POST 주소
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        self.assertEqual(r.json()["deleted"], True)
+        self.assertFalse(self._user_exists(uid))
+
+    def test_failure_rolls_back_everything(self):
+        h, uid = self._member("w1-del-rollback@example.com", name="롤백회원")
+        self.assertEqual(client.put("/api/user/favorites", json={"players": [IDS["scorer"]], "teams": []}, headers=h).status_code, 200)
+        post = client.post("/api/board", json={"title": "W1 롤백 검증 글", "content": "남아 있어야 합니다"}, headers=h).json()["id"]
+        real = web_server._account_delete_statements
+
+        def broken(u, name):
+            stmts = real(u, name)
+            return stmts[:-1] + [("DELETE FROM w1_no_such_table WHERE id = ?", (u,))] + stmts[-1:]
+
+        with mock.patch.object(web_server, "_account_delete_statements", side_effect=broken), mock.patch("builtins.print"):
+            r = self._delete(h, {"password": self.PW})
+        self.assertEqual(r.status_code, 503)
+        self.assertIn("지워진 정보는 없습니다", r.json()["detail"])
+        self.assertNotIn("w1_no_such_table", r.text)
+        self.assertTrue(self._user_exists(uid))
+        self.assertEqual(self._count("user_favorites", uid), 1)
+        self.assertEqual(self._rows("SELECT author_name, user_id FROM board_posts WHERE id = ?", (post,))[0], {"author_name": "롤백회원", "user_id": uid})
+        self.assertTrue(client.get("/api/auth/me", headers=h).json()["logged_in"])
+        self.assertEqual(self._delete(h, {"password": self.PW}).status_code, 200)   # 원인이 사라지면 정상 탈퇴
+
+    def test_public_lists_do_not_expose_member_ids(self):
+        h, _uid = self._member("w1-del-board@example.com", name="게시판회원")
+        client.post("/api/board", json={"title": "W1 공개 목록 검증", "content": "회원 번호가 나가면 안 됩니다"}, headers=h)
+        client.post("/api/tournaments/recruit", json={"title": "W1 공개 목록 대회"}, headers=h)
+        posts = self.get_json("/api/board")["posts"]
+        self.assertTrue(posts)
+        for p in posts:
+            self.assertEqual(set(p), {"id", "prefix", "title", "content", "author_name", "author_role", "status", "admin_reply", "created_at"})
+        notices = self.get_json("/api/tournaments/recruit")["notices"]
+        self.assertTrue(notices)
+        for n in notices:
+            self.assertNotIn("user_id", n)
+
+
+class TestW1WellKnown(QABase):
+    """⑦ App Links · Universal Links: 환경변수 미설정이어도 유효한 JSON, 설정하면 앱 서명·팀 ID가 들어간다."""
+
+    FP = "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5"
+    EMPTY_AASA = {"applinks": {"apps": [], "details": []}}
+
+    def _get(self, path):
+        r = client.get(path, follow_redirects=False)
+        self.assertEqual(r.status_code, 200, path)                                  # 리다이렉트 없이 바로 200
+        self.assertTrue(r.headers["content-type"].startswith("application/json"), r.headers["content-type"])
+        self.assertIn("public", r.headers.get("cache-control", ""))
+        json.loads(r.content.decode("utf-8"))                                       # 유효한 JSON
+        return r
+
+    def test_valid_json_when_env_is_unset(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("HOOPSTAT_ANDROID_SHA256", None)
+            os.environ.pop("HOOPSTAT_APPLE_TEAM_ID", None)
+            self.assertEqual(self._get("/.well-known/assetlinks.json").json(), [])
+            self.assertEqual(self._get("/.well-known/apple-app-site-association").json(), self.EMPTY_AASA)
+
+    def test_android_asset_links_with_env(self):
+        raw = f" {self.FP.lower()} , {self.FP.replace(':', '')},not-a-fingerprint; AA:BB "
+        with mock.patch.dict(os.environ, {"HOOPSTAT_ANDROID_SHA256": raw}):
+            data = self._get("/.well-known/assetlinks.json").json()
+        self.assertEqual(data, [{
+            "relation": ["delegate_permission/common.handle_all_urls"],
+            "target": {"namespace": "android_app", "package_name": "app.hoopstat.mobile", "sha256_cert_fingerprints": [self.FP]},
+        }])
+        second = ":".join(["AB"] * 32)
+        with mock.patch.dict(os.environ, {"HOOPSTAT_ANDROID_SHA256": f"{self.FP},{second}"}):   # Play 앱 서명 키 + 업로드 키
+            fps = self._get("/.well-known/assetlinks.json").json()[0]["target"]["sha256_cert_fingerprints"]
+        self.assertEqual(fps, [self.FP, second])
+        for bad in ("<script>alert(1)</script>", "AA:BB:CC", "   ", ":".join(["ZZ"] * 32)):
+            with mock.patch.dict(os.environ, {"HOOPSTAT_ANDROID_SHA256": bad}):
+                self.assertEqual(self._get("/.well-known/assetlinks.json").json(), [], bad)
+
+    def test_apple_app_site_association_with_env(self):
+        with mock.patch.dict(os.environ, {"HOOPSTAT_APPLE_TEAM_ID": " abcde12345 "}):
+            data = self._get("/.well-known/apple-app-site-association").json()
+        details = data["applinks"]["details"]
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["appIDs"], ["ABCDE12345.app.hoopstat.mobile"])
+        comps = details[0]["components"]
+        self.assertEqual(comps[-1], {"/": "*"})
+        self.assertEqual([c["/"] for c in comps if c.get("exclude")], ["/api/*", "/static/*", "/admin*", "/.well-known/*"])
+        for bad in ("TOO-SHORT", "ABCDE1234", "ABCDE123456", "abc de12345", '"><script>'):
+            with mock.patch.dict(os.environ, {"HOOPSTAT_APPLE_TEAM_ID": bad}):
+                self.assertEqual(self._get("/.well-known/apple-app-site-association").json(), self.EMPTY_AASA, bad)
+
+    def test_package_id_matches_the_mobile_app_and_hosting_forwards_the_path(self):
+        with open(os.path.join(ROOT, "mobile_app", "capacitor.config.ts"), encoding="utf-8") as f:
+            self.assertIn(f"appId: '{web_server._APP_PACKAGE_ID}'", f.read())
+        with open(os.path.join(ROOT, "firebase.json"), encoding="utf-8") as f:
+            rewrites = json.load(f)["hosting"]["rewrites"]
+        self.assertIn({"source": "**", "run": {"serviceId": "hoopstat-web", "region": "asia-northeast3"}}, rewrites)
+        self.assertNotIn(".well-known", client.get("/sw.js").text)                  # 서비스 워커가 가로채지 않는다
+        self.assertEqual(client.get("/.well-known/unknown-file.json").status_code, 404)
+
+
+class TestW1VideoUrlSafety(W1Base):
+    """⑤ 영상 URL: 저장할 때 http(s) 유튜브 주소만 받아 표준 주소로 바꾸고, 내보낼 때도 다시 검증한다(XSS 차단)."""
+
+    PREFIX = "W1영상 "
+    CATN = "W1 영상검증"
+    GOOD_ID = "dQw4w9WgXcQ"
+    CANON = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    BAD_URLS = (
+        "javascript:alert(1)", "JaVaScRiPt:alert(document.cookie)", "data:text/html,<script>alert(1)</script>", "vbscript:msgbox(1)",
+        "https://evil.example/watch?v=dQw4w9WgXcQ", "https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ",
+        "https://www.youtube.com@evil.example/watch?v=dQw4w9WgXcQ", "https://user:pw@www.youtube.com/watch?v=dQw4w9WgXcQ",
+        'https://youtu.be/dQw4w9WgXcQ"><img src=x onerror=alert(1)>', "https://youtu.be/dQw4w9WgXcQ' onmouseover='alert(1)",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ\njavascript:alert(1)", "ftp://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://www.youtube.com:8443/watch?v=dQw4w9WgXcQ", "//www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://www.youtube.com/watch?v=short", "https://www.youtube.com/watch?v=dQw4w9WgXcQ<",
+        "https://www.youtube.com/redirect?q=javascript:alert(1)", "dQw4w9WgXcQ", "https://www.youtube.com/watch?v=" + "A" * 400,
+    )
+    GOOD_URLS = (
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "http://youtube.com/watch?v=dQw4w9WgXcQ&t=30s", "https://youtu.be/dQw4w9WgXcQ",
+        "https://youtu.be/dQw4w9WgXcQ?si=abcDEF123", "https://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ",
+        "https://www.youtube.com/shorts/dQw4w9WgXcQ", "https://www.youtube.com/live/dQw4w9WgXcQ?feature=share",
+        "https://www.youtube.com/embed/dQw4w9WgXcQ", "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+        "youtu.be/dQw4w9WgXcQ", "www.youtube.com/watch?v=dQw4w9WgXcQ", "  https://youtu.be/dQw4w9WgXcQ  ",
+        "HTTPS://WWW.YOUTUBE.COM/watch?v=dQw4w9WgXcQ",
+    )
+    DANGEROUS = ("javascript:", "onload=", "onmouseover", "onerror", "evil.example", "<svg", "<script", "data:text/html", "bad id here")
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.ta, cls.tb = cls.PREFIX + "가", cls.PREFIX + "나"
+        cls._add_team(cls.ta, cls.CATN)
+        cls._add_team(cls.tb, cls.CATN)
+        cls.pid = cls._add_player(cls.ta, 21, "영상검증선수", 1, cls.CATN)
+        # 검증이 없던 시절에 저장된(오염된) 행을 DB에 직접 넣는다
+        cls.g_js = cls._add_game("W1 오염컵", "2026-10-02", cls.CATN, cls.ta, cls.tb,
+                                 yt_url="javascript:alert(document.cookie)", yt_id='"><svg onload=alert(1)>')
+        cls.g_attr = cls._add_game("W1 오염컵", "2026-10-03", cls.CATN, cls.ta, cls.tb,
+                                   yt_url='https://evil.example/x" onmouseover="alert(1)', yt_id=cls.GOOD_ID)
+        cls.g_ok = cls._add_game("W1 오염컵", "2026-10-04", cls.CATN, cls.ta, cls.tb,
+                                 yt_url="https://youtu.be/" + cls.GOOD_ID, yt_id=cls.GOOD_ID)
+        for gid in (cls.g_js, cls.g_attr, cls.g_ok):
+            cls._add_events(gid, cls.pid, "2점", 2, ts=100)
+        cls._execmany(
+            "INSERT INTO game_videos (game_id, youtube_url, youtube_id, camera_angle, quality_score, time_offset_sec, is_primary,"
+            " source_type, uploader_name, created_at) VALUES (?, ?, ?, ?, ?, 0, 1, '유튜브링크', '', '2026-12-25 09:00:00')",
+            [(cls.g_js, "javascript:alert(2)", "<script>x</script>", "중앙 풀코트", 1080),
+             (cls.g_js, "data:text/html;base64,PHNjcmlwdD4=", "bad id here", "골대 뒤", 720),
+             (cls.g_attr, 'https://evil.example/y" onerror="alert(3)', cls.GOOD_ID, "중앙 풀코트", 1080)],
+        )
+        web_server._cache_clear()
+
+    def _create(self, **over):
+        form = {"tournament": "W1 영상컵", "game_date": "2026-10-01", "category": self.CATN,
+                "team_a": self.ta, "team_b": self.tb, "youtube_url": self.CANON}
+        form.update(over)
+        return client.post("/api/games", data=form, headers=self.admin)
+
+    def _n_games(self):
+        return self._rows("SELECT COUNT(*) AS n FROM games")[0]["n"]
+
+    def test_parser_accepts_only_http_youtube_urls(self):
+        for url in self.GOOD_URLS:
+            self.assertEqual(db.parse_youtube_url(url), self.GOOD_ID, url)
+        for url in self.BAD_URLS + ("", None, 12345, "   "):
+            self.assertEqual(db.parse_youtube_url(url), "", url)
+        self.assertTrue(db.is_valid_youtube_id(self.GOOD_ID))
+        for bad in ("", None, 123, "short", self.GOOD_ID + "x", '"><svg/onload', "dQw4w9WgXc "):
+            self.assertFalse(db.is_valid_youtube_id(bad), bad)
+        self.assertEqual(db.canonical_youtube_url(self.GOOD_ID), self.CANON)
+        self.assertEqual(db.canonical_youtube_url('"><svg onload=alert(1)>'), "")
+
+    def test_safe_url_for_output(self):
+        f = db.safe_youtube_url
+        self.assertEqual(f("javascript:alert(1)", self.GOOD_ID), self.CANON)         # 주소가 위험하면 영상 ID로 다시 조립
+        self.assertEqual(f("javascript:alert(1)", ""), "")
+        self.assertEqual(f("javascript:alert(1)", '"><svg onload=alert(1)>'), "")
+        self.assertEqual(f("https://youtu.be/" + self.GOOD_ID, ""), "https://youtu.be/" + self.GOOD_ID)   # 정상 주소는 그대로
+        self.assertEqual(f("https://youtu.be/aaaaaaaaaaa", self.GOOD_ID), self.CANON)  # 주소와 ID가 다르면 ID 기준
+        self.assertEqual(f("youtu.be/" + self.GOOD_ID, ""), self.CANON)               # 스킴이 빠진 옛 값 → 표준 주소
+        self.assertEqual(f("", self.GOOD_ID), self.CANON)
+        self.assertEqual(f(None, None), "")
+        for url in self.BAD_URLS:
+            out = f(url, "")
+            self.assertIn(out, ("", self.CANON), url)
+            self.assertNotIn("alert", out)
+
+    def test_create_game_stores_canonical_url_only(self):
+        r = self._create(youtube_url="https://m.youtube.com/watch?feature=share&v=abcDEF12345&t=77s")
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        row = self._rows("SELECT youtube_url, youtube_id FROM games WHERE id = ?", (r.json()["game_id"],))[0]
+        self.assertEqual(row, {"youtube_url": "https://www.youtube.com/watch?v=abcDEF12345", "youtube_id": "abcDEF12345"})
+        r2 = self._create(youtube_url="youtu.be/abcDEF12345", game_date="2026-10-06")   # 주소창에서 스킴 없이 복사한 값
+        self.assertEqual(r2.status_code, 200, r2.text[:300])
+        self.assertEqual(self._rows("SELECT youtube_url FROM games WHERE id = ?", (r2.json()["game_id"],))[0]["youtube_url"],
+                         "https://www.youtube.com/watch?v=abcDEF12345")
+        with self.assertRaises(ValueError):
+            db.add_game("W1 영상컵", "2026-10-07", self.CATN, self.ta, self.tb, "javascript:alert(1)")
+        with self.assertRaises(ValueError):
+            db.register_game_video(self.g_ok, "https://evil.example/watch?v=" + self.GOOD_ID)
+
+    def test_create_game_rejects_unsafe_urls_and_bad_input(self):
+        n0 = self._n_games()
+        for bad in self.BAD_URLS:
+            r = self._create(youtube_url=bad)
+            self.assertEqual(r.status_code, 400, bad)
+            self.assertNotIn("alert", r.text)
+        for bad_date in ("2026-13-45", "26.10.01", "1999-12-31", "2099-01-01", "<script>", "2026-10-01T00:00"):
+            self.assertEqual(self._create(game_date=bad_date).status_code, 400, bad_date)
+        self.assertEqual(self._create(youtube_url="   ").status_code, 400)             # 영상 주소 없이 등록 불가
+        self.assertEqual(self._create(team_a="가" * 61).status_code, 400)
+        self.assertEqual(self._create(tournament="   ").status_code, 400)
+        self.assertEqual(self._n_games(), n0)
+
+    def test_direct_file_only_registration_is_rejected_before_saving(self):
+        upload_dir = os.path.join(_TMP_DIR, "w1_uploads")
+        os.makedirs(upload_dir, exist_ok=True)
+        n0 = self._n_games()
+        form = {"tournament": "W1 영상컵", "game_date": "2026-10-01", "category": self.CATN, "team_a": self.ta, "team_b": self.tb}
+        with mock.patch.object(web_server, "UPLOAD_DIR", upload_dir):
+            r = client.post("/api/games", data=form, headers=self.admin,
+                            files={"video_file": ("clip.mp4", b"\x00\x00\x00\x18ftypmp42" + b"0" * 256, "video/mp4")})
+            self.assertEqual(r.status_code, 400, r.text[:200])
+            self.assertIn("유튜브", r.json()["detail"])
+            r = client.post("/api/games", data=dict(form, youtube_url="javascript:alert(1)"), headers=self.admin,
+                            files={"video_file": ("clip.mp4", b"\x00\x00\x00\x18ftypmp42" + b"0" * 256, "video/mp4")})
+            self.assertEqual(r.status_code, 400)
+        self.assertEqual(os.listdir(upload_dir), [])                                 # 거절된 요청은 서버 디스크에 파일을 남기지 않는다
+        self.assertEqual(self._n_games(), n0)
+
+    def test_add_video_validates_url_and_quality(self):
+        url = f"/api/games/{self.g_ok}/videos"
+        for bad in ("javascript:alert(1)", "https://evil.example/watch?v=dQw4w9WgXcQ", 'https://youtu.be/dQw4w9WgXcQ"><script>', "", "dQw4w9WgXcQ"):
+            self.assertEqual(client.post(url, json={"youtube_url": bad}, headers=self.admin).status_code, 400, bad)
+        for bad_q in (0, 99999, 1081, -720):
+            r = client.post(url, json={"youtube_url": self.CANON, "quality_score": bad_q}, headers=self.admin)
+            self.assertEqual(r.status_code, 400, bad_q)
+        self.assertEqual(self._rows("SELECT COUNT(*) AS n FROM game_videos WHERE game_id = ?", (self.g_ok,))[0]["n"], 0)
+        body = {"youtube_url": "https://youtu.be/ZYXwvu98765?t=5", "camera_angle": "골대 뒤", "quality_score": 1440, "uploader_name": "W1업로더"}
+        r = client.post(url, json=body, headers=self.admin)
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        row = self._rows("SELECT youtube_url, youtube_id, quality_score FROM game_videos WHERE game_id = ?", (self.g_ok,))[0]
+        self.assertEqual(row, {"youtube_url": "https://www.youtube.com/watch?v=ZYXwvu98765", "youtube_id": "ZYXwvu98765", "quality_score": 1440})
+        self.assertEqual(client.post("/api/games/987654321/videos", json={"youtube_url": self.CANON}, headers=self.admin).status_code, 400)
+        self.assertEqual(client.post(url, json={"youtube_url": self.CANON}).status_code, 401)   # 비로그인 차단 유지
+        vids = self.get_json(f"/api/games/{self.g_ok}")["videos"]
+        self.assertEqual([(v["youtube_id"], v["youtube_url"]) for v in vids], [("ZYXwvu98765", "https://www.youtube.com/watch?v=ZYXwvu98765")])
+        self.assertNotIn("uploader_name", vids[0])                                   # 등록자 이름은 공개 응답에 싣지 않는다
+        self.assertNotIn("W1업로더", json.dumps(vids, ensure_ascii=False))
+
+    def test_polluted_rows_are_sanitized_in_public_responses(self):
+        d = self.get_json(f"/api/games/{self.g_js}")
+        self.assertEqual((d["game"]["youtube_url"], d["game"]["youtube_id"]), ("", ""))
+        self.assertEqual([(v["youtube_url"], v["youtube_id"]) for v in d["videos"]], [("", ""), ("", "")])
+        d2 = self.get_json(f"/api/games/{self.g_attr}")
+        self.assertEqual((d2["game"]["youtube_url"], d2["game"]["youtube_id"]), (self.CANON, self.GOOD_ID))
+        self.assertEqual([(v["youtube_url"], v["youtube_id"]) for v in d2["videos"]], [(self.CANON, self.GOOD_ID)])
+        self.assertEqual(self.get_json(f"/api/games/{self.g_ok}")["game"]["youtube_url"], "https://youtu.be/" + self.GOOD_ID)
+        games = {g["id"]: g for g in self.get_json("/api/games", query="W1 오염컵", limit=50)["games"]}
+        self.assertEqual((games[self.g_js]["youtube_url"], games[self.g_js]["youtube_id"]), ("", ""))
+        self.assertEqual(games[self.g_attr]["youtube_url"], self.CANON)
+        rows = {g["id"]: g for g in self.get_json("/api/teams/profile", team=self.ta)["recent_games"]}
+        self.assertEqual((rows[self.g_js]["youtube_url"], rows[self.g_js]["youtube_id"], rows[self.g_js]["has_video"]), ("", "", False))
+        self.assertEqual((rows[self.g_attr]["youtube_url"], rows[self.g_attr]["has_video"]), (self.CANON, True))
+        texts = {
+            "game detail": client.get(f"/api/games/{self.g_js}").text + client.get(f"/api/games/{self.g_attr}").text,
+            "games list": client.get("/api/games", params={"query": "W1 오염컵", "limit": 50}).text,
+            "overview": client.get("/api/overview").text,
+            "bracket": client.get("/api/tournaments/bracket", params={"tournament": "W1 오염컵"}).text,
+            "team profile": client.get("/api/teams/profile", params={"team": self.ta}).text,
+            "team h2h": client.get("/api/teams/h2h", params={"team_a": self.ta, "team_b": self.tb}).text,
+            "player detail": client.get(f"/api/players/{self.pid}", params={"lite": 1, "fresh": 1}).text,
+            "player detail (legacy)": client.get(f"/api/players/{self.pid}", params={"fresh": 1}).text,
+            "player detail (game)": client.get(f"/api/players/{self.pid}", params={"game_id": self.g_js, "lite": 1, "fresh": 1}).text,
+        }
+        for where, text in texts.items():
+            low = text.lower()
+            self.assertGreater(len(low), 50, where)
+            for frag in self.DANGEROUS:
+                self.assertNotIn(frag, low, f"{where}: {frag}")
+        home = client.get("/", params={"game_id": self.g_js}).text + client.get("/", params={"player_id": self.pid}).text
+        for frag in ("evil.example", "alert(document.cookie)", "<svg onload", "onmouseover="):
+            self.assertNotIn(frag, home)
+
+    def test_frontend_builds_links_from_validated_ids_only(self):
+        js = self._read("app.js")
+        self.assertIn("const HS_YT_ID_RE = /^[0-9A-Za-z_-]{11}$/;", js)
+        self.assertIn("if (!HS_YT_ID_RE.test(id)) return '';", self._js_fn(js, "function hsYtWatchUrl("))
+        self.assertIsNone(re.search(r'href="\$\{[^}"]*youtube_url', js), "서버가 준 주소를 그대로 href 에 넣으면 안 된다")
+        self.assertIsNone(re.search(r'(?:href|src)="\$\{\s*(?:g|v|ev|row|game)\.youtube_', js))
+        hrefs = re.findall(r'href="\$\{([^}]*(?:yt|Yt)[^}]*)\}"', js)
+        self.assertGreaterEqual(len(hrefs), 3)
+        for expr in hrefs:
+            self.assertTrue(expr.strip().startswith("esc("), expr)                   # 유튜브 링크는 모두 esc() 를 거친다
+        start = js.index("const ytCell = (g) => {")
+        cell = js[start:js.index("\n  };\n", start)]
+        self.assertIn("esc(hsYtWatchUrl(g.youtube_id, st))", cell)
+        self.assertNotIn("youtube_url", cell)
+
+
+class TestW1PublicPayloadPrivacy(W1Base):
+    """⑤ 공개 API 에서 내부 메모(scoresheet_memo)·등록자·서버 파일 경로·영상 업로더 이름이 나가지 않는다."""
+
+    PREFIX = "W1비공개 "
+    CATN = "W1 비공개검증"
+    SECRETS = ("내부메모-010-9999-8888", "등록자홍길동", "w1_secret_sheet", "업로더김철수", "direct_w1")
+    BANNED_KEYS = ("scoresheet_memo", "scoresheet_path", "submitted_by", "uploader_name")
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.ta, cls.tb = cls.PREFIX + "가", cls.PREFIX + "나"
+        cls._add_team(cls.ta, cls.CATN)
+        cls._add_team(cls.tb, cls.CATN)
+        cls.pid = cls._add_player(cls.ta, 31, "비공개검증선수", 1, cls.CATN)
+        cls.sheet = os.path.join(_TMP_DIR, "w1_secret_sheet.pdf")
+        with open(cls.sheet, "wb") as f:
+            f.write(b"%PDF-1.4 w1")
+        cls.gid = cls._add_game(
+            "W1 비공개컵", "2026-11-01", cls.CATN, cls.ta, cls.tb, yt_url="https://youtu.be/dQw4w9WgXcQ", yt_id="dQw4w9WgXcQ",
+            scoresheet_memo="[직접촬영영상:direct_w1.mp4] 내부메모-010-9999-8888", submitted_by="등록자홍길동", scoresheet_path=cls.sheet)
+        cls.gid2 = cls._add_game(
+            "W1 비공개컵", "2026-11-02", cls.CATN, cls.ta, cls.tb, scoresheet_memo="내부메모-010-9999-8888", submitted_by="등록자홍길동",
+            scoresheet_path=os.path.join(_TMP_DIR, "w1_secret_sheet_missing.pdf"))
+        for gid in (cls.gid, cls.gid2):
+            cls._add_events(gid, cls.pid, "2점", 3, ts=50)
+        cls._exec(
+            "INSERT INTO game_videos (game_id, youtube_url, youtube_id, camera_angle, quality_score, time_offset_sec, is_primary,"
+            " source_type, uploader_name, created_at) VALUES (?, 'https://youtu.be/dQw4w9WgXcQ', 'dQw4w9WgXcQ', '중앙 풀코트', 1080, 0, 1,"
+            " '유튜브링크', '업로더김철수', '2026-12-25 09:00:00')", (cls.gid,))
+        web_server._cache_clear()
+
+    def test_internal_fields_never_leave_the_server(self):
+        texts = {
+            "game detail": client.get(f"/api/games/{self.gid}").text,
+            "game detail (no file)": client.get(f"/api/games/{self.gid2}").text,
+            "games list": client.get("/api/games", params={"query": "W1 비공개컵", "limit": 50}).text,
+            "overview": client.get("/api/overview").text,
+            "bracket": client.get("/api/tournaments/bracket", params={"tournament": "W1 비공개컵"}).text,
+            "team profile": client.get("/api/teams/profile", params={"team": self.ta}).text,
+            "team h2h": client.get("/api/teams/h2h", params={"team_a": self.ta, "team_b": self.tb}).text,
+            "player detail": client.get(f"/api/players/{self.pid}", params={"lite": 1, "fresh": 1}).text,
+            "player detail (legacy)": client.get(f"/api/players/{self.pid}", params={"fresh": 1}).text,
+            "home html": client.get("/", params={"game_id": self.gid}).text,
+        }
+        for where, text in texts.items():
+            self.assertGreater(len(text), 50, where)
+            if where != "home html":      # 홈 HTML 에는 영상 등록 폼의 입력 이름이 원래 있다 → 아래 값 누출 검사만 한다
+                for key in self.BANNED_KEYS:
+                    self.assertNotIn(f'"{key}"', text, f"{where}: {key}")
+            for secret in self.SECRETS:
+                self.assertNotIn(secret, text, f"{where}: {secret}")
+        self.assertIn("W1 비공개컵", texts["games list"])                            # 검증 대상 경기가 실제로 응답에 들어 있다
+        self.assertIn("W1 비공개컵", texts["game detail"])
+
+    def test_game_payload_is_a_whitelist(self):
+        d = self.get_json(f"/api/games/{self.gid}")
+        self.assertLessEqual(set(d["game"]), set(web_server._PUBLIC_GAME_FIELDS))
+        self.assertNotIn("created_at", d["game"])
+        self.assertIs(d["game"]["has_scoresheet_file"], True)                        # 첨부 여부는 참/거짓으로만 알린다
+        self.assertIs(self.get_json(f"/api/games/{self.gid2}")["game"]["has_scoresheet_file"], False)
+        self.assertEqual(len(d["videos"]), 1)
+        self.assertLessEqual(set(d["videos"][0]), set(web_server._PUBLIC_VIDEO_FIELDS))
+        listed = [g for g in self.get_json("/api/games", query="W1 비공개컵", limit=50)["games"]]
+        self.assertEqual(len(listed), 2)
+        for g in listed + [g for g in web_server._get_all_games_base() if g["id"] in (self.gid, self.gid2)]:
+            for key in self.BANNED_KEYS + ("created_at",):
+                self.assertNotIn(key, g)
+        # DB 원본은 그대로 보존된다(관리·정정용) — 응답 경계에서만 뺀다
+        raw = self._rows("SELECT scoresheet_memo, submitted_by FROM games WHERE id = ?", (self.gid,))[0]
+        self.assertEqual(raw["submitted_by"], "등록자홍길동")
+        self.assertIn("내부메모", raw["scoresheet_memo"])
+
+    def test_frontend_no_longer_renders_the_memo(self):
+        js = self._read("app.js")
+        self.assertNotIn("g.scoresheet_memo", js)
+        self.assertNotIn("submitted_by}", js)
+        self.assertIn("g.has_scoresheet_file", js)
+
+
+class TestW1NotFoundAndErrors(W1Base):
+    """④ 없는 경기·선수 → 404 JSON(500 아님), 화면은 안내 + 홈으로 돌아가기 · 초기 로딩 실패 → 다시 시도."""
+
+    def test_missing_or_out_of_range_ids_return_404(self):
+        cases = [(f"/api/games/{n}", "경기를 찾을 수 없습니다.") for n in (987654321, 2147483648, 99999999999999999999, 0, -1)]
+        cases += [(f"/api/players/{n}", "선수를 찾을 수 없습니다.") for n in (987654321, 2147483648, 99999999999999999999, 0, -1)]
+        for path, msg in cases:
+            r = client.get(path)
+            self.assertEqual(r.status_code, 404, path)
+            self.assertEqual(r.json()["detail"], msg, path)
+            self.assertIn("application/json", r.headers["content-type"])
+        self.assertEqual(client.get("/api/games/abc").status_code, 422)
+        self.assertEqual(client.get("/api/games/99999999999999999999/scoresheet/file").status_code, 404)
+        # 선수 상세의 game_id 가 범위 밖이면 필터 없이 연다(오류 아님)
+        r = client.get(f"/api/players/{IDS['scorer']}", params={"game_id": 99999999999999999999, "lite": 1})
+        self.assertEqual(r.status_code, 200)
+
+    def test_base_security_headers_everywhere(self):
+        for path in ("/", "/api/games", "/api/overview", "/api/games/987654321", "/account-deletion", "/privacy",
+                     "/.well-known/assetlinks.json", "/manifest.json"):
+            r = client.get(path)
+            self.assertEqual(r.headers.get("x-content-type-options"), "nosniff", path)
+            self.assertTrue(r.headers.get("referrer-policy"), path)
+            self.assertIn(r.headers.get("x-frame-options"), ("SAMEORIGIN", "DENY"), path)
+
+    def test_frontend_error_and_retry_ui(self):
+        js = self._read("app.js")
+        nf = self._js_fn(js, "function renderGameLoadError(")
+        for needle in ("경기를 찾을 수 없습니다", "홈으로 돌아가기", 'data-hs-act="goHome"', 'data-hs-act="gameRetry"', "다시 시도",
+                       "[400, 404, 410, 422].includes(err.status)"):
+            self.assertIn(needle, nf)
+        home = self._js_fn(js, "function showHomeLoadError(")
+        for needle in ("기록을 불러오지 못했습니다", 'data-hs-act="homeRetry"', "다시 시도", "로딩 중", "role', 'alert'"):
+            self.assertIn(needle, home)
+        load = self._js_fn(js, "function loadHomeData(")
+        self.assertIn("Promise.allSettled([loadHomeOverview(), loadGames()])", load)
+        self.assertIn("showHomeLoadError(failed.reason)", load)
+        api = self._js_fn(js, "async function apiGet(")
+        for needle in ("err.network = true", "r.status === 429 && retried !== true", "throw hsApiError(r.status, detail)",
+                       "return hsNormalizeApi(await r.json());"):
+            self.assertIn(needle, api)
+        init = self._js_fn(js, "async function initApp(")
+        self.assertIn("showGameNotFound()", init)
+        self.assertLess(init.index("const homePromise = loadHomeData();"), init.index("await homePromise;"))
+        reload_fn = self._js_fn(js, "async function reloadCurrentGame(")
+        self.assertIn("renderGameLoadError(", reload_fn)
+        # 안내 화면에서는 요약 복사·정렬 도구를 숨기고, 경기를 정상적으로 그리면 다시 보인다
+        self.assertIn("classList.add('gd-error')", nf)
+        self.assertIn("classList.remove('gd-error')", reload_fn)
+        self.assertIn("#game-detail-stage.gd-error .sec-head > div:last-child { display: none !important; }", self._read("styles.css"))
+        # 안내 화면 뒤에 다른 경기를 열면 지난 '찾을 수 없습니다' 안내 대신 불러오는 중 표시로 바꾼 뒤 불러온다
+        open_fn = self._js_fn(js, "async function openGameDetail(")
+        self.assertIn("if (stage.classList.contains('gd-error')) showGameLoading();", open_fn)
+        self.assertLess(open_fn.index("showGameLoading();"), open_fn.index("await reloadCurrentGame(seq);"))
+        loading_fn = self._js_fn(js, "function showGameLoading(")
+        # 표시를 바꾸면 '그려진 경기 데이터'도 비운다 → 응답이 버려져도 다음에 돌아올 때 새로 불러온다(표시가 멈춰 남지 않는다)
+        self.assertIn("STATE.currentGameData = null;", loading_fn)
+        self.assertIn("classList.add('gd-error')", loading_fn)
+        self.assertIn("경기 기록을 불러오는 중…", loading_fn)
+        # 선수 화면에서 경기 상세로 돌아올 때, 그려진 내용이 그 경기가 아니면 새로 불러온다(다른 경기 내용·멈춘 표시가 남지 않게)
+        cur_fn = self._js_fn(js, "function gameStageIsCurrent(")
+        self.assertIn("String(d.game.id) === String(STATE.currentGameId)", cur_fn)
+        self.assertIn("if (!gameStageIsCurrent()) { showGameLoading(); reloadCurrentGame(STATE._navSeq); }",
+                      self._js_fn(js, "function goBackFromPlayer("))
+        # 늦게 도착한 응답(이전 경기 · 이전 정렬 · 늦은 실패 안내)은 지금 화면에 반영하지 않는다 → 마지막 요청 · 현재 경기만 그린다
+        self.assertIn("_gameReqNo: 0,", js)
+        self.assertIn("const gameId = STATE.currentGameId;", reload_fn)
+        self.assertIn("const reqNo = ++STATE._gameReqNo;", reload_fn)
+        self.assertIn("reqNo !== STATE._gameReqNo || String(gameId) !== String(STATE.currentGameId)", reload_fn)
+        self.assertIn("apiGet(`/api/games/${gameId}?sort_by=", reload_fn)
+        self.assertEqual(reload_fn.count("if (isStale()) return;"), 2)
+        self.assertLess(reload_fn.index("if (isStale()) return;"), reload_fn.index("renderGameLoadError(err);"))
+        self.assertLess(reload_fn.rindex("if (isStale()) return;"), reload_fn.index("STATE.currentGameData = data;"))
+        for act in ("homeRetry: el => retryHomeLoad(el)", "gameRetry: () => reloadCurrentGame()", "goHome: () => goHomeFromError()"):
+            self.assertIn(act, js)
+        self.assertIn("window.addEventListener('unhandledrejection'", js)
+        self.assertIn(".hs-error-box", self._read("styles.css"))
+
+    def test_home_reload_is_repeatable_and_go_home_cleans_url(self):
+        """브라우저 실측으로 찾은 2건.
+        ① 개요는 성공하고 경기 목록만 실패했을 때 '다시 시도'가 복구되지 않았다
+           (첫 실행이 #ticker-count 요소를 지워, 두 번째 실행이 TypeError 로 죽고 안내 상자가 계속 남았다)
+        ② '홈으로 돌아가기' 뒤에도 주소에 없는 경기 번호(?game_id=)가 남아 새로고침하면 다시 안내 화면이 떴다."""
+        js = self._read("app.js")
+        ov = self._js_fn(js, "async function loadHomeOverview(")
+        self.assertNotIn("document.getElementById('ticker-count').textContent", ov)     # 없는 요소에 바로 쓰지 않는다
+        self.assertIn("if (tickerCount) tickerCount.textContent", ov)
+        self.assertIn('<span id="ticker-count">${ov.kpi.games}경기</span>', ov)          # 다시 그려도 id 유지
+        self.assertIn("if (prev && Array.from(el.options).some(o => o.value === prev)) el.value = prev;", ov)   # 고른 필터 값 유지
+        self.assertIn('id="ticker-count"', self._read("index.html"))
+        home = self._js_fn(js, "function goHomeFromError(")
+        self.assertIn("u.searchParams.delete('game_id')", home)
+        self.assertIn("history.replaceState(history.state, '', u.pathname + u.search + u.hash)", home)
+        self.assertLess(home.index("switchView('games')"), home.index("history.replaceState("))
+
+
+class TestW1FrontendAssets(W1Base):
+    """③⑥ 글꼴 경량화(4.6MB → 동적 서브셋) · 상단바 잘림 방지 · 앱 안 설치 배너 차단 · 캐시 버전."""
+
+    VERSION = "20261225w1"
+    FONT_RE = r"https://cdn\.jsdelivr\.net/gh/orioncactus/pretendard@v1\.3\.9/dist/web/(?:variable/pretendardvariable|static/pretendard)-dynamic-subset\.min\.css"
+    PAGES = ("auth.html", "privacy.html", "terms.html", "request_removal.html", "account_deletion.html")
+
+    def _font_tags(self, html):
+        return re.findall(r"<link[^>]+pretendard[^>]*>", html, re.I)
+
+    def test_cache_version_w1(self):
+        html = self._read("index.html")
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {self.VERSION})
+        home = client.get("/").text
+        self.assertIn(f"app.js?v={self.VERSION}", home)
+        self.assertIn(f"styles.css?v={self.VERSION}", home)
+        import verify_live_deploy
+        self.assertEqual(verify_live_deploy.DEFAULT_VERSION, self.VERSION)
+        for name in self.PAGES:
+            self.assertIn(f"/static/pages.css?v={self.VERSION}", self._read(name), name)
+        self.assertEqual(client.get("/static/app.js").text, self._read("app.js"))
+
+    def test_index_uses_dynamic_subset_font(self):
+        html = self._read("index.html")
+        tags = self._font_tags(html)
+        self.assertEqual(len(tags), 1, tags)
+        self.assertRegex(tags[0], self.FONT_RE)
+        self.assertRegex(tags[0], r'integrity="sha384-[A-Za-z0-9+/=]{64}"')
+        self.assertIn('crossorigin="anonymous"', tags[0])
+        self.assertNotRegex(html, r"pretendard(?:variable)?\.(?:min\.)?css")            # 4.6MB 전체 글꼴 스타일시트는 쓰지 않는다
+        self.assertRegex(client.get("/").text, self.FONT_RE)
+        css = self._read("styles.css")
+        self.assertIn("font-family: 'Pretendard Variable', 'Pretendard', -apple-system", css)
+        self.assertNotIn("@import", css)
+
+    def test_standalone_pages_share_the_font_without_inline_handlers(self):
+        for name in self.PAGES:
+            html = self._read(name)
+            tags = self._font_tags(html)
+            self.assertEqual(len(tags), 1, name)
+            self.assertRegex(tags[0], self.FONT_RE, name)
+            self.assertRegex(tags[0], r'integrity="sha384-[A-Za-z0-9+/=]{64}"', name)
+            self.assertNotIn("onload", tags[0], name)                                 # script-src 'self' 에서는 인라인 핸들러가 돌지 않는다
+            self.assertLess(html.index("<body"), html.index(tags[0]), name)           # 본문 뒤에 두어 첫 화면을 막지 않는다
+            self.assertEqual(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html), [], name)
+            self.assertIsNone(re.search(r"\son[a-z]+\s*=", html), name)
+        self.assertEqual(self._font_tags(self._read("admin.html")), [])               # 관리자 페이지는 외부 요청 0 유지
+        for path in ("/login", "/signup", "/privacy", "/terms", "/request-removal", "/account-deletion"):
+            csp = client.get(path).headers.get("content-security-policy", "")
+            self.assertIn("style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;", csp, path)
+            self.assertIn("font-src 'self' https://cdn.jsdelivr.net;", csp, path)
+            self.assertIn("script-src 'self';", csp, path)
+            self.assertIn("connect-src 'self';", csp, path)
+        self.assertNotIn("jsdelivr", client.get("/admin").headers.get("content-security-policy", ""))
+        pages_css = self._read("pages.css")
+        self.assertIn("font-family: 'Pretendard Variable', 'Pretendard', -apple-system", pages_css)
+        self.assertIn(".btn-danger", pages_css)
+
+    def test_topbar_cannot_clip_the_upload_button(self):
+        css = self._read("styles.css")
+        for rule in (".brand, .top-actions { flex: 0 0 auto; }", ".nav-links { flex: 1 1 auto; min-width: 0; overflow-x: auto;",
+                     ".top-upload-btn .tu-short { display: none; }", "html.hs-nav-tight .nav-links .nav-fold-b { display: none; }",
+                     "@media (max-width: 1279px) {", "@media (max-width: 1099px) {", ".top-upload-btn .tu-short { display: inline; }"):
+            self.assertIn(rule, css)
+        html = self._read("index.html")
+        for needle in ('class="tu-long"', 'class="tu-short"', 'id="nav-more-btn"', "nav-fold-a", "nav-fold-b", "top-upload-btn"):
+            self.assertIn(needle, html)
+        self.assertIn('aria-label="영상 등록">+<span class="tu-long"> 영상 등록</span><span class="tu-short"> 등록</span></button>', html)
+        js = self._read("app.js")
+        fit = self._js_fn(js, "function hsFitTopbar(")
+        for needle in ("hs-nav-tight", "scrollWidth", "clientWidth"):
+            self.assertIn(needle, fit)
+        self.assertIn("window.addEventListener('resize', hsFitTopbarSoon", js)
+
+    def test_narrow_screens_cannot_overflow_sideways(self):
+        css = self._read("styles.css")
+        sf = css[css.index(".sf-btn {"):css.index("}", css.index(".sf-btn {"))]
+        for needle in ("min-width: 0", "white-space: normal", "overflow-wrap: anywhere"):
+            self.assertIn(needle, sf)
+        self.assertIn(".stat-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }", css)
+        box = css[css.index(".modal-box {"):css.index("}", css.index(".modal-box {"))]
+        self.assertIn("max-height: calc(100dvh - 32px)", box)
+        self.assertIn("overflow-y: auto", box)
+        # 375px 실측으로 찾은 실제 원인 ①: 화면낭독용 표는 width:1px 을 무시한다 → 반드시 잘라 주는 상자 안에 둔다
+        js = self._read("app.js")
+        self.assertGreaterEqual(js.count('<table class="sr-only">'), 1)
+        self.assertEqual(js.count('<table class="sr-only">'), js.count('<div class="sr-only"><table class="sr-only">'))
+        self.assertIn("</table></div>`;", self._js_fn(js, "function renderPlayerTrendChart("))
+        sr = css[css.index(".sr-only {"):css.index("}", css.index(".sr-only {"))]
+        for needle in ("position: absolute", "width: 1px", "height: 1px", "overflow: hidden"):
+            self.assertIn(needle, sr)
+        self.assertIn(".sr-only > table.sr-only { position: static; margin: 0; }", css)
+        self.assertIn(":not(.sr-only) > table.sr-only { display: block; }", css)      # 상자 없이 쓴 표도 페이지를 밀지 못한다
+        # 실제 원인 ②: 추천 선수 칩 · 샷 차트/레이더 검색 결과 칩은 한 줄로 버티지 않고 줄바꿈한다(글자가 화면 밖으로 나가 잘렸다)
+        self.assertIn('<button class="chip chip-wrap"', js)
+        head = ".chip.chip-wrap, #rsc-results .chip, #radar-search-results .chip {"
+        chip = css[css.index(head):css.index("}", css.index(head))]
+        for needle in ("height: auto", "min-width: 0", "max-width: 100%", "flex-shrink: 1", "white-space: normal"):
+            self.assertIn(needle, chip)
+        html = self._read("index.html")
+        for box in ('id="rsc-results"', 'id="radar-search-results"'):
+            self.assertIn(box, html)
+        # 실제 원인 ③: 입력 칸 라벨은 모바일에서 줄바꿈(영상 등록 화면 라벨 끝이 잘렸다)
+        self.assertRegex(css, r"@media \(max-width: 640px\) \{\s*\.field label \{ white-space: normal;")
+        # 실제 원인 ④: 최소 폭이 고정된 격자는 화면이 더 좁으면 화면 폭에 맞춘다(320px 에서 대회 모집·찜 목록 카드가 잘렸다)
+        self.assertIn("grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))", html)
+        self.assertIn(".fav-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 8px; }", css)
+        self.assertNotRegex(html + css, r"auto-fill,\s*minmax\((?:2[2-9]\d|[3-9]\d\d)px")      # 220px 넘는 고정 최소 폭 격자 금지
+
+    def test_native_app_never_shows_web_install_prompts(self):
+        js = self._read("app.js")
+        native = self._js_fn(js, "function hsIsNativeApp(")
+        for needle in ("window.Capacitor", "cap.isNativePlatform()", "window.HoopStatNative", "HoopStatApp", "navigator.userAgent"):
+            self.assertIn(needle, native)
+        banner = self._js_fn(js, "function initIosA2hsBanner(")
+        guard = "if (hsIsNativeApp()) { box.hidden = true; return; }"
+        self.assertIn(guard, banner)
+        self.assertLess(banner.index(guard), banner.index("if (!hsIsIosDevice() || hsIsStandalone() || hsIosA2hsHidden())"))
+        self.assertIn("const on = Boolean(show) && !hsIsNativeApp();", self._js_fn(js, "function hsSetInstallVisible("))
+        evt = js[js.index("window.addEventListener('beforeinstallprompt'"):]
+        self.assertLess(evt.index("if (hsIsNativeApp()) return;"), evt.index("_hsInstallEvt = e;"))
+        with open(os.path.join(ROOT, "mobile_app", "capacitor.config.ts"), encoding="utf-8") as f:
+            self.assertIn("appendUserAgent: 'HoopStatApp/", f.read())                 # 앱 웹뷰가 붙이는 표시(다음 앱 빌드부터 적용)
+
+    def test_service_worker_unchanged_for_fonts(self):
+        sw = client.get("/sw.js").text
+        self.assertNotIn("jsdelivr", sw)                                             # 다른 출처 글꼴은 서비스 워커가 건드리지 않는다
+        self.assertIn("if (url.pathname === '/') event.respondWith(hsNavigate(request, url));", sw)
+
+
+class TestW1DeployVerifierAndWarmup(W1Base):
+    """배포 검증기(verify_live_deploy.py)가 Wave 1 경로를 점검하고, 기동 예열이 느린 API 4종의 첫 요청을 채워 둔다."""
+
+    def _run(self, fetch_override=None):
+        import contextlib
+        import io
+        import verify_live_deploy as v
+
+        def fake_fetch(base, path, timeout, retries=2):
+            if fetch_override:
+                hit = fetch_override(v, path)
+                if hit is not None:
+                    return hit
+            r = client.get(path, headers=v.HEADERS)
+            return v.Resp(r.status_code, dict(r.headers.items()), r.content, 1)
+
+        buf = io.StringIO()
+        with mock.patch.object(v, "fetch", side_effect=fake_fetch), contextlib.redirect_stdout(buf):
+            code = v.run("http://testserver", v.DEFAULT_VERSION, 5.0, v._Color(False))
+        return code, buf.getvalue()
+
+    def test_verifier_checks_wave1_routes(self):
+        code, out = self._run()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        for needle in ("GET /account-deletion", "/similar", "GET /api/official-records  (서버 페이징 100건)",
+                       "GET /api/teams/directory  (경량 응답)", "GET /.well-known/assetlinks.json",
+                       "GET /.well-known/apple-app-site-association", "정적 자산 캐시 버전 20261225w1"):
+            self.assertIn(needle, out)
+
+    def test_verifier_fails_when_similar_endpoint_breaks(self):
+        def broken(v, path):
+            if path.endswith("/similar"):
+                return v.Resp(500, {"content-type": "application/json"}, b'{"detail":"Internal Server Error"}', 1)
+            return None
+
+        code, out = self._run(broken)
+        self.assertEqual(code, 1, out)
+        fail_lines = [ln for ln in out.splitlines() if "FAIL" in ln]
+        self.assertTrue(any("/similar" in ln and "HTTP 500" in ln for ln in fail_lines), out)
+
+    def test_verifier_fails_on_unpaged_official_records(self):
+        def legacy(v, path):
+            if path == "/api/official-records":
+                return v.Resp(200, {"content-type": "application/json"}, json.dumps({"records": [{"id": i} for i in range(101)]}).encode(), 1)
+            return None
+
+        code, out = self._run(legacy)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(any("official-records" in ln for ln in out.splitlines() if "FAIL" in ln), out)
+
+    def test_warmup_fills_slow_endpoints(self):
+        web_server._cache_clear()
+        self.assertEqual(web_server._warm_extra_caches(), 10)                        # 10단계 모두 성공
+        boom = AssertionError("예열 뒤에는 DB 전체 집계를 다시 돌리지 않는다")
+        with mock.patch.object(db, "get_team_rankings", side_effect=boom), \
+                mock.patch.object(db, "get_official_record_rows", side_effect=boom), \
+                mock.patch.object(db, "get_all_teams", side_effect=boom), \
+                mock.patch.object(db, "get_player_stats_summary", side_effect=boom), \
+                mock.patch.object(web_server, "_load_player_stats_map", side_effect=boom):
+            for path, params in (("/api/rankings/players", {"min_games": 5}), ("/api/rankings/players", {"period": "all"}),
+                                 ("/api/rankings/teams", None), ("/api/rankings/regions", None), ("/api/rankings/regions", {"level": "시·군·구별"}),
+                                 ("/api/teams/directory", None), ("/api/teams/directory", {"offset": 60}),
+                                 ("/api/official-records", None), ("/api/official-records", {"offset": 100, "query": "가"})):
+                r = client.get(path, params=params)
+                self.assertEqual(r.status_code, 200, (path, params, r.text[:200]))
 
 
 if __name__ == "__main__":

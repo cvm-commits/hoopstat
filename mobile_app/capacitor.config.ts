@@ -12,6 +12,10 @@ const config: CapacitorConfig = {
   appName: 'HoopStat 훕스탯',
   webDir: 'www',
   backgroundColor: '#0b1220',
+  // 웹(hoopstat.web.app)이 "앱 안에서 열렸다"는 것을 알 수 있게 웹뷰 User-Agent 끝에 표시를 붙인다.
+  // → 웹의 "📲 홈 화면에 추가" 배너 · "앱으로 설치" 버튼을 앱 안에서는 숨긴다(web_static/app.js 의 hsIsNativeApp).
+  //   1차 신호는 네이티브 브리지(window.Capacitor)이고, 이 표시는 브리지가 늦게 붙는 경우를 대비한 보조 신호다.
+  appendUserAgent: 'HoopStatApp/1.0',
   server: {
     url: 'https://hoopstat.web.app',
     errorPath: 'index.html',

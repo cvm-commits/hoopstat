@@ -28,7 +28,7 @@
 html, body {
   margin: 0; padding: 0;
   background: var(--bg); color: var(--ink);
-  font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif;
+  font-family: 'Pretendard Variable', 'Pretendard', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   letter-spacing: -0.015em;
@@ -278,8 +278,10 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   gap: 6px; margin-bottom: 14px;
 }
 .sf-btn {
-  height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface);
-  color: var(--ink-2); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  min-width: 0; min-height: 36px; height: auto; padding: 4px 6px; line-height: 1.25;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink-2); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+  white-space: normal; word-break: keep-all; overflow-wrap: anywhere;
 }
 .sf-btn:hover { border-color: var(--ink); color: var(--ink); }
 .sf-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -352,6 +354,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
 .modal-box {
   background: var(--surface); border-radius: 14px; width: 100%; max-width: 440px;
   padding: 22px; border: 1px solid var(--line); box-shadow: 0 20px 50px rgba(0,0,0,0.2);
+  max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain;
 }
 
 /* 토스트 알림 */
@@ -381,7 +384,7 @@ table.box tbody tr:hover { background: var(--surface-sub); }
   .grid-main, .studio-grid, .map-layout { grid-template-columns: 1fr; }
   .games-grid { grid-template-columns: 1fr; }
   .filter-bar, .filter-bar-3, .filter-bar-5 { grid-template-columns: repeat(2, 1fr); }
-  .stat-filter-grid { grid-template-columns: repeat(3, 1fr); }
+  .stat-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .global-search, .brand-sub { display: none; }
 }
 @media (max-width: 640px) {
@@ -1637,7 +1640,7 @@ table.box thead th {
 .fav-quick-sub { font-size: 11.5px; color: var(--ink-3); }
 .fav-group + .fav-group { margin-top: 12px; }
 .fav-group-label { font-size: 11.5px; font-weight: 800; color: var(--ink-3); margin-bottom: 6px; }
-.fav-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 8px; }
+.fav-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 8px; }
 .fav-card {
   display: flex; align-items: stretch; min-width: 0;
   background: var(--surface-sub); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
@@ -1767,7 +1770,7 @@ a.btn-ghost { display: inline-flex; align-items: center; justify-content: center
 @media (max-width: 900px) { .top-actions .top-signup-link { display: none !important; } }
 
 /* ==================== ep6: 단톡방 요약 · iOS 홈 화면 추가 배너 · 맞대결 전적 · 성장 추이 차트 ==================== */
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 .ios-a2hs {
   position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 900;
@@ -1876,3 +1879,95 @@ a.btn-ghost { display: inline-flex; align-items: center; justify-content: center
 }
 .yt-facade:hover .yt-facade-play, .yt-facade:focus-visible .yt-facade-play { background: var(--accent); transform: scale(1.06); }
 .yt-facade:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+
+/* ==================== Wave 1 (2026-12-25): 상단바 잘림 · 좁은 화면 넘침 · 회원 탈퇴 링크 ====================
+   상단바 안쪽 폭은 최대 1232px(1280 − 좌우 24px)인데 메뉴 7개 + 검색 + 버튼 3개의 자연 폭은 약 1440px 이었다.
+   그래서 1024~1536px 전 구간에서 "+ 영상 등록" 버튼이 화면 밖으로 밀려났다(1440px 에서 104px).
+   원칙: ① 오른쪽 버튼 묶음은 절대 줄어들지 않는다 ② 자리가 모자라면 메뉴가 먼저 '더보기'로 접힌다
+        ③ 그래도 모자라면 메뉴 줄이 옆으로 밀린다(버튼은 그대로 보인다). */
+.brand, .top-actions { flex: 0 0 auto; }
+.nav-links { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none; }
+.nav-links::-webkit-scrollbar { display: none; }
+.nav-links .nav-btn { flex: 0 0 auto; padding: 0 10px; }
+.top-actions .global-search { width: 160px; }
+/* '영상 · 기록지 등록'은 오른쪽 "+ 영상 등록" 버튼과 같은 화면이다 → 상단 메뉴에서는 접고 '더보기' 안에 둔다. */
+.nav-links .nav-fold-a { display: none; }
+.nav-links .nav-more-btn { display: none; }
+/* 로그인 뒤 "이름 (회원유형)" 버튼이 길어져도 묶음 폭이 늘어나지 않게 말줄임 */
+#btn-auth-top { display: inline-block; max-width: 140px; line-height: 34px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-upload-btn .tu-short { display: none; }
+/* 설치 버튼·관리자 메뉴가 나타나거나 글꼴 폭이 달라 자리가 모자랄 때(app.js hsFitTopbar 가 붙이는 표시) */
+html.hs-nav-tight .nav-links .nav-fold-b { display: none; }
+html.hs-nav-tight .nav-links .nav-more-btn { display: inline-block; }
+@media (max-width: 1279px) {
+  .nav-links .nav-fold-b { display: none; }
+  .nav-links .nav-more-btn { display: inline-block; }
+  .top-actions .pwa-install-btn { display: none !important; }   /* '더보기' 안의 설치 버튼을 쓴다 */
+}
+@media (max-width: 1220px) {
+  .nav-links .nav-btn { padding: 0 8px; font-size: 13px; }
+  .top-actions .global-search { width: 140px; }
+}
+@media (max-width: 1099px) {
+  .top-actions .top-signup-link { display: none !important; }   /* 로그인 창과 '더보기' 안에 회원가입 링크가 있다 */
+  .top-upload-btn .tu-long { display: none; }
+  .top-upload-btn .tu-short { display: inline; }
+}
+@media (max-width: 900px) {
+  .nav-links .nav-btn { padding: 0 6px; font-size: 12.5px; }
+  #btn-auth-top { max-width: 88px; }
+}
+@media (max-width: 820px) {
+  .nav-links .nav-btn { padding: 0 5px; }
+  .brand-name { font-size: 24px; }
+  .brand svg { width: 32px; height: 32px; }
+}
+@media (max-width: 768px) {
+  /* 모바일: 메뉴는 하단 탭바로 간다. 로그인 버튼만 줄어들 수 있게 해 320px 에서도 넘치지 않게 한다. */
+  .top-actions { flex: 0 1 auto; min-width: 0; }
+  .top-actions > * { flex: 0 0 auto; }
+  .top-actions > #btn-auth-top { flex: 0 1 auto; min-width: 44px; }
+}
+
+/* 좁은 화면 가로 넘침 방지(375·360·320px 실측으로 찾은 원인들)
+   ① 화면낭독용 표: <table> 은 width:1px·overflow:hidden 을 무시하고 글자 폭만큼 넓어진다(상대팀명이 길수록 더 넓다)
+      → 잘라 주는 상자(div.sr-only) 안에 넣는다(app.js 성장 추이). 표의 의미(행·열 읽기)는 그대로 남는다.
+      상자 없이 표에 직접 .sr-only 를 붙인 경우에도 페이지가 옆으로 밀리지 않게, 그런 표는 블록 상자로 바꿔 1px 로 자른다
+      (이 경우 일부 화면낭독기에서 표 탐색이 안 될 수 있다 → 표는 반드시 div.sr-only 로 감쌀 것. tests 가 감싸기를 확인한다).
+   ② 추천 선수 칩 · 샷 차트/레이더 검색 결과 칩: 팀명·선수명이 길면 한 줄로 버텨 글자가 화면 밖으로 나가 잘렸다 → 줄바꿈 허용.
+   ③ 입력 칸 라벨(.field label)은 한 줄 고정이라 좁은 화면에서 끝이 잘렸다(영상 등록의 "직접 촬영 영상 업로드 …") → 모바일에서만 줄바꿈 허용.
+   ④ 최소 폭이 고정된 격자(대회 모집 300px · 찜 목록 270px)는 320px 화면에서 카드가 잘렸다 → minmax(min(폭, 100%), 1fr).
+   참고: html·body 가 overflow-x: clip 이라 페이지가 옆으로 밀리지는 않지만, 넘친 내용은 보이지 않게 잘린다. */
+.sr-only > table.sr-only { position: static; margin: 0; }
+:not(.sr-only) > table.sr-only { display: block; }
+.chip.chip-wrap, #rsc-results .chip, #radar-search-results .chip {
+  height: auto; min-height: 32px; min-width: 0; max-width: 100%; flex-shrink: 1; padding-top: 4px; padding-bottom: 4px;
+  white-space: normal; overflow-wrap: anywhere; word-break: keep-all; text-align: left; line-height: 1.35;
+}
+@media (max-width: 640px) {
+  .field label { white-space: normal; overflow-wrap: anywhere; word-break: keep-all; }
+}
+
+/* 회원 탈퇴 진입 링크(로그인 창) */
+.auth-account-links { margin-top: 12px; text-align: center; font-size: 12.5px; }
+.auth-account-links a { color: var(--ink-3); text-decoration: underline; text-underline-offset: 3px; padding: 6px 4px; display: inline-block; }
+.auth-account-links a:hover, .auth-account-links a:focus-visible { color: #F87171; }
+
+/* 불러오기 실패 · 없는 경기 안내 상자 (다시 시도 / 홈으로 돌아가기) */
+.hs-error-box {
+  margin: 0 0 16px; padding: 18px 16px; border-radius: var(--radius);
+  background: var(--surface); border: 1px solid var(--line-strong); text-align: center;
+}
+.hs-error-box strong { display: block; font-size: 16px; font-weight: 900; color: var(--ink); margin-bottom: 6px; overflow-wrap: anywhere; }
+.hs-error-box p { margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: var(--ink-2); word-break: keep-all; }
+.hs-error-box .hs-error-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.hs-error-box .hs-error-actions button { min-height: 44px; padding: 0 18px; }
+/* 그려진 경기가 없는 화면(경기를 못 찾음 · 못 불러옴 · 새로 불러오는 중)에서는 요약 복사·정렬·미식별 포함 도구를 숨긴다(누를 대상이 없다) */
+#game-detail-stage.gd-error .sec-head > div:last-child { display: none !important; }   /* 이 묶음에는 인라인 display:flex 가 있다 */
+.season-fallback-note {
+  margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; font-size: 13px; font-weight: 700; line-height: 1.5;
+  background: var(--accent-soft); border: 1px solid rgba(232, 108, 44, 0.45); color: var(--ink); word-break: keep-all;
+}
+.season-fallback-note[hidden] { display: none; }
+.list-more-row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; font-size: 12.5px; color: var(--ink-3); }
+.list-more-row button { min-height: 40px; }

@@ -66,7 +66,10 @@ def main():
             json.dumps(t, ensure_ascii=False, separators=(",", ":")),
         ])
 
-    cur.execute("TRUNCATE TABLE player_summary_cache, team_summary_cache")
+    # W1: TRUNCATE 대신 DELETE 를 쓴다. TRUNCATE 는 테이블 전체 잠금을 잡아, 재집계가 끝날 때까지 순위 조회가 멈추고
+    #     중간에 끊기면 사이트가 빈 순위표를 본다. DELETE + COPY 는 한 트랜잭션이라 커밋 순간까지 방문자는 옛 집계를 그대로 본다.
+    cur.execute("DELETE FROM player_summary_cache")
+    cur.execute("DELETE FROM team_summary_cache")
     p_buf.seek(0)
     cur.copy_expert(
         "COPY player_summary_cache (period,player_id,category,region_sido,team_name,name_display,games_played,total_pts,ppg,reb,rpg,ast,apg,stl,spg,eff,eff_pg,payload_json) FROM STDIN WITH (FORMAT csv)",
@@ -81,6 +84,23 @@ def main():
     pg.commit()
     pg.close()
     print(f"=== Cloud SQL 사전 집계 갱신 완료: 선수 {tot_p:,d}행 · 팀 {len(t_rows):,d}행 ({round(time.time()-t0, 1)}초) ===", flush=True)
+
+
+def refresh_all() -> bool:
+    """자동 수집(auto_stats_sync.sync_all) 뒤에 불리는 재집계 진입점. 실제로 재집계를 돌렸으면 True.
+
+    안전장치 두 가지를 모두 통과해야 돈다(둘 중 하나라도 아니면 아무것도 하지 않고 False):
+      1) DATABASE_URL 환경변수가 설정돼 있다 — 로컬·테스트 실행이 main() 의 기본 접속 주소로 운영 DB에 붙지 않게 한다.
+      2) HOOPSTAT_AUTO_REFRESH_SUMMARY=1 — 웹 서버 프로세스 안에서 전체 재집계(수십 초, 메모리 수백 MB)를 돌려도 되는지는
+         운영 환경(인스턴스 메모리, 프록시 60초 제한)에 달려 있어 기본값은 꺼 둔다.
+    꺼져 있을 때는 지금까지처럼 이 스크립트를 직접 실행해 갱신한다:  python refresh_pg_summary_cache.py
+    """
+    if not os.environ.get("DATABASE_URL", "").strip():
+        return False
+    if os.environ.get("HOOPSTAT_AUTO_REFRESH_SUMMARY", "").strip() != "1":
+        return False
+    main()
+    return True
 
 
 if __name__ == "__main__":

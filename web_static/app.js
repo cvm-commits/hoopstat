@@ -22,10 +22,13 @@ const STATE = {
   prevView: 'games',
   rankSub: 'players',
   _navSeq: 0,
+  _gameReqNo: 0,          // 경기 상세 요청 번호(늦게 도착한 응답을 버리는 데 쓴다 → reloadCurrentGame)
   selectedDate: null,
   gameFormat: '전체',
   gameYear: '전체',
-  rankPeriod: String(kstYear()),
+  rankPeriod: 'current',          // W1: 기본은 '현재 시즌'(서버가 새해 초에는 직전 시즌으로 넘겨 준다)
+  rankSeasonShown: '',            // 'current' 요청에 서버가 실제로 보여 준 시즌(칩 강조·안내 문구용)
+  sideSeasonShown: '',
   allTimePlayers: [],
   calYear: kstYear(),
   calMonth: kstMonth(),
@@ -105,9 +108,16 @@ function proBadgeHtml(p) {
 async function loadSideScorers(period, btn) {
   document.querySelectorAll('#side-period-btns .chip').forEach(b => b.classList.remove('accent-active'));
   if (btn) btn.classList.add('accent-active');
-  document.getElementById('side-period-tag').textContent = periodLabel(period);
+  const isCurrent = period === 'current';
+  document.getElementById('side-period-tag').textContent = periodLabel(isCurrent ? (STATE.sideSeasonShown || String(kstYear())) : period);
   const minG = period === '30d' ? 2 : 5;
   const data = await apiGet(`/api/rankings/players?rank_mode=%ED%8F%89%EA%B7%A0&sort_by=%EB%93%9D%EC%A0%90%EC%88%9C&period=${encodeURIComponent(period)}&min_games=${minG}`);
+  if (isCurrent && data.period) {
+    // W1: '현재 시즌'은 서버가 정한 실제 집계 시즌(새해 초에는 직전 시즌)을 라벨에 쓴다
+    STATE.sideSeasonShown = String(data.period);
+    document.getElementById('side-period-tag').textContent = periodLabel(STATE.sideSeasonShown);
+    if (btn) btn.textContent = periodLabel(STATE.sideSeasonShown);
+  }
   const top = (data.players || []).slice(0, 8);
   document.getElementById('side-top-scorers').innerHTML = top.map((p, idx) => `
     <div class="leader-item" onclick="openPlayerDetail(${p.player_id})">
@@ -230,10 +240,67 @@ function hsHandleAuthRequired(detail) {
 function hsCanWrite() {
   return Boolean(STATE.adminPin || (STATE.user && localStorage.getItem('hs_auth_token')));
 }
-async function apiGet(url) {
-  const r = await fetch(url, { headers: hsHeaders(url) });
-  if (!r.ok) throw new Error(await r.text());
+/* W1: 실패한 응답은 status·안내 문구를 가진 오류로 던진다(화면에 JSON 원문이 그대로 나오지 않게).
+   - 서버가 준 detail 문자열이 있으면 그것을, 없으면 상태 코드별 고정 문구를 쓴다.
+   - 429(요청 과다)는 2초 뒤 한 번만 자동으로 다시 시도한다.
+   - 연결 자체가 실패하면 status 0 + network=true. */
+function hsApiError(status, detail) {
+  const fallback = status === 404 ? '찾을 수 없는 정보입니다.'
+    : status === 429 ? '요청이 많습니다. 잠시 후 다시 시도해 주세요.'
+    : status >= 500 ? '서버가 잠시 응답하지 않습니다. 잠시 후 다시 시도해 주세요.'
+    : '요청을 처리하지 못했습니다.';
+  const err = new Error((typeof detail === 'string' && detail.trim()) ? detail.trim().slice(0, 200) : fallback);
+  err.status = status;
+  err.hsApi = true;
+  return err;
+}
+async function apiGet(url, retried) {
+  let r;
+  try {
+    r = await fetch(url, { headers: hsHeaders(url) });
+  } catch (_) {
+    const err = new Error(navigator.onLine === false
+      ? '인터넷 연결을 확인한 뒤 다시 시도해 주세요.'
+      : '서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+    err.status = 0;
+    err.network = true;
+    err.hsApi = true;
+    throw err;
+  }
+  if (r.status === 429 && retried !== true) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    return apiGet(url, true);
+  }
+  if (!r.ok) {
+    let detail = '';
+    try {
+      const body = await r.json();
+      if (body && typeof body.detail === 'string') detail = body.detail;
+    } catch (_) { /* JSON 이 아닌 오류 응답 → 고정 문구 */ }
+    throw hsApiError(r.status, detail);
+  }
   return hsNormalizeApi(await r.json());
+}
+/* 화면 어디에서도 잡지 않은 조회 실패(탭 전환·필터 변경 등)는 조용히 멈추지 않게 토스트로 한 번 알린다(5초에 1번). */
+let _hsLastApiToast = 0;
+window.addEventListener('unhandledrejection', (e) => {
+  const err = e && e.reason;
+  if (!err || !err.hsApi) return;
+  e.preventDefault();
+  const now = Date.now();
+  if (now - _hsLastApiToast < 5000) return;
+  _hsLastApiToast = now;
+  toast(err.message || '기록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.');
+});
+
+/* W1: 영상 링크는 서버가 준 주소를 그대로 href 에 넣지 않는다.
+   영상 ID가 유튜브 형식(11자)일 때만 주소를 직접 조립하고, 아니면 빈 문자열(= 링크를 그리지 않는다). */
+const HS_YT_ID_RE = /^[0-9A-Za-z_-]{11}$/;
+function hsYtWatchUrl(ytId, startSec) {
+  const id = String(ytId || '');
+  if (!HS_YT_ID_RE.test(id)) return '';
+  const st = parseInt(startSec || 0, 10);
+  return `https://www.youtube.com/watch?v=${id}${st > 0 ? `&t=${st}s` : ''}`;
 }
 
 /* ==================== fp7: (중복백넘버) 표시 규칙 + 선수 요약 기억 ====================
@@ -445,6 +512,11 @@ const HS_ACTIONS = {
   openGame: el => openGameDetail(parseInt(el.dataset.gid, 10)),
   rankStat: el => setRankStat(el.dataset.sort || '득점순'),
   statRankGo: el => goStatRanking(el.dataset.sort || '득점순', el.dataset.cat || ''),
+  homeRetry: el => retryHomeLoad(el),
+  gameRetry: () => reloadCurrentGame(),
+  goHome: () => goHomeFromError(),
+  officialMore: () => loadOfficialRecords(true),
+  mapMore: () => loadTeamsMap(true),
 };
 document.addEventListener('click', (e) => {
   const el = e.target && e.target.closest ? e.target.closest('[data-hs-act]') : null;
@@ -607,6 +679,8 @@ function switchView(name, opts = {}) {
   document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   const moreBtn = document.getElementById('mnav-more-btn');
   if (moreBtn) moreBtn.classList.toggle('active', ['recruit', 'board', 'upload', 'admin'].includes(name));
+  const navMore = document.getElementById('nav-more-btn');      // 데스크톱 상단바 '더보기 ▾'(접힌 메뉴의 화면일 때 강조)
+  if (navMore) navMore.classList.toggle('active', ['recruit', 'board', 'upload'].includes(name));
   window.scrollTo({ top: 0, behavior: 'smooth' });
 
   if (name === 'games') {
@@ -641,21 +715,43 @@ function renderSeasonControls() {
       years.map(v => `<button class="chip ${sel === String(v) ? 'accent-active' : ''}" style="padding:4px 10px; font-size:12px;" onclick="setGameYear('${v}', this)">${v}</button>`).join('');
   }
   const sideBtns = document.getElementById('side-period-btns');
+  // W1: 첫 칩은 연도 고정이 아니라 '현재 시즌'을 요청한다. 라벨은 서버가 실제로 집계한 시즌(새해 초에는 직전 시즌).
+  const sideSeason = STATE.sideSeasonShown || cur;
   if (sideBtns) {
-    sideBtns.innerHTML = [[cur, `${cur} 시즌`], ['30d', '최근 30일'], ['all', '역대 전체']]
+    sideBtns.innerHTML = [['current', `${sideSeason} 시즌`], ['30d', '최근 30일'], ['all', '역대 전체']]
       .map(([v, lbl], i) => `<button class="chip ${i === 0 ? 'accent-active' : ''}" style="flex:1; padding:4px 6px; font-size:11.5px;" onclick="loadSideScorers('${v}', this)">${lbl}</button>`).join('');
   }
   const sideTag = document.getElementById('side-period-tag');
-  if (sideTag) sideTag.textContent = `${cur} 시즌`;
-  const rpChips = document.getElementById('rp-period-chips');
-  if (rpChips) {
-    const rp = STATE.rankPeriod || cur;
-    const items = [...years.map(v => [String(v), `${v} 시즌`]), ['30d', '최근 30일 (HOT)'], ['all', '역대 전체 (PRO 포함)']];
-    rpChips.innerHTML = items
-      .map(([v, lbl]) => `<button class="chip ${rp === v ? 'accent-active' : ''}" onclick="setRankPeriod('${v}', this)">${lbl}</button>`).join('');
-  }
+  if (sideTag) sideTag.textContent = `${sideSeason} 시즌`;
+  renderRankPeriodChips();
   const calTitle = document.getElementById('cal-month-title');
   if (calTitle) calTitle.textContent = `${STATE.calYear}년 ${STATE.calMonth}월`;
+}
+/* 선수 순위 기간 칩. 기본('current')일 때는 서버가 실제로 보여 준 시즌(응답 전에는 올해)을 강조한다. */
+function renderRankPeriodChips() {
+  const rpChips = document.getElementById('rp-period-chips');
+  if (!rpChips) return;
+  const y = kstYear();
+  const rp = (!STATE.rankPeriod || STATE.rankPeriod === 'current') ? (STATE.rankSeasonShown || String(y)) : STATE.rankPeriod;
+  const items = [...[y, y - 1, y - 2].map(v => [String(v), `${v} 시즌`]), ['30d', '최근 30일 (HOT)'], ['all', '역대 전체 (PRO 포함)']];
+  rpChips.innerHTML = items
+    .map(([v, lbl]) => `<button class="chip ${rp === v ? 'accent-active' : ''}" onclick="setRankPeriod('${v}', this)">${lbl}</button>`).join('');
+}
+/* W1: 새해 초처럼 올해 시즌 순위가 비어 서버가 직전 시즌을 대신 보여 줄 때 한 줄 안내를 띄운다. */
+function syncRankSeasonNote(requested, shown, data) {
+  if (requested === 'current' && STATE.rankSeasonShown !== shown) {
+    STATE.rankSeasonShown = shown;
+    renderRankPeriodChips();
+  }
+  const note = document.getElementById('rp-season-note');
+  if (!note) return;
+  if (requested === 'current' && data && data.fallback && data.fallback_from) {
+    note.textContent = `${data.fallback_from} 시즌 기록이 쌓이는 중 · ${shown} 시즌 순위를 보여 드립니다`;
+    note.hidden = false;
+  } else {
+    note.hidden = true;
+    note.textContent = '';
+  }
 }
 
 /* D12: 통합 검색(상단 검색창·모바일 더보기 공용) */
@@ -674,9 +770,31 @@ function runGlobalSearch(q) {
   }
 }
 
-/* D12: 모바일 하단 탭 "더보기" 시트 (대회 모집·문의 게시판·영상 등록·통합 검색·로그인) */
+/* D12: 모바일 하단 탭 "더보기" 시트 (대회 모집·문의 게시판·영상 등록·통합 검색·로그인)
+   W1: 데스크톱 상단바의 '더보기 ▾'도 같은 시트를 연다. */
 function openMobileMore() {
   openModalEl('modal-mobile-more');
+}
+/* W1: 상단바 메뉴가 자리를 넘치면(설치 버튼·관리자 메뉴가 나타남, 글꼴 폭 차이 등) '대회 모집'·'문의 · 건의'를 '더보기'로 접는다.
+   화면 폭 구간별 기본 모양은 CSS가 잡고, 여기서는 실제 폭을 재서 모자랄 때만 html.hs-nav-tight 표시를 붙인다. */
+function hsFitTopbar() {
+  const root = document.documentElement;
+  const nav = document.querySelector('.topbar .nav-links');
+  if (!nav) return;
+  root.classList.remove('hs-nav-tight');
+  if (nav.offsetParent === null) return;                 // 모바일: 메뉴 줄이 숨겨져 있다
+  if (nav.scrollWidth > nav.clientWidth + 1) root.classList.add('hs-nav-tight');
+}
+let _hsFitRaf = 0;
+function hsFitTopbarSoon() {
+  if (_hsFitRaf) return;
+  _hsFitRaf = requestAnimationFrame(() => { _hsFitRaf = 0; hsFitTopbar(); });
+}
+window.addEventListener('resize', hsFitTopbarSoon);
+window.addEventListener('load', hsFitTopbar);
+document.addEventListener('DOMContentLoaded', hsFitTopbar);
+if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+  document.fonts.ready.then(hsFitTopbar).catch(() => {});   // 웹폰트가 들어오면 글자 폭이 달라진다
 }
 function mobileMoreGo(view) {
   const el = document.getElementById('modal-mobile-more');
@@ -715,10 +833,102 @@ async function initApp() {
   renderFavQuick();
   favRefreshPlayers();
 
-  // 홈탭 초고속 로딩: /api/overview 와 /api/games 를 순차 대기가 아닌 병렬(Promise.all)로 동시 호출!
-  const gamesPromise = loadGames();
+  // 초기 히스토리 기준점 설정 전에 원본 URL 해시/쿼리 파라미터를 먼저 보존!
+  const urlParams = new URLSearchParams(window.location.search);
+  const qpPid = urlParams.get('player_id');
+  const qpGid = urlParams.get('game_id');
+  const qpTeam = (urlParams.get('team') || '').trim();
+  const qpTeamCat = (urlParams.get('category') || '').trim();
+  const hash = (window.location.hash || '').replace(/^#/, '');
+
+  // 홈탭 초고속 로딩: /api/overview 와 /api/games 를 순차 대기가 아닌 병렬로 동시 호출!
+  // W1: 둘 중 하나라도 실패하면 "로딩 중..."에서 멈추지 않고 안내 상자 + "다시 시도" 버튼을 보여 준다(loadHomeData).
+  const homePromise = loadHomeData();
+  navReplace({ view: 'games', gameId: null, playerId: null, rankSub: 'players' });
+  // W1: 공유 링크(선수·경기·팀)는 홈 데이터를 기다리지 않고, 홈 데이터가 실패해도 바로 연다.
+  if (qpPid && /^\d+$/.test(qpPid)) {
+    openPlayerDetail(parseInt(qpPid, 10));
+  } else if (qpGid && /^\d+$/.test(qpGid)) {
+    openGameDetail(parseInt(qpGid, 10));
+  } else if (qpGid) {
+    showGameNotFound();                       // ?game_id=abc 처럼 숫자가 아닌 주소
+  } else if (qpTeam) {
+    openTeamProfile(qpTeam, qpTeamCat, { fromUrl: true });
+  } else if (hash.startsWith('game/')) {
+    const gid = parseInt(hash.split('/')[1], 10);
+    if (gid) openGameDetail(gid);
+  } else if (hash.startsWith('player/')) {
+    const parts = hash.split('/');
+    const pid = parseInt(parts[1], 10);
+    const gid = parts[2] ? parseInt(parts[2], 10) : null;
+    if (pid) openPlayerDetail(pid, gid);
+  } else if (hash.startsWith('rankings')) {
+    const sub = hash.split('/')[1] || 'players';
+    switchView('rankings');
+    const rbtn = Array.from(document.querySelectorAll('#rank-subtabs .subtab-btn')).find(b => (b.getAttribute('onclick') || '').includes(`'${sub}'`));
+    if (rbtn && sub !== 'players') switchRankSub(sub, rbtn);
+  } else if (['map', 'upload', 'board', 'recruit'].includes(hash)) {
+    switchView(hash);
+  }
+  await homePromise;
+}
+
+/* W1: 홈 첫 화면 데이터(개요 + 경기 목록). 실패해도 예외를 밖으로 던지지 않고 안내 상자를 띄운다. */
+let _homeLoading = null;
+function loadHomeData() {
+  if (_homeLoading) return _homeLoading;
+  _homeLoading = (async () => {
+    const results = await Promise.allSettled([loadHomeOverview(), loadGames()]);
+    const failed = results.find(r => r.status === 'rejected');
+    if (failed) { showHomeLoadError(failed.reason); return false; }
+    clearHomeLoadError();
+    return true;
+  })().finally(() => { _homeLoading = null; });
+  return _homeLoading;
+}
+function showHomeLoadError(err) {
+  const stage = document.getElementById('games-list-stage');
+  if (!stage) return;
+  let box = document.getElementById('home-load-error');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'home-load-error';
+    box.className = 'hs-error-box';
+    box.setAttribute('role', 'alert');
+    stage.insertBefore(box, stage.firstChild);
+  }
+  const msg = navigator.onLine === false
+    ? '인터넷 연결을 확인한 뒤 다시 시도해 주세요.'
+    : ((err && err.hsApi && err.message) || '잠시 후 다시 시도해 주세요.');
+  box.innerHTML = `<strong>기록을 불러오지 못했습니다</strong>
+    <p>${esc(msg)}</p>
+    <div class="hs-error-actions"><button class="btn-primary" type="button" data-hs-act="homeRetry">다시 시도</button></div>`;
+  box.hidden = false;
+  const stuck = /로딩 중|불러오는 중/;
+  const kpi = document.getElementById('hero-kpi-line');
+  if (kpi && stuck.test(kpi.textContent)) kpi.textContent = '기록을 불러오지 못했습니다. 아래 "다시 시도"를 눌러 주세요.';
+  const tc = document.getElementById('ticker-count');
+  if (tc && stuck.test(tc.textContent)) tc.textContent = '연결 확인 필요';
+}
+function clearHomeLoadError() {
+  const box = document.getElementById('home-load-error');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+}
+function retryHomeLoad(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '다시 불러오는 중…'; }
+  return loadHomeData();
+}
+// 끊겼던 연결이 돌아오면 안내 상자가 떠 있는 동안에는 자동으로 한 번 다시 불러온다.
+window.addEventListener('online', () => {
+  const box = document.getElementById('home-load-error');
+  if (box && !box.hidden) loadHomeData();
+});
+
+/* 주의: '다시 시도'로 여러 번 불릴 수 있다 → 두 번째 실행에서도 같은 결과가 나와야 한다(요소 id 유지 · 필터 선택값 보존). */
+async function loadHomeOverview() {
   const ov = await apiGet('/api/overview');
-  document.getElementById('ticker-count').textContent = `${ov.kpi.games}경기`;
+  const tickerCount = document.getElementById('ticker-count');
+  if (tickerCount) tickerCount.textContent = `${ov.kpi.games}경기`;
   document.getElementById('hero-kpi-line').textContent =
     `등록 대회 ${ov.kpi.tournaments}개 · 전체 ${ov.kpi.games}경기 · 선수 ${ov.kpi.players.toLocaleString()}명 · 누적 기록 ${ov.kpi.events.toLocaleString()}건`;
   document.getElementById('side-teams-cnt').textContent = `전국 ${ov.kpi.teams}팀`;
@@ -727,7 +937,9 @@ async function initApp() {
   const fillOpts = (id, list) => {
     const el = document.getElementById(id);
     if (!el) return;
+    const prev = el.value;
     el.innerHTML = '<option value="전체">전체</option>' + list.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    if (prev && Array.from(el.options).some(o => o.value === prev)) el.value = prev;   // 다시 불러와도 고른 값 유지
   };
   fillOpts('g-sido', ov.filters.sidos);
   fillOpts('g-cat', ov.filters.categories);
@@ -742,7 +954,7 @@ async function initApp() {
 
   // 최상단 스코어 티커
   const ticker = document.getElementById('ticker-inner');
-  ticker.innerHTML = `<div class="ticker-label"><strong>SCORES</strong><span>${ov.kpi.games}경기</span></div>` +
+  ticker.innerHTML = `<div class="ticker-label"><strong>SCORES</strong><span id="ticker-count">${ov.kpi.games}경기</span></div>` +
     ov.ticker.map(g => {
       const isUnscored = !g.score_a && !g.score_b;
       const aW = !isUnscored && g.score_a > g.score_b, bW = !isUnscored && g.score_b > g.score_a;
@@ -760,7 +972,12 @@ async function initApp() {
 
   // 우측 사이드바 득점 리더 (새해 초 등 올해 기록이 부족하면 서버가 직전 시즌으로 폴백 → 실제 집계 시즌을 라벨에 표시)
   const topSeason = ov.season && ov.season.top_scorers_season;
-  if (topSeason) document.getElementById('side-period-tag').textContent = `${topSeason} 시즌`;
+  if (topSeason) {
+    STATE.sideSeasonShown = String(topSeason);
+    document.getElementById('side-period-tag').textContent = `${topSeason} 시즌`;
+    const firstChip = document.querySelector('#side-period-btns .chip');
+    if (firstChip) firstChip.textContent = `${topSeason} 시즌`;
+  }
   document.getElementById('side-top-scorers').innerHTML = ov.top_scorers.slice(0, 6).map((p, i) => `
     <div class="rank-item" onclick="openPlayerDetail(${p.player_id})">
       <div class="ri-left">
@@ -773,38 +990,6 @@ async function initApp() {
       <div class="ri-stat"><div class="ri-val">${p.ppg}</div><div class="ri-sub">EFF ${p.eff_pg}</div></div>
     </div>
   `).join('');
-
-  // 초기 히스토리 기준점 설정 전에 원본 URL 해시/쿼리 파라미터를 먼저 보존!
-  const urlParams = new URLSearchParams(window.location.search);
-  const qpPid = urlParams.get('player_id');
-  const qpGid = urlParams.get('game_id');
-  const qpTeam = (urlParams.get('team') || '').trim();
-  const qpTeamCat = (urlParams.get('category') || '').trim();
-  const hash = (window.location.hash || '').replace(/^#/, '');
-  navReplace({ view: 'games', gameId: null, playerId: null, rankSub: 'players' });
-  await gamesPromise;
-  if (qpPid && /^\d+$/.test(qpPid)) {
-    openPlayerDetail(parseInt(qpPid, 10));
-  } else if (qpGid && /^\d+$/.test(qpGid)) {
-    openGameDetail(parseInt(qpGid, 10));
-  } else if (qpTeam) {
-    openTeamProfile(qpTeam, qpTeamCat, { fromUrl: true });
-  } else if (hash.startsWith('game/')) {
-    const gid = parseInt(hash.split('/')[1], 10);
-    if (gid) openGameDetail(gid);
-  } else if (hash.startsWith('player/')) {
-    const parts = hash.split('/');
-    const pid = parseInt(parts[1], 10);
-    const gid = parts[2] ? parseInt(parts[2], 10) : null;
-    if (pid) openPlayerDetail(pid, gid);
-  } else if (hash.startsWith('rankings')) {
-    const sub = hash.split('/')[1] || 'players';
-    switchView('rankings');
-    const rbtn = Array.from(document.querySelectorAll('#rank-subtabs .subtab-btn')).find(b => (b.getAttribute('onclick') || '').includes(`'${sub}'`));
-    if (rbtn && sub !== 'players') switchRankSub(sub, rbtn);
-  } else if (['map', 'upload'].includes(hash)) {
-    switchView(hash);
-  }
 }
 
 /* ==================== VIEW 1: 경기 · 일정 & 달력 ==================== */
@@ -849,10 +1034,8 @@ function _renderGameCardHtml(g) {
   const colB = _teamShieldColor(g.team_b);
   const shortDate = (g.game_date || '').length >= 10 ? g.game_date.slice(5).replace('-', '.') : (g.game_date || '');
   const stSec = parseInt(g.video_start_sec || 0, 10);
-  const ytHref = g.youtube_id
-    ? (g.youtube_url || `https://www.youtube.com/watch?v=${encodeURIComponent(g.youtube_id)}${stSec > 0 ? '&t=' + stSec + 's' : ''}`)
-    : '';
-  const ytPill = g.youtube_id
+  const ytHref = hsYtWatchUrl(g.youtube_id, stSec);
+  const ytPill = ytHref
     ? `<a class="hs-yt-pill" href="${esc(ytHref)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">▶ ${stSec > 0 ? '중계 ' + _fmtYtTime(stSec) : '중계 영상'}</a>`
     : `<span class="hs-ev-pill">장면 ${g.event_count || 0}건</span>`;
 
@@ -1264,8 +1447,24 @@ async function openGameDetail(gameId, opts = {}) {
   switchView('games', { silent: true });
   if (!opts.fromPop) navPush({ view: 'games', gameId });
   document.getElementById('games-list-stage').style.display = 'none';
-  document.getElementById('game-detail-stage').style.display = 'block';
+  const stage = document.getElementById('game-detail-stage');
+  // 직전의 '경기를 찾을 수 없습니다' 안내가 새 경기를 불러오는 동안 남아 보이지 않게 한다
+  if (stage.classList.contains('gd-error')) showGameLoading();
+  stage.style.display = 'block';
   await reloadCurrentGame(seq);
+}
+/* 경기 상세 영역을 '불러오는 중' 상태로 바꾼다. 지난 안내나 다른 경기 내용이 남아 보이지 않게 하고,
+   그려진 경기가 없으니 도구 묶음도 숨긴다(gd-error = 그려진 경기가 없는 상태 → 경기를 다 그리면 reloadCurrentGame 이 뗀다). */
+function showGameLoading() {
+  STATE.currentGameData = null;   // 영역에 그려진 경기가 없다 → 응답이 버려져도 다음에 돌아올 때 gameStageIsCurrent() 가 거짓이라 새로 불러온다
+  document.getElementById('game-detail-stage').classList.add('gd-error');
+  document.getElementById('gd-breadcrumb').textContent = '';
+  document.getElementById('gd-content').innerHTML = '<div class="sec-sub" style="padding:14px 0;" role="status">경기 기록을 불러오는 중…</div>';
+}
+/* 경기 상세 영역에 지금 그려진 내용이 STATE.currentGameId 의 경기인지. 불러오는 도중에 화면을 옮기면 어긋날 수 있다. */
+function gameStageIsCurrent() {
+  const d = STATE.currentGameData;
+  return Boolean(d && d.game && String(d.game.id) === String(STATE.currentGameId));
 }
 function closeGameDetail() {
   if (STATE.gameFromTeam && STATE.currentTeam) {
@@ -1281,12 +1480,68 @@ function closeGameDetail() {
   navReplace({ view: 'games', gameId: null });
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
+/* W1: 없는 경기(삭제·병합·잘못된 주소)는 빈 화면 대신 안내 + 홈으로 돌아가기, 그 밖의 실패는 다시 시도 버튼. */
+function showGameNotFound() {
+  STATE.currentGameData = null;
+  switchView('games', { silent: true });
+  document.getElementById('games-list-stage').style.display = 'none';
+  document.getElementById('game-detail-stage').style.display = 'block';
+  renderGameLoadError({ status: 404 });
+}
+function renderGameLoadError(err) {
+  STATE.currentGameData = null;
+  const notFound = Boolean(err && [400, 404, 410, 422].includes(err.status));
+  const title = notFound ? '경기를 찾을 수 없습니다' : '경기 기록을 불러오지 못했습니다';
+  const desc = notFound
+    ? '삭제되었거나 다른 경기와 합쳐진 경기일 수 있어요. 주소를 다시 확인하거나 홈에서 경기를 찾아 주세요.'
+    : ((err && err.hsApi && err.message) || '네트워크 상태를 확인한 뒤 다시 시도해 주세요.');
+  document.getElementById('gd-breadcrumb').textContent = title;
+  document.getElementById('game-detail-stage').classList.add('gd-error');   // 경기가 없으니 요약 복사·정렬 도구는 숨긴다(styles.css)
+  document.getElementById('gd-content').innerHTML = `<div class="hs-error-box" role="alert">
+      <strong>${esc(title)}</strong>
+      <p>${esc(desc)}</p>
+      <div class="hs-error-actions">
+        ${notFound ? '' : '<button class="btn-ghost" type="button" data-hs-act="gameRetry">다시 시도</button>'}
+        <button class="btn-primary" type="button" data-hs-act="goHome">홈으로 돌아가기</button>
+      </div>
+    </div>`;
+}
+function goHomeFromError() {
+  STATE.currentGameId = null;
+  STATE.gameFromTeam = false;
+  switchView('games');
+  // 주소에 남은 경기 번호(?game_id=…)를 지운다 → 새로고침해도 다시 안내 화면으로 돌아가지 않는다
+  try {
+    const u = new URL(window.location.href);
+    if (u.searchParams.has('game_id')) {
+      u.searchParams.delete('game_id');
+      history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+    }
+  } catch (_) { /* 주소를 못 바꿔도 화면 동작에는 영향이 없다 */ }
+  const box = document.getElementById('home-load-error');
+  if (box && !box.hidden) return loadHomeData();   // 홈 데이터도 실패한 상태였다면 같이 다시 불러온다
+  return null;
+}
 async function reloadCurrentGame(reqSeq = null) {
   const sort = document.getElementById('gd-sort').value;
   const incUnk = document.getElementById('gd-inc-unk').checked;
-  const data = await apiGet(`/api/games/${STATE.currentGameId}?sort_by=${encodeURIComponent(sort)}&include_unknown=${incUnk}`);
-  if (reqSeq !== null && reqSeq !== STATE._navSeq) return;
+  const gameId = STATE.currentGameId;
+  const reqNo = ++STATE._gameReqNo;
+  /* 늦게 도착한 응답은 화면에 반영하지 않는다. ① 그 사이 다른 화면으로 옮겼거나(_navSeq) ② 같은 영역을 다시 요청했거나
+     (정렬·'다시 시도'를 연달아 누름 → 마지막 요청만 반영) ③ 다른 경기를 열었거나 닫았을 때.
+     이 확인이 없으면 이전 경기의 늦은 응답·늦은 실패 안내가 지금 보고 있는 경기를 덮는다. */
+  const isStale = () => (reqSeq !== null && reqSeq !== STATE._navSeq) || reqNo !== STATE._gameReqNo || String(gameId) !== String(STATE.currentGameId);
+  let data;
+  try {
+    data = await apiGet(`/api/games/${gameId}?sort_by=${encodeURIComponent(sort)}&include_unknown=${incUnk}`);
+  } catch (err) {
+    if (isStale()) return;
+    renderGameLoadError(err);
+    return;
+  }
+  if (isStale()) return;
   STATE.currentGameData = data;
+  document.getElementById('game-detail-stage').classList.remove('gd-error');
   const g = data.game;
   document.getElementById('gd-breadcrumb').textContent = `${g.tournament} › ${g.team_a} vs ${g.team_b}`;
   const aW = g.score_a > g.score_b, bW = g.score_b > g.score_a;
@@ -1322,14 +1577,15 @@ async function reloadCurrentGame(reqSeq = null) {
       </div>
     </div>`;
 
-  const ssHtml = (g.has_scoresheet_file || g.scoresheet_memo) ? `
+  // W1: 등록자가 적은 내부 메모는 공개 화면에 싣지 않는다(서버 응답에서도 빠졌다). 첨부 파일 링크만 보여 준다.
+  const ssHtml = g.has_scoresheet_file ? `
     <div class="card" style="background:var(--accent-soft); border-color:#FDD4C6;">
-      <div class="sec-head" style="margin-bottom:6px;">
+      <div class="sec-head" style="margin-bottom:0;">
         <strong>첨부된 공식 기록지</strong>
-        ${g.has_scoresheet_file ? `<a class="btn-dark btn-sm" href="/api/games/${g.id}/scoresheet/file" target="_blank">기록지 파일 열기/다운로드</a>` : ''}
+        <a class="btn-dark btn-sm" href="/api/games/${Number(g.id)}/scoresheet/file" target="_blank" rel="noopener">기록지 파일 열기/다운로드</a>
       </div>
-      ${g.scoresheet_memo ? `<div style="font-size:13px;">${esc(g.scoresheet_memo)}</div>` : ''}
     </div>` : '';
+  const ytOrigin = hsYtWatchUrl(g.youtube_id, g.video_start_sec);
 
   document.getElementById('gd-content').innerHTML = `
     <div class="card">
@@ -1337,7 +1593,7 @@ async function reloadCurrentGame(reqSeq = null) {
         <span>${esc(g.game_date)} · ${esc(g.tournament)} · ${esc(g.host_region || '')}</span>
         <div style="display:flex; gap:6px; align-items:center;">
           <span class="${catTagClass(g.category)}">${esc(g.category)}</span>
-          <a class="btn-ghost btn-sm" href="${esc(g.youtube_url)}" target="_blank">유튜브 원본 ↗</a>
+          ${ytOrigin ? `<a class="btn-ghost btn-sm" href="${esc(ytOrigin)}" target="_blank" rel="noopener">유튜브 원본 ↗</a>` : ''}
         </div>
       </div>
       <div class="sb-row ${aW ? 'win' : 'lose'}"><span class="sb-team">${teamLinkHtml(g.team_a, g.category)}</span><span class="sb-score">${g.score_a}</span></div>
@@ -1434,12 +1690,12 @@ async function loadQaShowcase(forceShuffle = false) {
       const { label, list } = pickFor(cat);
       if (!list.length) return '';
       return `<div style="background:rgba(232,108,44,0.10); border:1px solid rgba(232,108,44,0.35); border-radius:10px; padding:8px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; min-width:0; max-width:100%;">
           <span style="background:#E86C2C; color:#08090C; font-size:11px; font-weight:900; padding:2px 7px; border-radius:6px; white-space:nowrap;">추천 선수</span>
           <span style="font-size:12px; font-weight:800; color:#FDBA74; white-space:nowrap;">${esc(label)}</span>
           ${list.map(p => {
             const act = mode === 'shot' ? `selectShotPlayer(${p.player_id})` : `openPlayerDetail(${p.player_id})`;
-            return `<button class="chip" style="background:#161920; border-color:rgba(232,108,44,0.45); color:#F4F5F7; font-size:12px; padding:3px 9px;" onclick="${act}">
+            return `<button class="chip chip-wrap" style="background:#161920; border-color:rgba(232,108,44,0.45); color:#F4F5F7; font-size:12px; padding:3px 9px;" onclick="${act}">
               ${cat === '전체' ? `<span style="color:#FB923C;font-weight:800;">[${esc(p.category)}]</span> ` : ''}${esc(p.team_name)} #${esc(p.jersey_no)} <strong>${esc(p.name_display)}</strong>
               <span style="color:#9EA5B0; font-size:11px;">(샷 ${p.shot_loc_cnt} · 영상 ${p.vid_ev_cnt})</span>
             </button>`;
@@ -1515,13 +1771,16 @@ async function loadPlayerRankings(append = false) {
   const cat = document.getElementById('rp-cat').value;
   const sido = document.getElementById('rp-sido').value;
   const query = document.getElementById('rp-query').value.trim();
-  const period = STATE.rankPeriod || String(kstYear());
+  const reqPeriod = STATE.rankPeriod || 'current';
   const selMinG = parseInt(document.getElementById('rp-min-games')?.value || '5', 10);
   // 이름·팀 직접 검색 시에는 1경기 선수도 찾을 수 있도록 자동 완화 (잠정 배지 표기)
-  const minGames = query ? 1 : (period === '30d' ? Math.min(selMinG, 2) : selMinG);
+  const minGames = query ? 1 : (reqPeriod === '30d' ? Math.min(selMinG, 2) : selMinG);
   const limit = 30;
   const offset = append ? (STATE.allRankedPlayers || []).length : 0;
-  const data = await apiGet(`/api/rankings/players?rank_mode=${encodeURIComponent(mode)}&sort_by=${encodeURIComponent(sort)}&category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&period=${encodeURIComponent(period)}&min_games=${minGames}&query=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}`);
+  const data = await apiGet(`/api/rankings/players?rank_mode=${encodeURIComponent(mode)}&sort_by=${encodeURIComponent(sort)}&category=${encodeURIComponent(cat)}&sido=${encodeURIComponent(sido)}&period=${encodeURIComponent(reqPeriod)}&min_games=${minGames}&query=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}`);
+  // W1: 기본('current') 요청은 서버가 정한 실제 시즌으로 제목·칩·안내를 그린다(새해 초에는 직전 시즌으로 넘어간다).
+  const period = reqPeriod === 'current' ? String(data.period || kstYear()) : reqPeriod;
+  syncRankSeasonNote(reqPeriod, period, data);
   STATE.allRankedPlayers = append ? [...(STATE.allRankedPlayers || []), ...data.players] : data.players;
   const avg = mode === '평균';
   const pLbl = isSeasonPeriod(period)
@@ -1946,14 +2205,46 @@ async function loadRegionRankings() {
     </table>`;
 }
 
-async function loadOfficialRecords() {
+/* W1: 공식 기록은 한 번에 100건씩 받는다(예전: 1만여 건 5.2MB · 화면 요소 16만 개를 한꺼번에 그렸다). */
+const OFFICIAL_PAGE_SIZE = 100;
+function officialRowHtml(o) {
+  return `<tr><td class="l"><strong>${esc(o.team_name)}</strong></td><td>#${esc(o.jersey_no)}</td><td class="l"><strong>${esc(o.player_name)}</strong></td><td class="l">${esc(o.league_name)}</td><td>${nz(o.games)}</td><td class="pts-b">${nz(o.pts)} (${nz(o.ppg)})</td><td>${nz(o.reb)}</td><td>${nz(o.ast)}</td><td>${nz(o.stl)}</td></tr>`;
+}
+function officialMoreHtml(shown, total, hasMore) {
+  const remain = Math.max(0, total - shown);
+  return `<span>전체 ${total.toLocaleString()}건 중 ${shown.toLocaleString()}건 표시</span>` +
+    (hasMore ? `<button class="btn-ghost" type="button" data-hs-act="officialMore">${Math.min(OFFICIAL_PAGE_SIZE, remain)}건 더 보기 (남은 ${remain.toLocaleString()}건)</button>` : '');
+}
+async function loadOfficialRecords(append = false) {
   const q = document.getElementById('ro-q').value.trim();
-  const data = await apiGet(`/api/official-records?query=${encodeURIComponent(q)}`);
-  document.getElementById('ro-table-wrap').innerHTML = `
+  const st = STATE.official || (STATE.official = { q: '', shown: 0, seq: 0 });
+  if (append && st.q !== q) append = false;          // 검색어가 바뀌었으면 처음부터
+  const offset = append ? st.shown : 0;
+  const seq = ++st.seq;
+  const data = await apiGet(`/api/official-records?query=${encodeURIComponent(q)}&limit=${OFFICIAL_PAGE_SIZE}&offset=${offset}`);
+  if (seq !== st.seq) return;                        // 더 늦게 보낸 요청이 이미 화면을 그렸다
+  const wrap = document.getElementById('ro-table-wrap');
+  const records = data.records || [];
+  const total = Number(data.total) || 0;
+  st.q = q;
+  st.shown = offset + records.length;
+  const tbody = append ? wrap.querySelector('tbody') : null;
+  const more = append ? wrap.querySelector('.list-more-row') : null;
+  if (tbody && more) {
+    tbody.insertAdjacentHTML('beforeend', records.map(officialRowHtml).join(''));
+    more.innerHTML = officialMoreHtml(st.shown, total, Boolean(data.has_more));
+    return;
+  }
+  if (!records.length) {
+    wrap.innerHTML = '<div class="sec-sub" style="padding:22px; text-align:center;">조건에 맞는 공식 기록이 없습니다. 검색어를 바꿔 보세요.</div>';
+    return;
+  }
+  wrap.innerHTML = `
     <table class="box">
       <thead><tr><th class="l">팀</th><th>등번호</th><th class="l">선수명</th><th class="l">공식 리그</th><th>경기</th><th>득점(평균)</th><th>리바</th><th>어시</th><th>스틸</th></tr></thead>
-      <tbody>${data.records.map(o => `<tr><td class="l"><strong>${esc(o.team_name)}</strong></td><td>#${esc(o.jersey_no)}</td><td class="l"><strong>${esc(o.player_name)}</strong></td><td class="l">${esc(o.league_name)}</td><td>${o.games}</td><td class="pts-b">${o.pts} (${o.ppg})</td><td>${o.reb}</td><td>${o.ast}</td><td>${o.stl}</td></tr>`).join('')}</tbody>
-    </table>`;
+      <tbody>${records.map(officialRowHtml).join('')}</tbody>
+    </table>
+    <div class="list-more-row">${officialMoreHtml(st.shown, total, Boolean(data.has_more))}</div>`;
 }
 
 /* ==================== VIEW 3: 선수 상세 & 4대 프로 스튜디오 ==================== */
@@ -2215,6 +2506,8 @@ function goBackFromPlayer() {
     document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === 'games'));
     document.getElementById('games-list-stage').style.display = 'none';
     document.getElementById('game-detail-stage').style.display = 'block';
+    // 그려진 내용이 이 경기가 아니면(불러오는 도중에 화면을 옮긴 경우 등) 새로 불러온다 → 지난 안내·다른 경기 내용·멈춘 '불러오는 중'이 남지 않는다
+    if (!gameStageIsCurrent()) { showGameLoading(); reloadCurrentGame(STATE._navSeq); }
     navReplace({ view: 'games', gameId: STATE.currentGameId, playerId: null, playerGameId: null });
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
@@ -2586,10 +2879,10 @@ function renderPlayerGameLog() {
       : `${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`;
   };
   const ytCell = (g) => {
-    if (!g.youtube_id) return `<span style="color:#CBD5E1; font-size:11px;">-</span>`;
-    const lt = g.video_link_type || '';
     const st = parseInt(g.video_start_sec || 0, 10);
-    const url = g.youtube_url || `https://www.youtube.com/watch?v=${encodeURIComponent(g.youtube_id)}${st > 0 ? '&t=' + st + 's' : ''}`;
+    const url = esc(hsYtWatchUrl(g.youtube_id, st));   // 영상 ID 형식이 아니면 빈 값 → 링크를 그리지 않는다
+    if (!url) return `<span style="color:#CBD5E1; font-size:11px;">-</span>`;
+    const lt = g.video_link_type || '';
     if (lt === 'chapter' && st > 0) {
       return `<a href="${url}" target="_blank" rel="noopener" title="합본 중계 영상에서 이 경기 시작 시각(${fmtStart(st)})으로 바로 이동"
         style="display:inline-flex; align-items:center; gap:3px; padding:3px 7px; border-radius:6px; background:#DC2626; color:#fff; font-size:11px; font-weight:800; text-decoration:none; white-space:nowrap;">▶ 중계 ${fmtStart(st)}</a>`;
@@ -2662,15 +2955,15 @@ function renderShareCardCanvas(p, allEvents) {
 
   // 상단 브랜드 & 종별 배지
   ctx.fillStyle = '#E8501A';
-  ctx.font = '900 22px Pretendard, sans-serif';
+  ctx.font = '900 22px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.fillText('HOOPSTAT', 44, 64);
   ctx.fillStyle = '#9AA2AC';
-  ctx.font = '700 16px Pretendard, sans-serif';
+  ctx.font = '700 16px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.fillText('OFFICIAL PLAYER CARD', 176, 63);
 
   // 종별 태그 우측 상단
   const catTxt = p.category || '농구';
-  ctx.font = '800 18px Pretendard, sans-serif';
+  ctx.font = '800 18px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   const cw = ctx.measureText(catTxt).width + 28;
   ctx.fillStyle = 'rgba(232,80,26,0.22)';
   ctx.fillRect(W - 44 - cw, 38, cw, 34);
@@ -2681,19 +2974,19 @@ function renderShareCardCanvas(p, allEvents) {
   ctx.fillStyle = '#E8501A';
   ctx.fillRect(44, 108, 128, 128);
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '900 62px Pretendard, sans-serif';
+  ctx.font = '900 62px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText('#' + String(p.jersey_no || '0'), 108, 194);
   ctx.textAlign = 'left';
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '900 54px Pretendard, sans-serif';
+  ctx.font = '900 54px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.fillText(String(p.name_display || '미등록').slice(0, 8), 196, 166);
   ctx.fillStyle = '#CBD5E1';
-  ctx.font = '700 24px Pretendard, sans-serif';
+  ctx.font = '700 24px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.fillText(`${p.team_name}  ·  ${p.region_full || '대한민국'}`, 196, 206);
   ctx.fillStyle = '#94A3B8';
-  ctx.font = '600 18px Pretendard, sans-serif';
+  ctx.font = '600 18px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.fillText(`출전 ${p.games_played ?? 0}경기 기준  ·  AI 멀티앵글 영상 기록`, 196, 236);
 
   // 6대 스탯 KPI 박스 (3x2)
@@ -2717,13 +3010,13 @@ function renderShareCardCanvas(p, allEvents) {
     ctx.strokeRect(x, y, 214, 108);
 
     ctx.fillStyle = '#9AA2AC';
-    ctx.font = '700 16px Pretendard, sans-serif';
+    ctx.font = '700 16px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
     ctx.fillText(k[0], x + 16, y + 30);
     ctx.fillStyle = k[3] ? '#FF7849' : '#FFFFFF';
-    ctx.font = '900 36px Pretendard, sans-serif';
+    ctx.font = '900 36px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
     ctx.fillText(k[1], x + 16, y + 72);
     ctx.fillStyle = '#94A3B8';
-    ctx.font = '600 15px Pretendard, sans-serif';
+    ctx.font = '600 15px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
     ctx.fillText(k[2], x + 16, y + 96);
   });
 
@@ -2735,7 +3028,7 @@ function renderShareCardCanvas(p, allEvents) {
   ctx.strokeRect(cx, cy, cw2, ch2);
 
   ctx.fillStyle = '#CBD5E1';
-  ctx.font = '800 17px Pretendard, sans-serif';
+  ctx.font = '800 17px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.fillText('SHOT CHART (반코트 야투 분포)', cx + 18, cy + 32);
 
   // 코트 라인
@@ -2777,7 +3070,7 @@ function renderShareCardCanvas(p, allEvents) {
       ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.5; ctx.stroke();
     } else {
       ctx.fillStyle = '#94A3B8';
-      ctx.font = '900 14px Pretendard, sans-serif';
+      ctx.font = '900 14px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
       ctx.fillText('×', ox + sx - 4, oy + sy + 5);
     }
   });
@@ -2788,11 +3081,11 @@ function renderShareCardCanvas(p, allEvents) {
   ctx.beginPath(); ctx.moveTo(44, H - 66); ctx.lineTo(W - 44, H - 66); ctx.stroke();
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#64748B';
-  ctx.font = '700 15px Pretendard, sans-serif';
+  ctx.font = '700 15px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.fillText('HOOPSTAT · 대한민국 농구 AI 기록 · 스카우팅', 44, H - 32);
   ctx.textAlign = 'right';
   ctx.fillStyle = '#FF8A65';
-  ctx.font = '800 19px Pretendard, sans-serif';
+  ctx.font = '800 19px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
   ctx.fillText(SHARE_SITE_HOST, W - 44, H - 32);
   ctx.textAlign = 'left';
 }
@@ -2937,13 +3230,61 @@ function onMapTypeChange() {
   loadTeamsMap();
 }
 
-async function loadTeamsMap() {
+/* W1: 팀 지도 응답은 지도에 찍을 좌표 있는 팀(map_teams)과 표 한 쪽(teams, 60팀씩)으로 나뉘어 온다.
+   대부분의 팀에서 같은 값(성별·문의 안내·전적 문구)은 응답의 defaults 에 한 번만 실려 온다 → 여기서 채워 쓴다. */
+const MAP_PAGE_SIZE = 60;
+function mapTeamWithDefaults(tm, defaults) {
+  const d = defaults || {};
+  return {
+    gender: d.gender ?? '혼성',
+    inquiry_info: d.inquiry_info ?? '협회·구단 공식 채널 문의',
+    record_str: d.record_str ?? '경기 수집 대기',
+    avg_pts: d.avg_pts ?? 0,
+    address: tm.region_full || '',
+    ...tm,
+  };
+}
+function mapTableRowHtml(tm, idx) {
+  return `<tr style="cursor:pointer;" data-hs-act="mapTeam" data-idx="${idx}">
+        <td class="l"><strong>${esc(tm.team_name)}</strong></td>
+        <td><span class="tag">${esc(TEAM_TYPE_LABELS[tm.team_type] || tm.team_type)}</span></td>
+        <td>${esc(tm.category || '-')}</td><td>${esc(tm.gender)}</td><td class="l">${esc(tm.region_full)}</td>
+        <td class="${tm.games>0?'pts-b':''}">${esc(tm.record_str)}</td><td class="l">${esc(tm.inquiry_info)}</td>
+      </tr>`;
+}
+function mapMoreHtml(shown, total, hasMore) {
+  const remain = Math.max(0, total - shown);
+  return `<span>전체 ${total.toLocaleString()}팀 중 ${shown.toLocaleString()}팀 표시</span>` +
+    (hasMore ? `<button class="btn-ghost" type="button" data-hs-act="mapMore">${Math.min(MAP_PAGE_SIZE, remain)}팀 더 보기 (남은 ${remain.toLocaleString()}팀)</button>` : '');
+}
+async function loadTeamsMap(append = false) {
   const t = document.getElementById('m-type').value;
   const c = document.getElementById('m-cat').value;
   const s = document.getElementById('m-sido').value;
   const q = document.getElementById('m-query').value.trim();
-  const data = await apiGet(`/api/teams/directory?team_type=${encodeURIComponent(t)}&category=${encodeURIComponent(c)}&sido=${encodeURIComponent(s)}&query=${encodeURIComponent(q)}`);
-  document.getElementById('map-summary-line').textContent = `검색 결과 ${data.total}팀 · 마커 클릭 시 전적 및 진학·입단 안내 확인`;
+  const st = STATE.mapList || (STATE.mapList = { key: '', seq: 0 });
+  const key = JSON.stringify([t, c, s, q]);
+  if (append && st.key !== key) append = false;      // 조건이 바뀌었으면 처음부터
+  const offset = append ? (STATE.mapTableTeams || []).length : 0;
+  const seq = ++st.seq;
+  const data = await apiGet(`/api/teams/directory?team_type=${encodeURIComponent(t)}&category=${encodeURIComponent(c)}&sido=${encodeURIComponent(s)}&query=${encodeURIComponent(q)}&limit=${MAP_PAGE_SIZE}&offset=${offset}`);
+  if (seq !== st.seq) return;
+  st.key = key;
+  const total = Number(data.total) || 0;
+  const pageTeams = (data.teams || []).map(tm => mapTeamWithDefaults(tm, data.defaults));
+  if (append) {
+    const base = (STATE.mapTableTeams || []).length;
+    STATE.mapTableTeams = [...(STATE.mapTableTeams || []), ...pageTeams];
+    const wrap = document.getElementById('map-table-wrap');
+    const tbody = wrap.querySelector('tbody');
+    const more = wrap.querySelector('.list-more-row');
+    if (tbody) tbody.insertAdjacentHTML('beforeend', pageTeams.map((tm, i) => mapTableRowHtml(tm, base + i)).join(''));
+    if (more) more.innerHTML = mapMoreHtml(STATE.mapTableTeams.length, total, Boolean(data.has_more));
+    return;
+  }
+  const mapTeams = (data.map_teams || []).map(tm => mapTeamWithDefaults(tm, data.defaults));
+  const withCoords = Number(data.with_coords ?? mapTeams.length) || 0;
+  document.getElementById('map-summary-line').textContent = `검색 결과 ${total.toLocaleString()}팀 · 지도 표시 ${withCoords.toLocaleString()}팀 · 마커 클릭 시 전적 및 진학·입단 안내 확인`;
 
   if (!STATE.leafletMap) {
     STATE.leafletMap = L.map('leaflet-map').setView([36.35, 127.8], 7);
@@ -2952,7 +3293,7 @@ async function loadTeamsMap() {
   }
   STATE.leafletLayer.clearLayers();
   const bounds = [];
-  data.teams.forEach(team => {
+  mapTeams.forEach(team => {
     if (!team.lat || !team.lng) return;
     bounds.push([team.lat, team.lng]);
     const color = TEAM_TYPE_COLORS[team.team_type] || '#4B5563';
@@ -2968,19 +3309,18 @@ async function loadTeamsMap() {
   });
   if (bounds.length > 1) STATE.leafletMap.fitBounds(bounds, { padding: [24, 24] });
   else if (bounds.length === 1) STATE.leafletMap.setView(bounds[0], 13);
-  if (data.teams.length) showMapTeamPanel(data.teams[0]);
-
-  STATE.mapTableTeams = data.teams.slice(0, 60);
-  document.getElementById('map-table-wrap').innerHTML = `
+  STATE.mapTableTeams = pageTeams;
+  if (pageTeams.length) {
+    showMapTeamPanel(pageTeams[0]);
+  } else {
+    document.getElementById('map-selected-panel').innerHTML = '<div class="sec-sub" style="padding:18px 4px;">조건에 맞는 팀이 없습니다. 검색 조건을 바꿔 보세요.</div>';
+  }
+  document.getElementById('map-table-wrap').innerHTML = !pageTeams.length ? '' : `
     <table class="box">
       <thead><tr><th class="l">팀명</th><th>소속 유형</th><th>종별</th><th>성별</th><th class="l">지역</th><th>HoopStat 전적</th><th class="l">진학 · 입단 안내</th></tr></thead>
-      <tbody>${STATE.mapTableTeams.map((tm, idx) => `<tr style="cursor:pointer;" data-hs-act="mapTeam" data-idx="${idx}">
-        <td class="l"><strong>${esc(tm.team_name)}</strong></td>
-        <td><span class="tag">${esc(TEAM_TYPE_LABELS[tm.team_type] || tm.team_type)}</span></td>
-        <td>${esc(tm.category || '-')}</td><td>${esc(tm.gender)}</td><td class="l">${esc(tm.region_full)}</td>
-        <td class="${tm.games>0?'pts-b':''}">${esc(tm.record_str)}</td><td class="l">${esc(tm.inquiry_info)}</td>
-      </tr>`).join('')}</tbody>
-    </table>`;
+      <tbody>${pageTeams.map((tm, idx) => mapTableRowHtml(tm, idx)).join('')}</tbody>
+    </table>
+    <div class="list-more-row">${mapMoreHtml(pageTeams.length, total, Boolean(data.has_more))}</div>`;
 }
 
 function showMapTeamPanel(tm) {
@@ -3154,6 +3494,7 @@ async function verifyAdminPin() {
     STATE.adminPin = pin;
     document.getElementById('admin-pin-in').value = '';
     document.getElementById('nav-admin-btn').style.display = 'inline-block';
+    hsFitTopbar();
     document.getElementById('footer-admin-btn').textContent = '관리자 모드 (열기)';
     document.getElementById('footer-admin-btn').style.display = '';
     // 모달 닫기(history.back)와 화면 전환(pushState)이 겹치면 모달이 다시 열릴 수 있어, 모달 상태를 교체한 뒤 이동한다.
@@ -3166,6 +3507,7 @@ async function verifyAdminPin() {
 function logoutAdmin() {
   STATE.adminPin = null;
   document.getElementById('nav-admin-btn').style.display = 'none';
+  hsFitTopbar();
   document.getElementById('footer-admin-btn').textContent = '관리자 로그인';
   switchView('games');
 }
@@ -3427,13 +3769,18 @@ function _renderAuthButton() {
   const signupTop = document.getElementById('btn-signup-top');
   if (signupTop) signupTop.style.display = STATE.user ? 'none' : '';
   document.querySelectorAll('[data-guest-only]').forEach((a) => { a.style.display = STATE.user ? 'none' : ''; });
+  // W1: 회원 탈퇴 같은 회원 전용 링크는 로그인한 회원에게만 보인다
+  document.querySelectorAll('[data-user-only]').forEach((a) => { a.style.display = STATE.user ? '' : 'none'; });
+  hsFitTopbarSoon();   // 버튼 글자("로그인" ↔ "이름 (회원유형)") 길이가 바뀌면 상단바 폭을 다시 맞춘다
   if (STATE.user) {
     btn.textContent = `${STATE.user.name} (${STATE.user.role})`;
+    btn.title = `${STATE.user.name} (${STATE.user.role})`;
     const upSub = document.getElementById('up-submitted-by');
     if (bpDisp) bpDisp.value = `${STATE.user.name} (${STATE.user.role})`;
     if (upSub) upSub.value = STATE.user.role;
   } else {
     btn.textContent = '로그인';
+    btn.removeAttribute('title');
     if (bpDisp) bpDisp.value = '';
     const f = document.getElementById('board-write-form');
     if (f) f.style.display = 'none';
@@ -4083,12 +4430,28 @@ window.addEventListener('storage', (e) => {
 /* ==================== 홈 화면 앱 설치 (PWA) ====================
    "앱으로 설치" 버튼은 브라우저가 설치 가능하다고 알려 줄 때(beforeinstallprompt)만 나타난다.
    이미 설치했거나 지원하지 않는 브라우저(iOS 사파리 등)에서는 버튼이 보이지 않는다. */
+/* W1: Capacitor 네이티브 앱(안드로이드·iOS) 안에서 열린 화면인지 판별한다.
+   앱 안에서는 "📲 홈 화면에 추가" 배너·"앱으로 설치" 버튼 같은 웹 전용 안내를 띄우지 않는다(스토어 심사 지적 사항).
+   신호: ① 네이티브 브리지가 넣는 window.Capacitor ② 앱 브리지 전역(HoopStatNative) ③ 앱이 붙이는 User-Agent 표시(HoopStatApp/…).
+   브리지는 페이지보다 조금 늦게 붙을 수 있어 상수로 굳히지 않고 쓸 때마다 확인한다. */
+function hsIsNativeApp() {
+  try {
+    const cap = window.Capacitor;
+    if (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) return true;
+    if (cap && typeof cap.getPlatform === 'function' && ['android', 'ios'].includes(cap.getPlatform())) return true;
+    if (window.HoopStatNative && window.HoopStatNative.isNative) return true;
+  } catch (_) { /* 접근 실패 → User-Agent 로 판단 */ }
+  return /\bHoopStatApp\//.test(navigator.userAgent || '');
+}
 let _hsInstallEvt = null;
 function hsSetInstallVisible(show) {
-  document.querySelectorAll('[data-pwa-install]').forEach(el => { el.hidden = !show; });
+  const on = Boolean(show) && !hsIsNativeApp();
+  document.querySelectorAll('[data-pwa-install]').forEach(el => { el.hidden = !on; });
+  hsFitTopbar();
 }
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
+  if (hsIsNativeApp()) return;      // 앱 안에서는 설치 안내를 받지 않는다
   _hsInstallEvt = e;
   hsSetInstallVisible(true);
 });
@@ -4357,6 +4720,7 @@ function hsIosA2hsHidden() {
 function initIosA2hsBanner() {
   const box = document.getElementById('ios-a2hs-banner');
   if (!box) return;
+  if (hsIsNativeApp()) { box.hidden = true; return; }   // W1: 설치된 앱 안에서 "홈 화면에 추가"를 권하지 않는다
   if (!hsIsIosDevice() || hsIsStandalone() || hsIosA2hsHidden()) { box.hidden = true; return; }
   const inApp = /KAKAOTALK|NAVER|Instagram|FBAN|FBAV|Line\//i.test(navigator.userAgent || '');
   const msg = document.getElementById('ios-a2hs-msg');
@@ -4540,7 +4904,7 @@ function teamGameRowHtml(g, showCat) {
         <span class="tg-match"><span class="tg-date">${esc(shortDate)}</span> vs ${esc(g.opponent)} ${score}</span>
         <span class="tg-tour">${esc([g.tournament, g.round_label, showCat ? g.category : ''].filter(Boolean).join(' · '))}</span>
       </button>
-      ${g.youtube_url ? `<a class="hs-yt-pill" href="${esc(g.youtube_url)}" target="_blank" rel="noopener" aria-label="유튜브 경기 영상 새 창으로 열기">▶ 영상</a>` : ''}
+      ${hsYtWatchUrl(g.youtube_id) ? `<a class="hs-yt-pill" href="${esc(hsYtWatchUrl(g.youtube_id))}" target="_blank" rel="noopener" aria-label="유튜브 경기 영상 새 창으로 열기">▶ 영상</a>` : ''}
     </div>`;
 }
 function teamH2hCardHtml(t) {
@@ -4712,10 +5076,10 @@ function renderPlayerTrendChart() {
       </svg>
       <div class="trend-tip" id="trend-tip" hidden></div>
     </div>
-    <table class="sr-only"><caption>최근 ${rows.length}경기 득점·공헌도</caption>
+    <div class="sr-only"><table class="sr-only"><caption>최근 ${rows.length}경기 득점·공헌도</caption>
       <thead><tr><th>날짜</th><th>상대팀</th><th>득점</th><th>공헌도</th></tr></thead>
       <tbody>${rows.map(r => `<tr><td>${esc(r.date)}</td><td>${esc(r.opponent)}</td><td>${r.pts}</td><td>${r.eff}</td></tr>`).join('')}</tbody>
-    </table>`;
+    </table></div>`;
   card.hidden = false;
   const sub = document.getElementById('player-trend-sub');
   if (sub) sub.textContent = `최근 ${rows.length}경기 · 왼쪽이 오래된 경기, 오른쪽이 가장 최근 경기`;

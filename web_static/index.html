@@ -34,8 +34,8 @@
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='20' cy='20' r='19' fill='%23E86C2C'/%3E%3Cpath d='M6 32L34 8M8 6Q25 19 32 34M2 17Q17 20 16 2M38 23Q22 21 24 38' fill='none' stroke='%2308090C' stroke-width='2.5'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://i.ytimg.com">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="/static/styles.css?v=20261224fp7">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" integrity="sha384-GIdEBaqGN9mNkDkMkzMHW8EKUqtpPIe/sLj1X7DIrnc9uPtLROJgmuDlh+3rBw0j" crossorigin="anonymous" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="/static/styles.css?v=20261225w1">
 </head>
 <body>
 
@@ -62,9 +62,10 @@
         <button class="nav-btn" data-view="rankings" onclick="switchView('rankings')">순위 · 선수 검색</button>
         <button class="nav-btn" data-view="compare" onclick="openProCompare()">스탯 비교</button>
         <button class="nav-btn" data-view="map" onclick="switchView('map')">전국 팀 지도</button>
-        <button class="nav-btn" data-view="upload" onclick="switchView('upload')">영상 · 기록지 등록</button>
-        <button class="nav-btn" data-view="recruit" onclick="switchView('recruit')">대회 모집</button>
-        <button class="nav-btn" data-view="board" onclick="switchView('board')">문의 · 건의</button>
+        <button class="nav-btn nav-fold-a" data-view="upload" onclick="switchView('upload')">영상 · 기록지 등록</button>
+        <button class="nav-btn nav-fold-b" data-view="recruit" onclick="switchView('recruit')">대회 모집</button>
+        <button class="nav-btn nav-fold-b" data-view="board" onclick="switchView('board')">문의 · 건의</button>
+        <button class="nav-btn nav-more-btn" id="nav-more-btn" type="button" onclick="openMobileMore()" aria-haspopup="dialog" aria-label="더보기 메뉴 (대회 모집, 문의 게시판, 영상 등록)">더보기 ▾</button>
         <button class="nav-btn" data-view="admin" id="nav-admin-btn" style="display:none;" onclick="switchView('admin')">관리자</button>
       </nav>
       <div class="top-actions">
@@ -72,7 +73,7 @@
         <button class="btn-ghost btn-sm pwa-install-btn" type="button" data-pwa-install hidden onclick="hsPromptInstall()" style="height:36px;padding:0 12px;">앱으로 설치</button>
         <button class="btn-ghost btn-sm" id="btn-auth-top" onclick="openAuthModal()" style="height:36px;padding:0 12px;">로그인</button>
         <a class="btn-ghost btn-sm top-signup-link" id="btn-signup-top" href="/signup" style="height:36px;padding:0 12px;">회원가입</a>
-        <button class="btn-primary" onclick="switchView('upload')">+ 영상 등록</button>
+        <button class="btn-primary top-upload-btn" onclick="switchView('upload')" aria-label="영상 등록">+<span class="tu-long"> 영상 등록</span><span class="tu-short"> 등록</span></button>
       </div>
     </div>
   </header>
@@ -276,7 +277,7 @@
                 </h2>
                 <div style="display:flex; align-items:center; gap:6px;">
                   <button class="cal-nav-btn" onclick="shiftMonth(-1)" aria-label="이전 달">‹</button>
-                  <strong id="cal-month-title" style="font-size:14.5px; min-width:86px; text-align:center;">2026년 12월</strong>
+                  <strong id="cal-month-title" style="font-size:14.5px; min-width:86px; text-align:center;"></strong>
                   <button class="cal-nav-btn" onclick="shiftMonth(1)" aria-label="다음 달">›</button>
                   <button class="btn-ghost btn-sm" onclick="selectDate(null)" style="margin-left:4px;">날짜 선택 해제</button>
                   <button class="btn-primary btn-sm mobile-cal-toggle" id="btn-cal-toggle" onclick="toggleMobileCalendar()" style="display:none;">달력 접기 ▴</button>
@@ -493,6 +494,7 @@
               <input id="rp-query" type="text" placeholder="이름, 등번호, 팀명" onkeydown="if(event.key==='Enter') loadPlayerRankings()">
             </div>
           </div>
+          <div class="season-fallback-note" id="rp-season-note" role="status" hidden></div>
           <div class="sec-sub" id="rp-summary" style="margin-bottom:10px;"></div>
           <div class="tbl-wrap" id="rp-table-wrap"></div>
         </div>
@@ -949,7 +951,7 @@
         <div class="field" style="margin-bottom:14px;">
           <input id="recruit-search" type="search" placeholder="대회명 · 지역 · 종별 · 주최기관 검색" oninput="loadRecruitNotices()">
         </div>
-        <div id="recruit-list" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px;"></div>
+        <div id="recruit-list" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr)); gap:12px;"></div>
       </div>
     </section>
 
@@ -1058,6 +1060,7 @@
         <button type="button" class="btn-ghost" id="mobile-more-auth-btn" onclick="mobileMoreGo('auth')">로그인 · 내 계정</button>
         <a class="btn-ghost mobile-more-link" data-guest-only href="/signup">회원가입</a>
         <a class="btn-ghost mobile-more-link" data-guest-only href="/login?tab=reset">비밀번호 찾기</a>
+        <a class="btn-ghost mobile-more-link" data-user-only href="/account-deletion" style="display:none;">회원 탈퇴</a>
         <button type="button" class="btn-ghost pwa-install-btn" data-pwa-install hidden onclick="closeModal('modal-mobile-more'); hsPromptInstall()">앱으로 설치</button>
       </div>
     </div>
@@ -1166,7 +1169,7 @@
     본 서비스의 AI 영상 분석 기록·타임스탬프·스탯 데이터베이스는 <strong>저작권법 제93조(데이터베이스 제작자의 권리)</strong> 및 <strong>부정경쟁방지법</strong>에 의해 보호됩니다.<br>
     사전 서면 허가 없는 자동화 수집(크롤링·스크래핑), API 대량 복제 및 영리 목적 재배포를 엄격히 금지하며, 비정상 접근은 기술적 보호조치에 따라 자동 차단·기록됩니다.
     <nav class="legal-links" aria-label="약관 및 정책">
-      <a href="/terms">이용약관</a><span aria-hidden="true">·</span><a href="/privacy"><strong>개인정보처리방침</strong></a><span aria-hidden="true">·</span><a href="/request-removal">정보 정정·삭제 요청</a>
+      <a href="/terms">이용약관</a><span aria-hidden="true">·</span><a href="/privacy"><strong>개인정보처리방침</strong></a><span aria-hidden="true">·</span><a href="/request-removal">정보 정정·삭제 요청</a><span aria-hidden="true">·</span><a href="/account-deletion">회원 탈퇴</a>
     </nav>
   </footer>
 
@@ -1215,6 +1218,9 @@
         <div style="display:flex;gap:8px;justify-content:flex-end;">
           <button class="btn-ghost" onclick="switchView('board'); closeModalEl('modal-auth');">문의·건의 게시판</button>
           <button class="btn-primary" onclick="logoutUser()">로그아웃</button>
+        </div>
+        <div class="auth-account-links">
+          <a href="/account-deletion" id="auth-delete-link">회원 탈퇴</a>
         </div>
       </div>
       <div id="auth-guest-panel">
@@ -1269,6 +1275,6 @@
 
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261224fp7"></script>
+<script src="/static/app.js?v=20261225w1"></script>
 </body>
 </html>

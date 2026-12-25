@@ -74,6 +74,11 @@ _PIN_FAIL_MAX_PEER = 60     # PIN 실패: 위조 불가 peer IP당 분당 60회
 _PIN_FAIL_MAX_GLOBAL = 200  # PIN 실패: 서버 전체 분당 200회
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # A7: 요청 본문(파일 업로드) 50MB 제한
 _NO_STORE = "private, no-store"
+_BASE_SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    ("X-Frame-Options", "SAMEORIGIN"),
+)
 _PRIVATE_PAGE_PATHS = frozenset({"/admin", "/login", "/signup"})  # Batch D: 색인 스위치와 무관하게 항상 noindex · no-store
 _BOT_UA_RE = re.compile(r"(python|scrapy|curl|wget|aiohttp|httpx|go-http-client|headless|playwright|selenium|puppeteer)", re.IGNORECASE)
 _DETAIL_PATH_RE = re.compile(r"^/api/(players|games)/\d+")
@@ -464,6 +469,10 @@ async def _rate_limit_and_cdn_headers(request: Request, call_next):
             response.headers["X-HoopStat-License"] = "Protected-DB-Art93-No-Bulk-Scraping"
         elif path.startswith("/static/"):
             response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400"
+    # W1: 기본 보안 헤더. 전용 페이지(_page_response)가 이미 넣은 더 엄격한 값(DENY · no-referrer)은 덮어쓰지 않는다.
+    for _hname, _hval in _BASE_SECURITY_HEADERS:
+        if _hname not in response.headers:
+            response.headers[_hname] = _hval
     return response
 
 
@@ -681,7 +690,7 @@ class _BodyLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH", "DELETE"):
             await self.app(scope, receive, send)
             return
         declared = dict(scope.get("headers") or []).get(b"content-length", b"")
@@ -735,7 +744,11 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _cache_is_protected(key) -> bool:
-    return (isinstance(key, str) and key.startswith("__")) or key in _CACHE_PROTECTED_KEYS
+    if isinstance(key, str):
+        return key.startswith("__") or key in _CACHE_PROTECTED_KEYS
+    # W1: 선수 요약 기본 행 ("__psc__", "all" | "2026" …). 시즌 수만큼만 생기므로 보호해도 늘어나지 않는다.
+    # (날짜가 붙는 ("__psc__", "30d", 날짜) 는 매일 새 키가 생기므로 보호하지 않는다.)
+    return isinstance(key, tuple) and len(key) == 2 and key[0] == "__psc__"
 
 
 _CACHE_TLS = threading.local()   # 예열 스레드가 "캐시를 비우지 않고" 새 값을 계산해 교체할 때 쓰는 스레드별 우회 키
@@ -785,6 +798,51 @@ def _cache_clear():
         _API_CACHE.clear()
         _CACHE_EPOCH[0] += 1
     _player_detail_cache_clear()
+
+
+# W1: 새 경기 한 건(득점 장면 없음)으로는 바뀌지 않고, 다시 만드는 데 수 초가 걸리는 기본 데이터·그 응답 캐시
+_NEW_GAME_KEEP_KEYS = frozenset({
+    "__base_player_map__", "__peer_index__", "__stat_rank_index__", "__tsc__", "__official_records__",
+    "__qa_showcase__", "__dup_jersey_ids__", "__admin_counts__", "pro_players",
+})
+_NEW_GAME_KEEP_PREFIXES = frozenset({"__psc__", "r_players", "r_teams"})
+
+
+def _cache_clear_for_new_game() -> None:
+    """새 경기 등록·대표 영상 교체 뒤 무효화. 경기 목록에 기대는 캐시(경기·대회·홈 개요·대진표·팀 페이지·팀 지도·사이트맵)만 비운다.
+    선수 요약·팀 전적·공식 기록은 남긴다(점수 없는 새 경기는 전적·순위에 들어가지 않는다).
+    예전에는 회원이 경기를 한 건 등록할 때마다 전체 캐시를 비워, 다음 방문자들이 수 초짜리 재집계 비용을 냈다."""
+    with _CACHE_LOCK:
+        for k in list(_API_CACHE):
+            if k in _NEW_GAME_KEEP_KEYS or (isinstance(k, tuple) and k and k[0] in _NEW_GAME_KEEP_PREFIXES):
+                continue
+            del _API_CACHE[k]
+        _CACHE_EPOCH[0] += 1
+
+
+_CACHE_BUILD_LOCKS: dict = {}
+_CACHE_BUILD_LOCKS_GUARD = threading.Lock()
+
+
+def _cache_build(key, builder, ttl: Optional[float] = None):
+    """캐시에 없으면 builder() 로 만들어 저장한다. 같은 키를 여러 요청이 동시에 만들지 않게 키별 잠금을 건다
+    (전체 공식 기록·팀 요약·시즌별 선수 요약처럼 만드는 데 오래 걸리는 기본 데이터용 — 키 수가 한정된 곳에만 쓴다).
+    예열 스레드의 우회(_CACHE_TLS.bypass)와 무효화 세대(_CACHE_EPOCH)를 그대로 따른다."""
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
+    with _CACHE_BUILD_LOCKS_GUARD:
+        lock = _CACHE_BUILD_LOCKS.setdefault(key, threading.Lock())
+    with lock:
+        if key not in getattr(_CACHE_TLS, "bypass", ()):
+            cached = _cache_get(key)   # 기다리는 동안 다른 요청이 이미 만들었으면 그 값을 쓴다
+            if cached is not None:
+                return cached
+        epoch = _CACHE_EPOCH[0]
+        val = builder()
+        if epoch != _CACHE_EPOCH[0]:
+            return val                 # 만드는 도중 캐시가 무효화됐다 → 저장하지 않고 이번 요청에만 쓴다
+        return _cache_set(key, val, ttl)
 
 
 # ---- fp7: 선수 상세(GET /api/players/{id}) 전용 2분 TTL LRU 캐시 ----
@@ -884,11 +942,21 @@ def _get_all_games_base() -> list[dict]:
     cached = _cache_get("__base_games__")
     if cached is not None:
         return cached
-    rows = [g for g in db.get_filtered_games() if not _is_summary_placeholder(g)]
+    # W1: 기본 경기 목록부터 공개용 사본으로 만든다(내부 메모·등록자·서버 파일 경로·등록 시각 제외, 영상 주소 검증).
+    #     이 목록을 쓰는 경기 목록·홈 개요·대진표·팀 페이지·사이트맵 어디에도 내부 필드가 실리지 않는다.
+    rows = [_public_game(g) for g in db.get_filtered_games() if not _is_summary_placeholder(g)]
     return _cache_set("__base_games__", rows)
 
 
 _MAX_PAGE_OFFSET = 1_000_000      # D7: 페이징 offset 상한(사실상 무제한, 비정상 값만 차단)
+_DB_INT_MAX = 2_147_483_647       # PostgreSQL integer 상한. 이보다 큰 ID는 조회 오류(500) 대신 "없는 ID"(404)로 답한다
+
+
+def _valid_row_id(value) -> bool:
+    try:
+        return 0 < int(value) <= _DB_INT_MAX
+    except (TypeError, ValueError):
+        return False
 _CACHEABLE_PAGE_OFFSET = 500      # 이 offset 이하 페이지만 응답 캐시에 저장
 _NOISE_TOUR_NAMES = {"유소년·지역 농구대회", "2026 지역·민간 유소년 농구대회", ""}
 _NOISE_TOUR_RE = re.compile(r"(D리그|D-리그|G리그|NBA|배구|족구|발리볼|축구|야구|풋살|K리그|V리그|\bvs\b|공식 시즌기록)", re.I)
@@ -1099,10 +1167,59 @@ def _refresh_core_caches():
     api_pro_players()
 
 
+def _warm_extra_caches() -> int:
+    """W1: 화면이 실제로 보내는 기본 요청과 그 밑의 기본 데이터를 미리 채운다(선수 순위 콜드 1.4~2.8초, 지역 순위·팀 지도·
+    공식 기록의 첫 요청 지연 제거). 하나씩 차례로 돌고(DB를 동시에 두드리지 않는다), 하나가 실패해도 나머지는 계속한다.
+    이미 캐시에 있는 항목은 0ms 로 지나간다. 반환값 = 성공한 단계 수."""
+    cur = _season_year()
+    ok = 0
+    for step in (
+        lambda: _psc_base_rows(str(cur)),                 # 올해 시즌 선수 요약
+        lambda: _psc_base_rows(str(cur - 1)),             # 직전 시즌(새해 초 기본 화면 · 시즌 전환 탭)
+        lambda: _psc_base_rows("all"),                    # 역대(선수 요약 맵을 다시 쓴다 → DB 조회 없음)
+        lambda: api_player_rankings(min_games=5),         # 선수 순위 탭·홈 득점 순위의 기본 요청(5경기 이상)
+        _get_team_summary_base,
+        api_qa_showcase_players,
+        _get_official_records_base,
+        _get_teams_meta_base,
+        api_region_rankings,
+        api_teams_directory,
+    ):
+        try:
+            step()
+            ok += 1
+        except Exception:
+            pass
+    return ok
+
+
 _WARM_TICK_SEC = 300.0             # 예열 루프 점검 주기(5분)
 _WARM_CORE_MAX_AGE_SEC = 690.0     # 경기·대회·홈 개요: 약 12분마다 새 값으로 교체(기존 주기 유지)
 _WARM_PLAYER_MAP_MAX_AGE_SEC = 1140.0  # 선수 요약 맵(TTL 30분): 19분이 넘으면 미리 교체 → 늦어도 24분 안에 갱신, 만료(30분)를 밟지 않는다
+_WARM_SHORT_MAX_AGE_SEC = 240.0    # 10분 캐시 기본 데이터(공식 기록·팀 마스터): 4분이 넘으면 다음 점검(5분 주기) 때 교체 → 만료(10분)를 밟지 않는다
 _WARM_LOCK = threading.Lock()
+
+
+def _soft_refresh_bases(player_map_replaced: bool = False) -> int:
+    """W1: 만드는 데 오래 걸리는 기본 데이터를 만료 전에 "비우지 않고" 새 값으로 교체한다(방문자는 항상 캐시 히트).
+    아직 없는 키는 건드리지 않는다(_warm_extra_caches 가 채운다). 반환값 = 교체한 키 수."""
+    cur = _season_year()
+    plan = (
+        (("__psc__", str(cur)), lambda: _psc_base_rows(str(cur)), _WARM_PLAYER_MAP_MAX_AGE_SEC),
+        (("__psc__", str(cur - 1)), lambda: _psc_base_rows(str(cur - 1)), _WARM_PLAYER_MAP_MAX_AGE_SEC),
+        # 역대 행은 선수 요약 맵에서 만든다 → 맵이 방금 교체됐으면 나이와 무관하게 같이 맞춘다.
+        (("__psc__", "all"), lambda: _psc_base_rows("all"), 0.0 if player_map_replaced else _WARM_PLAYER_MAP_MAX_AGE_SEC),
+        ("__tsc__", _get_team_summary_base, _WARM_PLAYER_MAP_MAX_AGE_SEC),
+        ("__qa_showcase__", api_qa_showcase_players, _WARM_PLAYER_MAP_MAX_AGE_SEC),
+        ("__official_records__", _get_official_records_base, _WARM_SHORT_MAX_AGE_SEC),
+        ("__teams_meta__", _get_teams_meta_base, _WARM_SHORT_MAX_AGE_SEC),
+    )
+    n = 0
+    for key, fn, max_age in plan:
+        age = _cache_age(key)
+        if age is not None and age >= max_age and _soft_refresh((key,), fn):
+            n += 1
+    return n
 
 
 def _soft_refresh(keys, fn) -> bool:
@@ -1133,6 +1250,10 @@ def _soft_refresh_tick() -> dict:
         age = _cache_age("__base_player_map__")
         if age is None or age >= _WARM_PLAYER_MAP_MAX_AGE_SEC:
             done["player_map"] = _soft_refresh(("__base_player_map__",), _get_player_stats_map_base)
+        try:
+            _soft_refresh_bases(done["player_map"])   # W1: 시즌별 선수 요약 · 팀 전적 · 공식 기록 · 팀 마스터도 만료 전에 교체
+        except Exception:
+            pass
         # 선수 맵·경기 목록이 바뀌었으면 여기서 인덱스(또래 백분위·부문 순위·팀)를 미리 다시 만든다(첫 방문자가 비용을 내지 않게).
         for build in (_get_peer_index, _get_stat_rank_index, _get_team_index):
             try:
@@ -1140,6 +1261,7 @@ def _soft_refresh_tick() -> dict:
             except Exception:
                 pass
         _refresh_core_caches()   # 만료된 응답 캐시(경기 목록·순위 기본 화면 등)만 다시 채워진다
+        _warm_extra_caches()     # W1: 선수 순위 기본 요청 · 지역 순위 · 팀 지도 · 공식 기록도 같은 방식으로
     finally:
         _WARM_LOCK.release()
     return done
@@ -1152,6 +1274,10 @@ def _warm_cache_on_startup():
     def _bg():
         try:
             _refresh_core_caches()
+        except Exception:
+            pass
+        try:
+            _warm_extra_caches()
         except Exception:
             pass
         while True:
@@ -1260,13 +1386,71 @@ def _public_source(src):
     return src
 
 
+# ---- W1: 공개 응답의 영상 주소·내부 필드 정리 ----
+_PUBLIC_GAME_FIELDS = (
+    "id", "tournament", "game_date", "category", "team_a", "team_b", "youtube_url", "youtube_id", "analysis_status",
+    "score_a_official", "score_b_official", "round_label", "host_region", "video_link_type", "video_start_sec",
+    "score_a", "score_b", "event_count", "regions_str", "winner", "has_scoresheet_file",
+)
+_PUBLIC_VIDEO_FIELDS = (
+    "id", "game_id", "youtube_url", "youtube_id", "camera_angle", "quality_score", "time_offset_sec",
+    "best_for_team", "best_for_half", "is_primary", "source_type",
+)
+_VIDEO_ID_KEYS = ("youtube_id", "best_youtube_id")
+_SAFE_URL_CACHE: "OrderedDict" = OrderedDict()
+_SAFE_URL_CACHE_MAX = 4096
+
+
+def _safe_video_url(url, youtube_id="") -> str:
+    """db.safe_youtube_url 의 작은 메모(같은 경기 주소가 장면 수천 개에 반복되므로 한 번만 검사한다)."""
+    key = (url, youtube_id)
+    try:
+        hit = _SAFE_URL_CACHE.get(key)
+    except TypeError:
+        return db.safe_youtube_url(url, youtube_id)
+    if hit is None:
+        hit = db.safe_youtube_url(url, youtube_id)
+        with _CACHE_LOCK:
+            _SAFE_URL_CACHE[key] = hit
+            while len(_SAFE_URL_CACHE) > _SAFE_URL_CACHE_MAX:
+                _SAFE_URL_CACHE.popitem(last=False)
+    return hit
+
+
+def _safe_video_fields(d: dict) -> dict:
+    """dict 1건의 영상 필드를 안전한 값으로 바꾼다(제자리). 형식이 틀린 영상 ID는 비우고,
+    youtube_url 은 엄격 검사를 통과한 값이거나 영상 ID로 다시 조립한 표준 주소만 남긴다."""
+    for k in _VIDEO_ID_KEYS:
+        if d.get(k) and not db.is_valid_youtube_id(d[k]):
+            d[k] = ""
+    if "youtube_url" in d:
+        d["youtube_url"] = _safe_video_url(d.get("youtube_url") or "", d.get("youtube_id") or "")
+    return d
+
+
+def _public_game(g: dict, **extra) -> dict:
+    """경기 dict 의 공개용 사본. 허용 목록 필드만 옮긴다 → 내부 메모(scoresheet_memo)·등록자(submitted_by)·
+    서버 파일 경로(scoresheet_path)·등록 시각(created_at)은 나가지 않는다. 원본(공유 캐시)은 바꾸지 않는다."""
+    out = {k: g[k] for k in _PUBLIC_GAME_FIELDS if k in g}
+    out.update(extra)
+    return _safe_video_fields(out)
+
+
+def _public_video(v: dict) -> dict:
+    """멀티앵글 영상 행의 공개용 사본(등록자 이름 uploader_name · 등록 시각 제외, 영상 주소 검증)."""
+    return _safe_video_fields({k: v[k] for k in _PUBLIC_VIDEO_FIELDS if k in v})
+
+
 def _sanitize_public(obj):
-    """dict/list를 재귀 순회하며 source 계열 필드의 외부 AI 이름을 'HoopStat AI 영상분석'으로 바꾼다. 제자리 수정.
+    """dict/list를 재귀 순회하며 source 계열 필드의 외부 AI 이름을 'HoopStat AI 영상분석'으로 바꾸고,
+    영상 주소 필드(youtube_url · youtube_id · best_youtube_id)를 안전한 값으로 정리한다. 제자리 수정.
     (실명 real_name은 건드리지 않는다.)"""
     if isinstance(obj, dict):
         for k in _SOURCE_KEYS:
             if k in obj:
                 obj[k] = _public_source(obj[k])
+        if "youtube_url" in obj or "youtube_id" in obj or "best_youtube_id" in obj:
+            _safe_video_fields(obj)
         for v in obj.values():
             if isinstance(v, (dict, list)):
                 _sanitize_public(v)
@@ -2230,6 +2414,17 @@ def api_overview():
                 "event_count": int(ev_cnt or 0),
             })
 
+    # W1: 상단 스코어 띠에는 점수가 있는 최근 경기를 싣는다(분석 대기 0:0 경기만 줄줄이 보이던 첫 화면 개선).
+    #     점수 있는 경기가 4건도 안 되는 초기 상태에서는 예전처럼 최신 경기 8건을 그대로 보여 준다.
+    def _has_score(g: dict) -> bool:
+        try:
+            return (int(g.get("score_a") or 0) + int(g.get("score_b") or 0)) > 0
+        except (TypeError, ValueError):
+            return False
+
+    scored_games = [g for g in games if _has_score(g)][:8]
+    ticker_games = scored_games if len(scored_games) >= 4 else games[:8]
+
     return _cache_set("overview", {
         "kpi": {
             "tournaments": len(tours),
@@ -2238,7 +2433,7 @@ def api_overview():
             "events": events_cnt,
             "teams": len(teams),
         },
-        "ticker": games[:8],
+        "ticker": ticker_games,
         "recent_analyzed": recent_analyzed,
         "top_scorers": players_2026[:8],
         "season": {"current": cur_season, "top_scorers_season": top_season, "today": _kst_today_str()},
@@ -2572,6 +2767,8 @@ def api_game_detail(game_id: int, request: Request, sort_by: str = "득점순", 
             "videos": [],
             "_meta": {"source": "HoopStat", "fp": f"HS-CNRY-G-{game_id}", "notice": "Protected-DB-Art93"},
         }
+    if not _valid_row_id(game_id):
+        raise HTTPException(status_code=404, detail="경기를 찾을 수 없습니다.")
     game_info, all_players = db.get_game_player_stats(game_id, include_unknown=True, sort_by=sort_by)
     if not game_info:
         raise HTTPException(status_code=404, detail="경기를 찾을 수 없습니다.")
@@ -2584,15 +2781,10 @@ def api_game_detail(game_id: int, request: Request, sort_by: str = "득점순", 
     for p in all_players:
         _apply_real_name(p)
     players = all_players if include_unknown else [p for p in all_players if p["jersey_no"] not in ("미상", "벤치")]
-    videos = db.get_game_videos(game_id, primary_only=False)
+    videos = [_public_video(v) for v in db.get_game_videos(game_id, primary_only=False)]
     has_scoresheet = bool((game_info.get("scoresheet_path") or "").strip() and os.path.exists(game_info["scoresheet_path"]))
-    game_public = {
-        **game_info,
-        "score_a": score_a,
-        "score_b": score_b,
-        "has_scoresheet_file": has_scoresheet,
-    }
-    game_public.pop("scoresheet_path", None)  # 서버 내부 파일 경로는 공개 응답에서 제외
+    # W1: 허용 목록만 내보낸다(서버 파일 경로·내부 메모·등록자·등록 시각 제외). 첨부 파일 여부는 불리언으로만 알린다.
+    game_public = _public_game(game_info, score_a=score_a, score_b=score_b, has_scoresheet_file=has_scoresheet)
     return _sanitize_public({
         "game": game_public,
         "team_a_players": [p for p in players if p["team_name"] == game_info["team_a"]],
@@ -2608,6 +2800,8 @@ def api_game_detail(game_id: int, request: Request, sort_by: str = "득점순", 
 
 @app.get("/api/games/{game_id}/scoresheet/file")
 def api_game_scoresheet_file(game_id: int):
+    if not _valid_row_id(game_id):
+        raise HTTPException(status_code=404, detail="첨부된 기록지 파일이 없습니다.")
     conn = db.get_connection()
     try:
         row = conn.execute("SELECT scoresheet_path FROM games WHERE id = ?", (game_id,)).fetchone()
@@ -2881,6 +3075,10 @@ def api_player_detail(player_id: int, request: Request, game_id: Optional[int] =
             "angle_videos": [],
             "_meta": {"source": "HoopStat", "fp": f"HS-CNRY-P-{player_id}", "notice": "Protected-DB-Art93"},
         }
+    if not _valid_row_id(player_id):
+        raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
+    if game_id is not None and not _valid_row_id(game_id):
+        game_id = None
     ckey = (int(player_id), game_id, bool(lite))
     if not fresh:
         body = _player_detail_cache_get(ckey)
@@ -3002,7 +3200,7 @@ def _build_player_detail_with(conn, player: dict, player_id: int, game_id: Optio
             conn.rollback()
         except Exception:
             pass
-    angle_videos = game_vids_cache.get(active_gid, []) if active_gid else []
+    angle_videos = [_public_video(v) for v in game_vids_cache.get(active_gid, [])] if active_gid else []
 
     # lite + game_id 필터 없음: events 가 전체 장면이고 has_location 도 들어 있으므로 all_events_for_shot 을 따로 보내지 않는다.
     # (기존 호출·경기 필터 호출은 예전처럼 전체 슛 장면을 all_events_for_shot 으로 내려준다)
@@ -3060,7 +3258,19 @@ def _player_operation(operation, *args):
 
 @app.get("/api/players/{player_id}/similar")
 def api_similar_players(player_id: int, limit: int = Query(12, ge=1, le=100)):
-    return {"candidates": _player_operation(db.find_similar_players, player_id, limit)}
+    """이름이 같은 다른 선수 기록(기록 합치기 추천). W1: SQLite 전용 함수를 쓰던 조회를 PostgreSQL 겸용으로 바꿨다.
+    실명 규칙은 사이트 전체와 같다 — "등록된 실명은 모두 노출"이면 공개 플래그와 무관하게 같은 이름의 선수를 모두 후보로 준다."""
+    if not _valid_row_id(player_id):
+        raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
+    try:
+        candidates = _player_operation(db.find_similar_players, player_id, limit, _SHOW_ALL_REAL_NAMES)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # DB 오류 원문(SQL·테이블명)을 화면에 내보내지 않는다. 원인은 서버 로그에만 남긴다.
+        print(f"[HOOPSTAT] similar-players 조회 실패(player_id={player_id}): {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail="같은 이름의 선수 기록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.") from exc
+    return {"candidates": [_apply_dup_jersey(c) for c in candidates]}
 
 
 @app.post("/api/players/merge-request", status_code=201)
@@ -3204,6 +3414,65 @@ def _recent_30d_rows(today_str: str) -> tuple[list[dict], str]:
     return rows, cutoff
 
 
+_RANK_FALLBACK_MIN_PLAYERS = 3   # 올해 시즌에 기준을 채운 선수가 이 수보다 적으면(새해 초) 직전 시즌을 기본으로 보여 준다
+
+
+def _psc_base_rows(eff_period: str) -> list[dict]:
+    """선수 요약 기본 행. 사전 집계(player_summary_cache)를 읽고, 없으면 실시간 집계한다.
+    시즌별로 30분 캐시(LRU 축출 제외 보호 키)하고 키별 잠금으로 동시 요청이 같은 집계를 겹쳐 돌리지 않게 한다."""
+    def _build():
+        if eff_period == "all":
+            # 역대 행은 선수 상세·검색이 쓰는 선수 요약 맵(같은 period='all' 사전 집계)과 내용이 같다.
+            # 약 3만 행을 DB에서 한 번 더 읽고 JSON 으로 다시 풀지 않고, 맵의 행을 얕게 복사해 쓴다(값 객체는 공유).
+            return [_attach_pro_badge(dict(p)) for p in _get_player_stats_map_base().values()]
+        conn = db.get_connection()
+        try:
+            c_rows = conn.execute(
+                "SELECT payload_json FROM player_summary_cache WHERE period = ?",
+                (eff_period,),
+            ).fetchall()
+        except Exception:
+            c_rows = []
+        finally:
+            conn.close()
+        if c_rows:
+            return [_attach_pro_badge(_apply_real_name(_json_mod.loads(r["payload_json"]))) for r in c_rows]
+        eff_season = eff_period if eff_period != "all" else "전체"
+        return [
+            _attach_pro_badge(_apply_real_name(r))
+            for r in db.get_player_stats_summary(include_unknown=True, season_filter=eff_season)
+        ]
+
+    return _cache_build(("__psc__", eff_period), _build)
+
+
+def _rank_qualified_count(season: str, min_games: int) -> int:
+    """그 시즌에 순위 기준(등번호 있음 · min_games 경기 이상 · 현역)을 채운 선수 수.
+    min_games=0 으로 요청해도 그 시즌에 한 경기도 안 뛴 행은 세지 않는다(기록이 없는 시즌을 "채워진 시즌"으로 보지 않게)."""
+    need = max(1, int(min_games or 0))
+    return sum(
+        1 for r in _psc_base_rows(season)
+        if r.get("jersey_no") not in ("미상", "벤치", "팀")
+        and int(r.get("games_played") or 0) >= need
+        and not r.get("pro_badge")
+    )
+
+
+def _auto_rank_season(min_games: int) -> tuple[str, bool]:
+    """기간을 정하지 않은 선수 순위 요청이 볼 시즌과 폴백 여부.
+    올해 시즌에 기준을 채운 선수가 3명 미만이고 직전 시즌에는 3명 이상이면 (직전 시즌, True).
+    직전 시즌도 비어 있으면 올해를 유지한다(빈 표 + 안내 문구)."""
+    cur = _season_year()
+    try:
+        if _rank_qualified_count(str(cur), min_games) >= _RANK_FALLBACK_MIN_PLAYERS:
+            return str(cur), False
+        if _rank_qualified_count(str(cur - 1), min_games) >= _RANK_FALLBACK_MIN_PLAYERS:
+            return str(cur - 1), True
+    except Exception:
+        pass
+    return str(cur), False
+
+
 @app.get("/api/rankings/players")
 def api_player_rankings(
     rank_mode: str = "평균",
@@ -3220,24 +3489,36 @@ def api_player_rankings(
     limit = max(1, min(50, int(limit or 30)))
     # D7: 500건 이후에도 더보기가 이어지도록 offset 상한 제거
     offset = max(0, min(_MAX_PAGE_OFFSET, int(offset or 0)))
+    try:
+        min_games = max(0, int(min_games or 0))
+    except (TypeError, ValueError):
+        min_games = 1
     cur_season = str(_season_year())
     today_str = _kst_today_str()
     # C7: period 미지정·'current'는 KST 올해 시즌으로 자동 전환
-    period = (period or "").strip()
-    if not period or period in ("current", "season"):
-        period = cur_season
-    query = (query or "").strip()
+    # W1: 자동 전환일 때만, 새해 초처럼 올해 시즌에 기준을 채운 선수가 3명 미만이면 직전 시즌 순위를 기본으로 보여 준다.
+    #     (연도를 직접 지정한 요청은 그대로 그 연도만 본다.)
+    req_period = (period if isinstance(period, str) else "").strip()
+    auto_period = (not req_period) or req_period in ("current", "season")
+    period = cur_season if auto_period else req_period
+    query = (query if isinstance(query, str) else "").strip()
     sort_by = str(sort_by or "").strip()
     sort_by = RANK_SORT_ALIASES.get(sort_by.lower(), sort_by)
     if sort_by not in RANK_SORT_OPTIONS:
         sort_by = "득점순"
-    ckey = ("r_players", rank_mode, sort_by, category, sido, min_games, season, period, query, limit, offset, today_str)
+    ckey = ("r_players", rank_mode, sort_by, category, sido, min_games, season,
+            "current" if auto_period else period, query, limit, offset, today_str)
     cacheable = offset <= _CACHEABLE_PAGE_OFFSET
     cached = _cache_get(ckey) if cacheable else None
     if cached is not None:
         return cached
 
-    import json as _json
+    fallback_from = ""
+    if auto_period:
+        period, used_fallback = _auto_rank_season(min_games)
+        if used_fallback:
+            fallback_from = cur_season
+
     window_from = ""
     rows = None
     if period == "30d":
@@ -3250,28 +3531,7 @@ def api_player_rankings(
             eff_period = period
         else:
             eff_period = season if _is_season_str(season) else "all"
-        base_key = ("__psc__", eff_period)
-        rows = _cache_get(base_key)
-        if rows is None:
-            conn = db.get_connection()
-            try:
-                c_rows = conn.execute(
-                    "SELECT payload_json FROM player_summary_cache WHERE period = ?",
-                    (eff_period,),
-                ).fetchall()
-            except Exception:
-                c_rows = []
-            finally:
-                conn.close()
-            if c_rows:
-                rows = [_attach_pro_badge(_apply_real_name(_json.loads(r["payload_json"]))) for r in c_rows]
-            else:
-                eff_season = eff_period if eff_period != "all" else "전체"
-                rows = [
-                    _attach_pro_badge(_apply_real_name(r))
-                    for r in db.get_player_stats_summary(include_unknown=True, season_filter=eff_season)
-                ]
-            _cache_set(base_key, rows)
+        rows = _psc_base_rows(eff_period)
 
     # 메모리 초고속 필터링 (1,200ms -> <5ms)
     filtered = [r for r in rows if r.get("jersey_no") not in ("미상", "벤치", "팀") and int(r.get("games_played") or 0) >= min_games]
@@ -3288,8 +3548,8 @@ def api_player_rankings(
             or q_low in str(r.get("jersey_no") or "").lower()
         ]
 
-    # 현재 시즌·최근 30일 순위는 현역 선수만(프로 진출 선배 제외)
-    if period in (cur_season, "30d"):
+    # 현재 시즌·최근 30일 순위는 현역 선수만(프로 진출 선배 제외). 새해 초 직전 시즌 폴백도 "현재 시즌 화면"이므로 같은 규칙.
+    if period in (cur_season, "30d") or fallback_from:
         filtered = [r for r in filtered if not r.get("pro_badge")]
 
     avg = rank_mode == "평균"
@@ -3299,6 +3559,9 @@ def api_player_rankings(
     result = {
         "total": len(filtered),
         "period": period,
+        "requested_period": "current" if auto_period else req_period,
+        "fallback": bool(fallback_from),
+        "fallback_from": fallback_from,
         "season": cur_season,
         "sort_by": sort_by,
         "stat": RANK_SORT_STAT_KEYS.get(sort_by, "ppg"),
@@ -3312,6 +3575,32 @@ def api_player_rankings(
     return _cache_set(ckey, result) if cacheable else result
 
 
+def _get_team_summary_base() -> list[dict]:
+    """전체 팀 전적 기본 행((팀, 종별)마다 1행). 팀 순위·지역 순위·전국 팀 지도가 함께 쓴다(30분 캐시, 축출 제외 보호 키).
+    사전 집계(team_summary_cache)를 읽고, 비어 있거나 옛 규칙 판이면 실시간 집계한다.
+    W1: 옛 판(점수 없는 0:0 분석 대기 경기를 무승부로 센 집계)에는 rec_v 표시가 없다 → 쓰지 않고 새 규칙으로 직접 계산한다.
+        그래서 배포 직후 재집계(refresh_pg_summary_cache.py)를 돌리기 전에도 가짜 무승부가 화면에 나가지 않는다."""
+    def _build():
+        rows: list = []
+        conn = db.get_connection()
+        try:
+            t_rows = conn.execute("SELECT payload_json FROM team_summary_cache").fetchall()
+        except Exception:
+            t_rows = []
+        finally:
+            conn.close()
+        if t_rows:
+            try:
+                rows = [_json_mod.loads(r["payload_json"]) for r in t_rows]
+            except Exception:
+                rows = []
+            if any(int(r.get("rec_v") or 0) < db.TEAM_RECORD_VERSION for r in rows):
+                rows = []
+        return rows or db.get_team_rankings()
+
+    return _cache_build("__tsc__", _build)
+
+
 @app.get("/api/rankings/teams")
 def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_limit: int = 8, min_games: int = 5, min_tournaments: int = 2):
     per_cat_limit = max(1, min(50, int(per_cat_limit or 8)))
@@ -3321,18 +3610,7 @@ def api_team_rankings(category: str = "전체", sido: str = "전체", per_cat_li
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
-    import json as _json
-    base_teams = _cache_get("__tsc__")
-    if base_teams is None:
-        conn = db.get_connection()
-        try:
-            t_rows = conn.execute("SELECT payload_json FROM team_summary_cache").fetchall()
-        except Exception:
-            t_rows = []
-        finally:
-            conn.close()
-        base_teams = [_json.loads(r["payload_json"]) for r in t_rows] if t_rows else db.get_team_rankings()
-        _cache_set("__tsc__", base_teams)
+    base_teams = _get_team_summary_base()
 
     rows = [
         r for r in base_teams
@@ -3484,10 +3762,11 @@ def _team_game_row(g: dict, side: str) -> dict:
         sa = sb = 0
     my, opp = (sa, sb) if side == "team_a" else (sb, sa)
     has_score = (sa + sb) > 0
+    # W1: 영상 주소는 엄격 검사(http·https 유튜브 주소)를 통과한 값이거나 영상 ID로 다시 조립한 표준 주소만 내보낸다.
     yt_id = str(g.get("youtube_id") or "").strip()
-    yt_url = str(g.get("youtube_url") or "").strip()
-    if not yt_url.lower().startswith(("https://", "http://")):
-        yt_url = f"https://www.youtube.com/watch?v={yt_id}" if yt_id else ""
+    if not db.is_valid_youtube_id(yt_id):
+        yt_id = ""
+    yt_url = _safe_video_url(str(g.get("youtube_url") or "").strip(), yt_id)
     return {
         "id": g.get("id"),
         "game_date": str(g.get("game_date") or ""),
@@ -3781,23 +4060,107 @@ def api_team_h2h(team_a: str = "", team_b: str = "", category: str = ""):
     return data
 
 
+_REGION_LEVELS = ("시·도별", "시·군·구별")
+
+
 @app.get("/api/rankings/regions")
 def api_region_rankings(level: str = "시·도별", category: str = "전체", sido: str = "전체"):
+    """지역 순위. W1: 요청마다 전체 경기·이벤트를 두 번 집계하던 것(콜드 10.8초)을, 이미 메모리에 있는
+    팀 전적 기본 행과 선수 요약 기본 행으로 계산하도록 바꿨다(DB 조회 0회) + 10분 캐시."""
+    level = level if level in _REGION_LEVELS else "시·도별"
+    category = (category if isinstance(category, str) else "").strip()[:40] or "전체"
+    sido = (sido if isinstance(sido, str) else "").strip()[:20] or "전체"
     ckey = ("region_rankings", level, category, sido)
     cached = _cache_get(ckey)
     if cached is not None:
         return cached
-    rows = db.get_region_rankings(category_filter=category, sido_filter=sido, level=level)
+    rows = db.get_region_rankings(
+        category_filter=category, sido_filter=sido, level=level,
+        team_rows=_get_team_summary_base(), players=_psc_base_rows("all"),
+    )
     return _cache_set(ckey, {"regions": rows}, _CACHE_SHORT_TTL_SEC)
 
 
+_OFFICIAL_PAGE_DEFAULT = 100
+_OFFICIAL_PAGE_MAX = 200
+_OFFICIAL_TEAM_IDX = db.OFFICIAL_LIST_COLUMNS.index("team_name")
+
+
+def _get_official_records_base() -> list:
+    """공식 기록 전체 목록(경량 튜플)과 검색용 소문자 문자열. 10분 캐시(축출 제외 보호 키), 키 잠금으로 동시 적재 1회."""
+    def _build():
+        cols = db.OFFICIAL_LIST_COLUMNS
+        i_team, i_name, i_league = cols.index("team_name"), cols.index("player_name"), cols.index("league_name")
+        return [(f"{r[i_name]} {r[i_team]} {r[i_league]}".lower(), r) for r in db.get_official_record_rows()]
+
+    return _cache_build("__official_records__", _build, _CACHE_SHORT_TTL_SEC)
+
+
 @app.get("/api/official-records")
-def api_official_records(team: str = "전체", query: str = ""):
-    rows = db.get_official_records(team_filter=team)
-    if query.strip():
-        q = query.strip().lower()
-        rows = [r for r in rows if q in f"{r['player_name']} {r['team_name']} {r['league_name']}".lower()]
-    return {"records": rows}
+def api_official_records(team: str = "전체", query: str = "", limit: int = _OFFICIAL_PAGE_DEFAULT, offset: int = 0):
+    """협회 공식 기록 목록. W1: 전체 1만여 행(5.2MB)을 한 번에 내려주던 것을 서버 페이징으로 바꿨다.
+    limit(기본 100, 최대 200) · offset. 응답: records(화면에 쓰는 열만) · total(조건에 맞는 전체 건수) · has_more."""
+    try:
+        limit = max(1, min(_OFFICIAL_PAGE_MAX, int(limit)))
+    except (TypeError, ValueError):
+        limit = _OFFICIAL_PAGE_DEFAULT
+    try:
+        offset = max(0, min(_MAX_PAGE_OFFSET, int(offset)))
+    except (TypeError, ValueError):
+        offset = 0
+    team = (team if isinstance(team, str) else "").strip() or "전체"
+    q = (query if isinstance(query, str) else "").strip().lower()[:60]
+    rows = _get_official_records_base()
+    if team != "전체":
+        rows = [x for x in rows if x[1][_OFFICIAL_TEAM_IDX] == team]
+    if q:
+        rows = [x for x in rows if q in x[0]]
+    total = len(rows)
+    cols = db.OFFICIAL_LIST_COLUMNS
+    return {
+        "records": [dict(zip(cols, x[1])) for x in rows[offset:offset + limit]],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": (offset + limit) < total,
+    }
+
+
+# 전국 팀 지도 응답 경량화(W1): 화면이 쓰지 않는 열(region_sido · region_sigungu · wins · losses · win_rate)은 빼고,
+# 대부분의 팀에서 똑같이 반복되는 값은 응답 맨 위 defaults 에 한 번만 싣고 각 팀 행에서는 생략한다.
+_DIRECTORY_DEFAULTS = {
+    "gender": "혼성",
+    "inquiry_info": "협회·구단 공식 채널 문의",
+    "record_str": "경기 수집 대기",
+    "avg_pts": 0.0,
+}
+
+
+def _slim_directory_team(t: dict) -> dict:
+    out = {
+        "team_name": t.get("team_name"),
+        "team_type": t.get("team_type"),
+        "category": t.get("category") or "",
+        "region_full": t.get("region_full") or "",
+        "games": int(t.get("games") or 0),
+    }
+    if t.get("lat") is not None and t.get("lng") is not None:
+        out["lat"], out["lng"] = t["lat"], t["lng"]
+    if t.get("address") and t["address"] != out["region_full"]:
+        out["address"] = t["address"]          # 생략되면 화면이 region_full 을 쓴다
+    for k, default in _DIRECTORY_DEFAULTS.items():
+        if t.get(k) is not None and t[k] != default:
+            out[k] = t[k]
+    return out
+
+
+def _get_teams_meta_base() -> list[dict]:
+    """팀 마스터(지역·유형·좌표·문의 안내) 전체 행. 10분 캐시."""
+    return _cache_build("__teams_meta__", db.get_all_teams, _CACHE_SHORT_TTL_SEC)
+
+
+_DIRECTORY_PAGE_DEFAULT = 60
+_DIRECTORY_PAGE_MAX = 200
 
 
 @app.get("/api/teams/directory")
@@ -3806,14 +4169,50 @@ def api_teams_directory(
     sido: str = "전체",
     category: str = "전체",
     query: str = "",
+    limit: int = _DIRECTORY_PAGE_DEFAULT,
+    offset: int = 0,
 ):
-    query = (query or "").strip()
-    ckey = ("teams_directory", team_type, sido, category, query)  # 전국 팀 지도·팀 목록 공용
-    cached = _cache_get(ckey)
-    if cached is not None:
-        return cached
-    teams = db.get_teams_directory(team_type=team_type, sido=sido, category=category, query=query)
-    return _cache_set(ckey, {"total": len(teams), "teams": teams}, _CACHE_SHORT_TTL_SEC)
+    """전국 팀 지도·팀 목록.
+    W1: ① 요청마다 전체 경기·이벤트를 다시 집계하던 것(콜드 4.8초)을 메모리의 팀 전적 기본 행으로 계산한다(DB 조회 0회).
+        ② 5천여 팀 전체(2.1MB)를 한 번에 내려주던 것을, 지도에 찍을 좌표 있는 팀(map_teams)과 표에 보일 한 쪽(teams,
+           limit 기본 60 · 최대 200, offset)으로 나눠 준다. 화면이 쓰지 않는 열은 빼고, 반복되는 기본값은 defaults 로 한 번만 싣는다.
+        ③ 10분 캐시. 자유 검색어가 붙은 요청은 키가 끝없이 늘 수 있어 캐시하지 않는다(메모리 계산이라 캐시 없이도 빠르다)."""
+    query = (query if isinstance(query, str) else "").strip()[:60]
+    team_type = (team_type if isinstance(team_type, str) else "").strip()[:40] or "전체"
+    sido = (sido if isinstance(sido, str) else "").strip()[:20] or "전체"
+    category = (category if isinstance(category, str) else "").strip()[:40] or "전체"
+    try:
+        limit = max(1, min(_DIRECTORY_PAGE_MAX, int(limit)))
+    except (TypeError, ValueError):
+        limit = _DIRECTORY_PAGE_DEFAULT
+    try:
+        offset = max(0, min(_MAX_PAGE_OFFSET, int(offset)))
+    except (TypeError, ValueError):
+        offset = 0
+    cacheable = (not query) and offset <= _CACHEABLE_PAGE_OFFSET
+    ckey = ("teams_directory", team_type, sido, category, limit, offset)  # 전국 팀 지도·팀 목록 공용
+    if cacheable:
+        cached = _cache_get(ckey)
+        if cached is not None:
+            return cached
+    teams = db.get_teams_directory(
+        team_type=team_type, sido=sido, category=category, query=query,
+        teams=_get_teams_meta_base(), rankings=_get_team_summary_base(),
+    )
+    with_coords = [t for t in teams if t.get("lat") is not None and t.get("lng") is not None]
+    result = {
+        "total": len(teams),
+        "with_coords": len(with_coords),
+        "defaults": dict(_DIRECTORY_DEFAULTS),
+        "teams": [_slim_directory_team(t) for t in teams[offset:offset + limit]],
+        "limit": limit,
+        "offset": offset,
+        "has_more": (offset + limit) < len(teams),
+    }
+    if offset == 0:
+        # 지도 마커는 첫 요청에서 한 번만 받는다("더 보기"로 표를 이어 받을 때는 다시 보내지 않는다).
+        result["map_teams"] = [_slim_directory_team(t) for t in with_coords]
+    return _cache_set(ckey, result, _CACHE_SHORT_TTL_SEC) if cacheable else result
 
 
 class FeedbackBody(BaseModel):
@@ -3886,6 +4285,29 @@ def _copy_limited(src, dst, max_bytes: int = _MAX_UPLOAD_BYTES) -> int:
         dst.write(chunk)
 
 
+_GAME_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_YT_URL_HELP = "올바른 유튜브 URL이 아닙니다. https://youtu.be/… 또는 https://www.youtube.com/watch?v=… 형식의 주소를 넣어 주세요."
+
+
+def _valid_game_date(value: str) -> bool:
+    """경기 날짜가 YYYY-MM-DD 형식이고 2000-01-01 ~ (KST 오늘 + 1년) 범위인지."""
+    if not _GAME_DATE_RE.match(value or ""):
+        return False
+    try:
+        d = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return False
+    return datetime(2000, 1, 1).date() <= d <= (_kst_now().date() + timedelta(days=366))
+
+
+def _remove_quiet(path: str) -> None:
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 @app.post("/api/games")
 async def api_create_game(
     request: Request,
@@ -3902,11 +4324,34 @@ async def api_create_game(
     video_file: Optional[UploadFile] = File(None),
 ):
     _require_user_or_admin(request)
+    # W1: 입력 검사를 파일 저장보다 먼저 한다(거절될 요청이 서버 디스크에 30MB 파일을 남기지 않게).
+    tournament, category = (tournament or "").strip(), (category or "").strip()
+    team_a, team_b, game_date = (team_a or "").strip(), (team_b or "").strip(), (game_date or "").strip()
+    if not (tournament and category and team_a and team_b):
+        raise HTTPException(status_code=400, detail="대회명·종별·양 팀 이름을 모두 입력해 주세요.")
+    if len(tournament) > 120 or len(category) > 40 or len(team_a) > 60 or len(team_b) > 60:
+        raise HTTPException(status_code=400, detail="대회명은 120자, 팀 이름은 60자 이내로 입력해 주세요.")
+    if not _valid_game_date(game_date):
+        raise HTTPException(status_code=400, detail="경기 날짜를 YYYY-MM-DD 형식(2000년 이후 ~ 오늘부터 1년 이내)으로 입력해 주세요.")
+    yt_raw = (youtube_url or "").strip()
+    yt_id = db.parse_youtube_url(yt_raw) if yt_raw else ""
+    if yt_raw and not yt_id:
+        raise HTTPException(status_code=400, detail=_YT_URL_HELP)
+    has_video_file = bool(video_file and video_file.filename)
+    if not yt_id:
+        if has_video_file:
+            # 직접 촬영 파일만으로는 경기를 만들 수 없다(예전에는 파일을 저장한 뒤 "올바른 유튜브 URL이 아닙니다"로 실패해 파일만 남았다).
+            raise HTTPException(
+                status_code=400,
+                detail="직접 촬영 영상만으로는 아직 경기를 등록할 수 없습니다. 영상을 유튜브(일부공개)에 올린 뒤 그 주소를 함께 넣어 주세요.",
+            )
+        raise HTTPException(status_code=400, detail="유튜브 영상 URL 또는 직접 촬영 영상 파일 중 하나는 필수입니다.")
+
+    saved_vid_path = ""
+    ss_path = ""
     try:
-        yt = (youtube_url or "").strip()
         vid_note = ""
-        saved_vid_path = ""
-        if video_file and video_file.filename:
+        if has_video_file:
             ext = os.path.splitext(video_file.filename)[1].lower()
             if ext not in (".mp4", ".mov", ".webm", ".m4v"):
                 raise HTTPException(status_code=400, detail="영상 파일은 MP4 / MOV / WEBM 형식만 업로드 가능합니다.")
@@ -3919,27 +4364,34 @@ async def api_create_game(
             with open(saved_vid_path, "wb") as wf:
                 wf.write(data)
             vid_note = f"[직접촬영영상:{safe_fn}]"
-            if not yt:
-                yt = f"direct://{safe_fn}"
-        if not yt:
-            raise HTTPException(status_code=400, detail="유튜브 영상 URL 또는 직접 촬영 영상 파일 중 하나는 필수입니다.")
         ss_path = _save_file(scoresheet_file, "web")
-        memo_merged = f"{vid_note} {scoresheet_memo}".strip() if vid_note else scoresheet_memo
+        memo = _clip(scoresheet_memo, 1000)
+        memo_merged = f"{vid_note} {memo}".strip() if vid_note else memo
         gid = db.add_game(
-            tournament, game_date, category, team_a, team_b, yt,
-            host_region=host_region,
+            tournament, game_date, category, team_a, team_b,
+            db.canonical_youtube_url(yt_id),          # 받은 글자가 아니라 영상 ID로 다시 조립한 표준 주소만 저장한다
+            host_region=_clip(host_region, 60),
             scoresheet_path=ss_path,
             scoresheet_memo=memo_merged,
-            submitted_by=submitted_by,
+            submitted_by=_clip(submitted_by, 30),
             analysis_status="분석중",
         )
-        _cache_clear()
-        msg = f"경기 #{gid} 등록 완료! " + ("직접 촬영 영상이 접수되었습니다." if saved_vid_path else "일정에 '분석중'으로 바로 반영되었습니다.")
-        return {"ok": True, "game_id": gid, "message": msg}
     except HTTPException:
+        _remove_quiet(saved_vid_path)
+        _remove_quiet(ss_path)
         raise
-    except Exception as ex:
+    except ValueError as ex:
+        _remove_quiet(saved_vid_path)
+        _remove_quiet(ss_path)
         raise HTTPException(status_code=400, detail=str(ex))
+    except Exception as ex:
+        _remove_quiet(saved_vid_path)
+        _remove_quiet(ss_path)
+        print(f"[HOOPSTAT] create_game failed: {type(ex).__name__}: {ex}", flush=True)   # 내부 오류 문구는 로그에만 남긴다
+        raise HTTPException(status_code=503, detail="경기를 등록하지 못했습니다. 잠시 후 다시 시도해 주세요.")
+    _cache_clear_for_new_game()
+    msg = f"경기 #{gid} 등록 완료! " + ("직접 촬영 영상이 접수되었습니다." if saved_vid_path else "일정에 '분석중'으로 바로 반영되었습니다.")
+    return {"ok": True, "game_id": gid, "message": msg}
 
 
 class AddVideoBody(BaseModel):
@@ -3955,22 +4407,32 @@ class AddVideoBody(BaseModel):
 @app.post("/api/games/{game_id}/videos")
 def api_add_game_video(game_id: int, body: AddVideoBody, request: Request):
     _require_user_or_admin(request)
+    # W1: 영상 주소는 http(s) 유튜브 주소만, 화질은 정해진 값만 받는다(db 계층은 영상 ID로 다시 조립한 표준 주소를 저장한다).
+    if not db.parse_youtube_url(body.youtube_url):
+        raise HTTPException(status_code=400, detail=_YT_URL_HELP)
+    if body.quality_score not in db.VIDEO_QUALITY_CHOICES:
+        raise HTTPException(status_code=400, detail="화질은 360 · 480 · 720 · 1080 · 1440 · 2160 중에서 골라 주세요.")
     try:
         res = db.register_game_video(
             game_id,
             body.youtube_url,
-            camera_angle=body.camera_angle,
+            camera_angle=_clip(body.camera_angle, 30) or "중앙 풀코트",
             quality_score=body.quality_score,
             time_offset_sec=body.time_offset_sec,
-            best_for_team=body.best_for_team,
-            best_for_half=body.best_for_half,
+            best_for_team=_clip(body.best_for_team, 60) or "전체",
+            best_for_half=_clip(body.best_for_half, 20) or "전체",
             source_type="유튜브링크",
-            uploader_name=body.uploader_name,
+            uploader_name=_clip(body.uploader_name, 30),
         )
-        _player_detail_cache_clear()   # 대표 영상·멀티앵글이 바뀌면 선수 상세의 재생 영상도 바로 바뀌어야 한다
-        return {"ok": True, **res}
-    except Exception as ex:
+    except ValueError as ex:
         raise HTTPException(status_code=400, detail=str(ex))
+    except Exception as ex:
+        print(f"[HOOPSTAT] add_game_video failed: {type(ex).__name__}: {ex}", flush=True)   # 내부 오류 문구는 로그에만 남긴다
+        raise HTTPException(status_code=503, detail="영상을 등록하지 못했습니다. 잠시 후 다시 시도해 주세요.")
+    _player_detail_cache_clear()   # 대표 영상·멀티앵글이 바뀌면 선수 상세의 재생 영상도 바로 바뀌어야 한다
+    if res.get("action") == "upgraded_primary":
+        _cache_clear_for_new_game()   # 경기 대표 영상이 바뀌었다 → 경기 목록·홈 개요의 영상 링크도 바로 바뀌게
+    return {"ok": True, **res}
 
 
 @app.post("/api/games/{game_id}/videos/upload")
@@ -4328,7 +4790,7 @@ def _warn_insecure_defaults():
         print("[HOOPSTAT_SEC] WARNING: HOOPSTAT_ENABLE_DOCS=1 — /docs, /openapi.json 이 공개되어 있습니다.", flush=True)
 _ALLOWED_ROLES = {"선수", "학부모", "학원·클럽", "단체·협회", "감독·코치", "동호인", "기타"}
 _ROLE_ALIASES = {"코치·감독": "감독·코치", "코치": "감독·코치", "감독": "감독·코치", "동호회": "동호인"}
-_TERMS_VERSION = "2026-12-23"   # /terms · /privacy 문서 판. 문서를 고치면 함께 올린다(가입 시 동의한 판을 기록).
+_TERMS_VERSION = "2026-12-25"   # /terms · /privacy 문서 판. 문서를 고치면 함께 올린다(가입 시 동의한 판을 기록).
 _EMAIL_RE = re.compile(r"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$")
 _AUTH_TABLES_LOCK = threading.Lock()
 _ALLOWED_PREFIXES = {"문의", "건의", "기록수정", "기타"}
@@ -4609,7 +5071,8 @@ def api_board_list(prefix: str = "전체", q: str = "", limit: int = 30):
             params.extend([like, like, like])
         wsql = ("WHERE " + " AND ".join(where)) if where else ""
         rows = conn.execute(
-            f"SELECT id, prefix, title, content, author_name, author_role, user_id, status, admin_reply, created_at FROM board_posts {wsql} ORDER BY id DESC LIMIT ?",
+            # W1: 회원 번호(user_id)는 화면이 쓰지 않는 내부 값이라 공개 목록에서 뺐다.
+            f"SELECT id, prefix, title, content, author_name, author_role, status, admin_reply, created_at FROM board_posts {wsql} ORDER BY id DESC LIMIT ?",
             tuple(params) + (limit,),
         ).fetchall()
     finally:
@@ -4893,6 +5356,14 @@ _PAGE_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
+# W1: 회원·법적 고지 페이지는 메인 화면과 같은 Pretendard 가변 서브셋 글꼴(약 0.5MB, 필요한 글자 조각만 받음)을 쓴다.
+#     글꼴 CDN 은 스타일시트(style-src)와 글꼴 파일(font-src)에만 허용한다. 스크립트·연결은 여전히 같은 출처만.
+#     관리자 페이지(/admin)는 외부 요청을 전혀 하지 않는 기존 정책(_PAGE_CSP)을 그대로 쓴다.
+_FONT_CDN = "https://cdn.jsdelivr.net"
+_PAGE_CSP_FONT = (
+    f"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' {_FONT_CDN}; font-src 'self' {_FONT_CDN}; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
 _RL_FORM: dict[str, deque] = {}          # 공개 폼(정정·삭제 요청, 비밀번호 재설정) 전용 호출 제한 버킷
 _REMOVAL_STATUSES = ("접수", "처리완료", "반려")
 _REMOVAL_REQUESTER_TYPES = ("선수 본인", "보호자(법정대리인)", "지도자·팀 관계자", "기타")
@@ -4909,8 +5380,9 @@ _BATCH_D_TABLES_READY = False
 _CACHE_REFRESH_LOCK = threading.Lock()
 
 
-def _page_response(filename: str, private: bool = False) -> HTMLResponse:
-    """web_static 의 독립 HTML 페이지를 내려준다. private 페이지(/admin·/login·/signup)는 어떤 캐시에도 저장하지 않고 색인도 막는다."""
+def _page_response(filename: str, private: bool = False, webfont: bool = True) -> HTMLResponse:
+    """web_static 의 독립 HTML 페이지를 내려준다. private 페이지(/admin·/login·/signup)는 어떤 캐시에도 저장하지 않고 색인도 막는다.
+    webfont=False(관리자 페이지)는 글꼴 CDN 도 허용하지 않는 가장 엄격한 CSP 를 쓴다."""
     path = os.path.join(STATIC_DIR, filename)
     try:
         mtime = os.path.getmtime(path)
@@ -4922,7 +5394,7 @@ def _page_response(filename: str, private: bool = False) -> HTMLResponse:
             cached = (mtime, f.read())
         _PAGE_CACHE[filename] = cached
     headers = {
-        "Content-Security-Policy": _PAGE_CSP,
+        "Content-Security-Policy": _PAGE_CSP_FONT if webfont else _PAGE_CSP,
         "X-Frame-Options": "DENY",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer" if private else "same-origin",
@@ -4938,7 +5410,7 @@ def _page_response(filename: str, private: bool = False) -> HTMLResponse:
 
 @app.get("/admin", response_class=HTMLResponse)
 def serve_admin_page():
-    return _page_response("admin.html", private=True)
+    return _page_response("admin.html", private=True, webfont=False)
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -4964,6 +5436,99 @@ def serve_terms_page():
 @app.get("/request-removal", response_class=HTMLResponse)
 def serve_request_removal_page():
     return _page_response("request_removal.html")
+
+
+@app.get("/account-deletion", response_class=HTMLResponse)
+def serve_account_deletion_page():
+    """W1: 회원 탈퇴(계정 삭제) 전용 페이지. 앱 안 메뉴와 스토어 심사 서류의 "계정 삭제 주소"가 모두 이 주소를 가리킨다.
+    로그인하지 않은 사람도 열 수 있어야 하므로 공개 페이지다(개인정보는 HTML 에 없고, 스크립트가 로그인 상태만 확인한다)."""
+    return _page_response("account_deletion.html")
+
+
+def _legacy_page_redirect(target: str) -> Response:
+    return Response(status_code=301, headers={"Location": target, "Cache-Control": "public, max-age=3600"})
+
+
+@app.get("/privacy.html", include_in_schema=False)
+def legacy_privacy_html():
+    return _legacy_page_redirect("/privacy")
+
+
+@app.get("/terms.html", include_in_schema=False)
+def legacy_terms_html():
+    return _legacy_page_redirect("/terms")
+
+
+@app.get("/request_removal.html", include_in_schema=False)
+def legacy_request_removal_html():
+    return _legacy_page_redirect("/request-removal")
+
+
+@app.get("/account_deletion.html", include_in_schema=False)
+def legacy_account_deletion_html():
+    return _legacy_page_redirect("/account-deletion")
+
+
+# ---- W1: 앱 링크 인증 파일 (Android App Links · iOS Universal Links) ----
+# firebase.json 은 점(.)으로 시작하는 경로를 정적 배포에서 빼므로 서버 라우트로 내려준다(모든 경로가 Cloud Run 으로 넘어온다).
+# 값은 Cloud Run 환경변수로 넣는다. 미설정이어도 404 가 아니라 "연결된 앱 없음"을 뜻하는 올바른 JSON 을 200 으로 돌려준다.
+#   HOOPSTAT_ANDROID_SHA256 : 앱 서명 인증서 SHA-256 지문(쉼표로 여러 개. Play 앱 서명 키 + 업로드 키)
+#   HOOPSTAT_APPLE_TEAM_ID  : Apple Developer 팀 ID(영문 대문자·숫자 10자)
+_APP_PACKAGE_ID = "app.hoopstat.mobile"          # Android applicationId = iOS 번들 ID (mobile_app/capacitor.config.ts)
+_SHA256_FP_RE = re.compile(r"^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$")
+_APPLE_TEAM_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
+_WELL_KNOWN_CC = "public, max-age=300, s-maxage=300"   # 환경변수를 넣은 뒤 5분 안에 반영되게 짧게
+
+
+def _android_cert_fingerprints() -> list[str]:
+    """HOOPSTAT_ANDROID_SHA256 에서 형식이 맞는 지문만 골라 'AA:BB:…'(대문자, 콜론 구분) 로 돌려준다. 콜론 없는 64자 16진수도 받는다."""
+    out: list[str] = []
+    for part in re.split(r"[,;\s]+", os.environ.get("HOOPSTAT_ANDROID_SHA256", "")):
+        fp = part.strip().upper()
+        if re.fullmatch(r"[0-9A-F]{64}", fp):
+            fp = ":".join(fp[i:i + 2] for i in range(0, 64, 2))
+        if _SHA256_FP_RE.match(fp) and fp not in out:
+            out.append(fp)
+    return out
+
+
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+def well_known_assetlinks():
+    fps = _android_cert_fingerprints()
+    statements = [{
+        "relation": ["delegate_permission/common.handle_all_urls"],
+        "target": {"namespace": "android_app", "package_name": _APP_PACKAGE_ID, "sha256_cert_fingerprints": fps},
+    }] if fps else []
+    return JSONResponse(statements, headers={"Cache-Control": _WELL_KNOWN_CC})
+
+
+@app.get("/.well-known/apple-app-site-association", include_in_schema=False)
+def well_known_apple_app_site_association():
+    team = os.environ.get("HOOPSTAT_APPLE_TEAM_ID", "").strip().upper()
+    if _APPLE_TEAM_ID_RE.match(team):
+        body = {
+            "applinks": {
+                "details": [{
+                    "appIDs": [f"{team}.{_APP_PACKAGE_ID}"],
+                    # 앞에서부터 차례로 맞춰 본다 → 제외 규칙을 먼저 둔다(API·정적 파일·관리자 화면은 앱이 가로채지 않는다).
+                    "components": [
+                        {"/": "/api/*", "exclude": True},
+                        {"/": "/static/*", "exclude": True},
+                        {"/": "/admin*", "exclude": True},
+                        {"/": "/.well-known/*", "exclude": True},
+                        {"/": "*"},
+                    ],
+                }],
+            },
+        }
+    else:
+        body = {"applinks": {"apps": [], "details": []}}
+    # 확장자가 없는 주소라 Content-Type 을 명시한다(Apple 은 application/json · 리다이렉트 없음 · HTTPS 를 요구한다).
+    return Response(
+        _json_mod.dumps(body, ensure_ascii=False, separators=(",", ":")),
+        media_type="application/json",
+        headers={"Cache-Control": _WELL_KNOWN_CC},
+    )
 
 
 def _ensure_batch_d_tables(conn):
@@ -5251,6 +5816,7 @@ def api_admin_cache_refresh(request: Request):
             _refresh_core_caches()
         except Exception:
             warmed = False   # 예열이 실패해도 캐시는 비워졌으므로 다음 방문 때 새로 계산된다
+        _warm_extra_caches()   # W1: 선수 순위 기본 요청 · 팀 전적 · 지역 순위 · 팀 지도 · 공식 기록 (단계별로 실패를 삼킨다)
     finally:
         _CACHE_REFRESH_LOCK.release()
     _log_security_event("ADMIN_CACHE_REFRESH", request)
@@ -5878,3 +6444,136 @@ def api_user_favorites_put(body: FavoritesBody, request: Request):
         {"ok": True, "exists": True, "favorites": favorites, "rev": cur_rev, "updated_at": now_s, "max": _FAV_MAX},
         headers={"Cache-Control": _NO_STORE},
     )
+
+
+# ==================== W1: 회원 탈퇴 (앱 안에서 계정 삭제 — Google Play · App Store 심사 필수) ====================
+# DELETE /api/auth/account  본문 {"password": "…"}  (로그인 토큰 필수)
+# - 비밀번호를 다시 확인한 뒤 한 트랜잭션으로: 찜 목록 · 비밀번호 재설정 기록 · 대회 참가 신청(연락처 포함)을 지우고,
+#   게시글은 남기되 작성자를 "탈퇴한 회원"으로 바꾸고 회원 연결을 끊고, 대회 공고의 회원 연결을 끊은 뒤, 회원 행을 지운다.
+# - 회원 행이 없어지면 그 회원에게 발급된 로그인 토큰은 모두 거절된다(_current_user_from_request).
+# - 같은 이메일로 다시 가입할 수 있다(새 회원 번호가 붙는다).
+# - 일부 프록시·웹뷰가 DELETE 본문을 버리는 경우를 대비해 같은 동작의 POST /api/auth/account/delete 도 둔다(호출 제한은 함께 센다).
+# - 이름 글자만 저장된 곳(코치 피드백 작성자 표기, 경기·영상 등록자 메모)은 회원과 연결돼 있지 않아 자동으로 지우지 못한다
+#   → /account-deletion 안내와 개인정보처리방침에 적어 두고, 요청이 오면 /request-removal 로 처리한다.
+_ACCOUNT_DELETE_MAX_TRIES = 5          # 회원 1명당 10분 동안 비밀번호 확인 실패 허용 횟수
+_ACCOUNT_DELETE_WINDOW = 600.0
+_DELETED_USER_NAME = "탈퇴한 회원"
+
+
+async def _read_json_object(request: Request, max_bytes: int = 4096) -> dict:
+    """요청 본문을 직접 읽어 JSON 객체로 푼다. 비어 있거나 형식이 틀리면 {} (FastAPI 의 422 대신 우리 문구의 400 으로 답하려고)."""
+    try:
+        raw = await request.body()
+    except Exception:
+        return {}
+    if not raw or len(raw) > max_bytes:
+        return {}
+    try:
+        data = _json_mod.loads(raw.decode("utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _account_delete_statements(uid: int, name: str) -> list[tuple]:
+    """회원 1명의 데이터를 지우거나 익명화하는 SQL 목록(순서대로 실행). 마지막이 회원 행 삭제다."""
+    stmts = [
+        ("DELETE FROM user_favorites WHERE user_id = ?", (uid,)),
+        ("DELETE FROM password_reset_codes WHERE user_id = ?", (uid,)),
+        ("DELETE FROM tournament_applications WHERE user_id = ?", (uid,)),
+        ("UPDATE board_posts SET author_name = ?, author_role = '', user_id = NULL WHERE user_id = ?", (_DELETED_USER_NAME, uid)),
+    ]
+    if name:
+        # 공고의 주최자 칸에 회원 이름이 그대로 들어간 경우만 바꾼다(단체명은 개인정보가 아니라 공고 내용이므로 남긴다).
+        stmts.append(("UPDATE tournament_notices SET organizer = ? WHERE user_id = ? AND organizer = ?", (_DELETED_USER_NAME, uid, name)))
+    stmts.append(("UPDATE tournament_notices SET user_id = NULL WHERE user_id = ?", (uid,)))
+    stmts.append(("DELETE FROM users WHERE id = ?", (uid,)))
+    return stmts
+
+
+def _delete_account(uid: int, password: str) -> str:
+    """회원 탈퇴 본 처리(동기). 결과 코드: 'ok' | 'gone'(이미 없는 회원) | 'bad_password'. DB 오류는 예외로 올린다."""
+    conn = db.get_connection()
+    try:
+        # 테이블 보장(CREATE TABLE · 커밋)은 삭제 트랜잭션을 시작하기 전에 끝낸다.
+        _ensure_batch_d_tables(conn)      # users · board_posts · tournament_* · password_reset_codes
+        _ensure_favorites_table(conn)
+        row = conn.execute("SELECT id, name, password_hash FROM users WHERE id = ?", (uid,)).fetchone()
+        if not row:
+            return "gone"
+        if not _verify_password(password, row["password_hash"]):
+            return "bad_password"
+        name = str(row["name"] or "").strip()
+        try:
+            for sql, params in _account_delete_statements(uid, name):
+                conn.execute(sql, params)
+            conn.commit()
+        except Exception:
+            conn.rollback()               # 중간에 하나라도 실패하면 아무것도 지우지 않는다
+            raise
+        # 삭제 도중 다른 기기에서 새로 들어온 행이 있으면 한 번 더 정리한다(몇 번을 돌려도 결과가 같은 문장들. 실패해도 탈퇴는 이미 끝났다).
+        try:
+            for sql, params in _account_delete_statements(uid, name)[:-1]:
+                conn.execute(sql, params)
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        return "ok"
+    finally:
+        conn.close()
+
+
+async def _handle_account_delete(request: Request) -> JSONResponse:
+    from starlette.concurrency import run_in_threadpool
+
+    user = await run_in_threadpool(_current_user_from_request, request)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인이 필요한 기능입니다. 로그인 후 다시 시도해 주세요.")
+    uid = int(user["id"])
+    body = await _read_json_object(request)
+    password = body.get("password")
+    if not isinstance(password, str) or not password or len(password) > 200:
+        return JSONResponse(
+            {"ok": False, "code": "password_required", "detail": "본인 확인을 위해 현재 비밀번호를 입력해 주세요."},
+            status_code=400,
+        )
+    rl_key = f"acct_del:{uid}"
+    if _rl_blocked(rl_key, _ACCOUNT_DELETE_MAX_TRIES, _ACCOUNT_DELETE_WINDOW) or not _rl_allow(
+        f"acct_del_ip:{_client_ip(request)}", 30, _ACCOUNT_DELETE_WINDOW
+    ):
+        raise _too_many("탈퇴 요청이 너무 많습니다. 10분 뒤에 다시 시도해 주세요.")
+    try:
+        outcome = await run_in_threadpool(_delete_account, uid, password)
+    except Exception as ex:
+        print(f"[HOOPSTAT] account delete failed: {type(ex).__name__}: {ex}", flush=True)   # 내부 오류 문구는 로그에만 남긴다
+        raise HTTPException(status_code=503, detail="탈퇴를 처리하지 못했습니다. 지워진 정보는 없습니다. 잠시 후 다시 시도해 주세요.")
+    if outcome == "gone":
+        raise HTTPException(status_code=401, detail="로그인이 필요한 기능입니다. 로그인 후 다시 시도해 주세요.")
+    if outcome == "bad_password":
+        _rl_note(rl_key, _ACCOUNT_DELETE_WINDOW)
+        _log_security_event("ACCOUNT_DELETE_BAD_PASSWORD", request, {"user_id": uid})
+        raise HTTPException(status_code=403, detail="비밀번호가 올바르지 않습니다.")
+    _log_security_event("ACCOUNT_DELETED", request, {"user_id": uid})
+    return JSONResponse(
+        {
+            "ok": True,
+            "deleted": True,
+            "message": "회원 탈퇴가 완료되었습니다. 계정 정보·찜 목록·대회 참가 신청 내역을 삭제했습니다. 그동안 이용해 주셔서 감사합니다.",
+        },
+        headers={"Cache-Control": _NO_STORE},
+    )
+
+
+@app.delete("/api/auth/account")
+async def api_auth_delete_account(request: Request):
+    """회원 탈퇴(계정 삭제). 본문 {"password": "현재 비밀번호"} · 헤더 X-HS-Token. 401 비로그인 · 400 비밀번호 없음 · 403 비밀번호 불일치 · 429 과다 요청."""
+    return await _handle_account_delete(request)
+
+
+@app.post("/api/auth/account/delete")
+async def api_auth_delete_account_post(request: Request):
+    """DELETE 본문이 전달되지 않는 환경(일부 프록시·웹뷰)용 같은 동작의 POST 주소."""
+    return await _handle_account_delete(request)

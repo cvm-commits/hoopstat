@@ -44,6 +44,88 @@ def extract_youtube_id(url: str) -> str:
     return ""
 
 
+# ---- W1: 영상 주소 엄격 검증 (회원이 입력한 글자를 그대로 저장·출력하지 않는다 → 스크립트 삽입 차단) ----
+_YT_ID_RE = re.compile(r"^[0-9A-Za-z_-]{11}$")
+_YT_HOSTS = frozenset({
+    "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+    "youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com",
+})
+_YT_PATH_ID_RE = re.compile(r"^/(?:live|embed|shorts|v)/([0-9A-Za-z_-]{11})/?$")
+_YT_SHORT_PATH_RE = re.compile(r"^/([0-9A-Za-z_-]{11})/?$")
+_URL_UNSAFE_RE = re.compile(r"[\s\x00-\x1f\x7f\"'<>`\\{}|^]")
+VIDEO_QUALITY_CHOICES = (360, 480, 720, 1080, 1440, 2160)
+
+
+def is_valid_youtube_id(value) -> bool:
+    """유튜브 영상 ID 형식(영문·숫자·_·- 11자)인지."""
+    return isinstance(value, str) and bool(_YT_ID_RE.match(value))
+
+
+def canonical_youtube_url(youtube_id) -> str:
+    """검증된 11자 ID로만 조립한 표준 주소. ID가 형식에 맞지 않으면 빈 문자열."""
+    return f"https://www.youtube.com/watch?v={youtube_id}" if is_valid_youtube_id(youtube_id) else ""
+
+
+def parse_youtube_url(url) -> str:
+    """http:// 또는 https:// 로 시작하는 유튜브 주소일 때만 11자 영상 ID를 돌려준다.
+    javascript:·data: 같은 다른 스킴, 유튜브가 아닌 호스트, 따옴표·꺾쇠·공백·제어문자가 섞인 문자열은 모두 '' 로 거절한다.
+    (주소창에서 복사하다 스킴이 빠진 'youtu.be/…', 'www.youtube.com/…' 는 https:// 를 붙여 같은 검사를 거친다.)"""
+    from urllib.parse import parse_qs, urlsplit
+
+    s = str(url or "").strip()
+    if not s or len(s) > 300 or _URL_UNSAFE_RE.search(s):
+        return ""
+    if not re.match(r"^https?://", s, re.I):
+        if re.match(r"^(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/", s, re.I):
+            s = "https://" + s
+        else:
+            return ""
+    try:
+        parts = urlsplit(s)
+        host = (parts.hostname or "").lower()
+        if parts.scheme.lower() not in ("http", "https") or parts.username or parts.password or host not in _YT_HOSTS:
+            return ""
+        if parts.port not in (None, 80, 443):
+            return ""
+    except ValueError:
+        return ""
+    path = parts.path or "/"
+    if host.endswith("youtu.be"):
+        m = _YT_SHORT_PATH_RE.match(path)
+        return m.group(1) if m else ""
+    m = _YT_PATH_ID_RE.match(path)
+    if m:
+        return m.group(1)
+    if path.rstrip("/") == "/watch":
+        vid = (parse_qs(parts.query).get("v") or [""])[0]
+        return vid if is_valid_youtube_id(vid) else ""
+    return ""
+
+
+def safe_youtube_url(url, youtube_id="") -> str:
+    """공개 응답에 실어도 안전한 영상 주소. 저장된 값이 엄격 검사를 통과하면(ID가 주어지면 그 ID와도 같으면) 그대로,
+    아니면 youtube_id 로 표준 주소를 다시 조립한다. 둘 다 안 되면 빈 문자열(= 화면이 링크를 그리지 않는다)."""
+    vid = youtube_id if is_valid_youtube_id(youtube_id) else ""
+    s = str(url or "").strip()
+    parsed = parse_youtube_url(s)
+    if parsed and (not vid or parsed == vid) and re.match(r"^https?://", s, re.I):
+        return s
+    return canonical_youtube_url(vid or parsed)
+
+
+# 팀 전적 집계 규칙 판 번호. 2 = 점수 없는 경기(0:0 분석 대기)를 전적에서 뺀 판.
+# get_team_rankings 가 각 행에 rec_v 로 싣는다 → 서버가 사전 집계 테이블(team_summary_cache)의 옛 판 행을 알아보고 쓰지 않는다.
+TEAM_RECORD_VERSION = 2
+
+
+def is_unscored_game(score_a_official, score_b_official, event_pts_a, event_pts_b) -> bool:
+    """점수가 아직 없는 경기(분석 대기·일정만 등록)인지. 화면에 보여 줄 점수(resolve_display_score)가 0:0 이면 True.
+    - 양 팀 이벤트 득점 합이 모두 0이고, 공식 점수가 한 칸이라도 비어 있거나(null) 0:0 자리표시값일 때다.
+    - 실제 동점(36:36, 8:8)이나 공식 점수만 있는 경기는 False → 전적(승·패·무)에 그대로 들어간다.
+    농구에 0:0 경기는 없으므로 이런 경기는 전적·경기 수·평균 득점·참가 대회 수에 넣지 않는다(가짜 무승부 방지)."""
+    return resolve_display_score(event_pts_a, event_pts_b, score_a_official, score_b_official) == (0, 0)
+
+
 def init_db():
     """테이블 생성 및 기존 DB 자동 마이그레이션(PostgreSQL 운영 모드에서는 사전 생성 스키마 사용)."""
     if os.environ.get("DATABASE_URL", "").strip():
@@ -361,29 +443,104 @@ def set_player_affiliation_status(player_id, team_name, status):
         _save_affiliation(conn, label, status, label["is_primary"])
 
 
-def find_similar_players(player_id, limit=12):
-    """실명의 공백을 빼고 비교해 일치하는 선수의 출전·득점 기록을 반환한다."""
+def _name_key(name) -> str:
+    """이름 비교용 키: 모든 공백 문자(띄어쓰기·탭·줄바꿈·전각 공백 등)를 뺀 실명."""
+    return "".join(str(name or "").split())
+
+
+def _flag_on(value) -> bool:
+    """is_name_public 같은 플래그를 DB 종류(INTEGER·BOOLEAN·TEXT)와 무관하게 파이썬에서 해석한다."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "t", "y", "yes")
+    return bool(value)
+
+
+def _is_real_name_entry(real_name, jersey_no) -> bool:
+    """실제 이름이 등록된 선수인지(자리표시값 '팀명 #번호', 미상·벤치 등번호는 제외)."""
+    rn = str(real_name or "").strip()
+    return bool(rn) and "#" not in rn and str(jersey_no or "") not in ("미상", "벤치")
+
+
+def _in_chunks(values, size=400):
+    values = list(values)
+    for i in range(0, len(values), size):
+        yield values[i:i + size]
+
+
+def find_similar_players(player_id, limit=12, include_private=False):
+    """실명의 공백을 빼고 비교해 일치하는 선수의 출전·득점 기록을 반환한다.
+
+    SQLite·PostgreSQL 어느 쪽에서도 같은 SQL로 돈다(사용자 정의 함수·정수 불리언 CASE·GROUP BY 확장을 쓰지 않는다).
+    - 이름 키는 파이썬에서 만든다. SQL 은 "글자가 같은 순서로 들어 있는 이름"까지만 넓게 고르고, 정확한 비교는 파이썬이 한다.
+    - is_name_public 은 SQL 에서 비교하지 않고 파이썬에서 해석한다(운영 DB 컬럼 타입과 무관).
+    - include_private=True(사이트의 "등록된 실명은 모두 노출" 규칙)면 공개 플래그와 무관하게 같은 이름의 선수를 모두 후보로 준다.
+      False 면 공개 선수만 후보이고, 기준 선수가 비공개면 빈 목록이다.
+    """
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 12
     with closing(get_connection()) as conn:
-        conn.create_function("name_key", 1, lambda name: "".join((name or "").split()))
-        player = conn.execute("SELECT name_key(real_name) FROM players WHERE id = ?", (player_id,)).fetchone()
-        if player is None:
+        base = conn.execute(
+            "SELECT real_name, jersey_no, is_name_public FROM players WHERE id = ?", (player_id,)
+        ).fetchone()
+        if base is None:
             raise LookupError("선수를 찾을 수 없습니다.")
-        if not player[0] or limit <= 0:
+        key = _name_key(base["real_name"])
+        if not key or limit <= 0 or not _is_real_name_entry(base["real_name"], base["jersey_no"]):
             return []
+        if not include_private and not _flag_on(base["is_name_public"]):
+            return []
+        like = "%" + "%".join(("!" + ch) if ch in "!%_" else ch for ch in key) + "%"
         rows = conn.execute(
-            """SELECT p.id AS player_id, p.team_name, p.jersey_no,
-                      CASE WHEN p.is_name_public THEN TRIM(p.real_name) ELSE '' END AS real_name,
-                      COALESCE(t.category, '') AS category,
-                      COUNT(DISTINCT e.game_id) AS games_played, COALESCE(SUM(e.points), 0) AS total_pts
-               FROM players p LEFT JOIN teams t ON t.team_name = p.team_name
-               LEFT JOIN events e ON e.player_id = p.id
-               WHERE p.id != ? AND p.is_name_public = 1 AND name_key(p.real_name) = ?
+            """SELECT p.id AS player_id, p.team_name, p.jersey_no, p.real_name, p.is_name_public
+               FROM players p
+               WHERE p.id != ? AND p.real_name LIKE ? ESCAPE '!'
                  AND NOT EXISTS (SELECT 1 FROM player_merge_requests m
-                                 WHERE m.secondary_player_id = p.id AND m.status = '승인')
-               GROUP BY p.id ORDER BY games_played DESC, total_pts DESC, p.id LIMIT ?""",
-            (player_id, player[0], limit),
-        )
-        return [dict(row) for row in rows]
+                                 WHERE m.secondary_player_id = p.id AND m.status = '승인')""",
+            (player_id, like),
+        ).fetchall()
+        cands = {}
+        for row in rows:
+            if _name_key(row["real_name"]) != key or not _is_real_name_entry(row["real_name"], row["jersey_no"]):
+                continue
+            if not include_private and not _flag_on(row["is_name_public"]):
+                continue
+            pid = int(row["player_id"])
+            cands[pid] = {
+                "player_id": pid,
+                "team_name": row["team_name"],
+                "jersey_no": row["jersey_no"],
+                "real_name": str(row["real_name"] or "").strip(),
+                "category": "",
+                "games_played": 0,
+                "total_pts": 0,
+            }
+        if not cands:
+            return []
+        for chunk in _in_chunks(cands):
+            marks = ",".join("?" * len(chunk))
+            for row in conn.execute(
+                f"""SELECT player_id, COUNT(DISTINCT game_id) AS games_played, COALESCE(SUM(points), 0) AS total_pts
+                    FROM events WHERE player_id IN ({marks}) GROUP BY player_id""",
+                tuple(chunk),
+            ).fetchall():
+                item = cands.get(int(row["player_id"]))
+                if item is not None:
+                    item["games_played"] = int(row["games_played"] or 0)
+                    item["total_pts"] = int(row["total_pts"] or 0)
+        team_cat = {}
+        for chunk in _in_chunks(sorted({c["team_name"] for c in cands.values() if c["team_name"]})):
+            marks = ",".join("?" * len(chunk))
+            for row in conn.execute(
+                f"SELECT team_name, category FROM teams WHERE team_name IN ({marks})", tuple(chunk)
+            ).fetchall():
+                if row["category"] and not team_cat.get(row["team_name"]):
+                    team_cat[row["team_name"]] = row["category"]
+        for item in cands.values():
+            item["category"] = team_cat.get(item["team_name"], "")
+        out = sorted(cands.values(), key=lambda c: (-c["games_played"], -c["total_pts"], c["player_id"]))
+        return out[:limit]
 
 
 def create_merge_request(primary_pid, secondary_pid, action_type="merge", note=""):
@@ -683,10 +840,16 @@ def get_teams_directory(
     sido: str = "전체",
     category: str = "전체",
     query: str = "",
+    teams=None,
+    rankings=None,
 ):
-    """전국 팀 마스터 디렉토리(좌표·유형·문의정보)와 HoopStat 실제 경기 전적을 결합해 반환한다."""
-    teams = get_all_teams()
-    rankings = get_team_rankings(category_filter="전체", sido_filter="전체")
+    """전국 팀 마스터 디렉토리(좌표·유형·문의정보)와 HoopStat 실제 경기 전적을 결합해 반환한다.
+    teams·rankings 에 미리 읽어 둔 팀 목록(get_all_teams)·전체 팀 전적(get_team_rankings, 필터 전)을 넘기면
+    DB를 다시 집계하지 않는다(W1: 요청마다 전체 경기·이벤트를 다시 훑던 4.8초 집계 제거). 넘긴 목록은 바꾸지 않는다."""
+    if teams is None:
+        teams = get_all_teams()
+    if rankings is None:
+        rankings = get_team_rankings(category_filter="전체", sido_filter="전체")
 
     # 팀명별 전체 전적 + 실제 출전 종별 집합(다연령 클럽의 U10/U12/U15 검색 지원)
     rec_map = {}
@@ -1172,7 +1335,8 @@ def get_games_by_tournament(tournament_name: str):
         elif sb > sa:
             g["winner"] = g["team_b"]
         else:
-            g["winner"] = "무승부"
+            # W1: 점수가 아직 없는 0:0 경기는 무승부가 아니다(결과 미정) → 빈 값
+            g["winner"] = "무승부" if (sa or sb) else ""
     return games
 
 
@@ -1291,7 +1455,8 @@ def get_filtered_games(sido: str = "전체", category: str = "전체", query: st
         elif sb > sa:
             g["winner"] = g["team_b"]
         else:
-            g["winner"] = "무승부"
+            # W1: 점수가 아직 없는 0:0 경기는 무승부가 아니다(결과 미정) → 빈 값
+            g["winner"] = "무승부" if (sa or sb) else ""
         out.append(g)
     return out
 
@@ -1439,6 +1604,15 @@ def get_team_rankings(
     team_agg = {}
     for g in games:
         g_cat = g["category"]
+        # W1: 점수가 아직 없는 경기(분석 대기 0:0)는 팀 반복문에 들어가기 전에 건너뛴다.
+        #     → 경기 수·무승부·평균 득점·참가 대회 수 어디에도 들어가지 않는다(예전에는 0승 0패 N무로 집계됐다).
+        if is_unscored_game(
+            g.get("score_a_official"),
+            g.get("score_b_official"),
+            game_team_stats.get((g["id"], g["team_a"]), {}).get("pts"),
+            game_team_stats.get((g["id"], g["team_b"]), {}).get("pts"),
+        ):
+            continue
         for tname, opp in ((g["team_a"], g["team_b"]), (g["team_b"], g["team_a"])):
             meta = teams_meta.get(
                 tname,
@@ -1520,6 +1694,7 @@ def get_team_rankings(
         gcnt = max(1, entry["games"])
         tcnt = max(1, len(entry.pop("_tournaments", set())))
         entry.pop("_game_ids", None)
+        entry["rec_v"] = TEAM_RECORD_VERSION
         entry["tournaments"] = tcnt
         entry["win_rate"] = round((entry["wins"] / gcnt) * 100, 1)
         # 베이지안 보정승률((승+2)/(경기+4)): 소표본·단일대회 전승팀의 100% 왜곡 방지
@@ -1537,32 +1712,71 @@ def get_region_rankings(
     category_filter: str = "전체",
     sido_filter: str = "전체",
     level: str = "시·군·구별",
+    team_rows=None,
+    players=None,
 ):
-    """지역별(시·도별 또는 시·군·구별) 팀 수, 승률, 평균 득점, 지역 최다 득점 선수를 집계한다."""
-    team_rows = get_team_rankings(category_filter=category_filter, sido_filter=sido_filter)
-    players = get_player_stats_summary(
-        category_filter=category_filter,
-        sido_filter=sido_filter,
-        include_unknown=False,
-        sort_by="득점순",
-        rank_mode="평균",
-    )
+    """지역별(시·도별 또는 시·군·구별) 팀 수, 승률, 평균 득점, 지역 최다 득점 선수를 집계한다.
+    team_rows·players 에 미리 읽어 둔 전체 팀 전적(get_team_rankings)·선수 요약(get_player_stats_summary, 필터 전)을
+    넘기면 DB를 다시 집계하지 않고 같은 규칙(종별·시도 필터, 정렬)으로 계산한다
+    (W1: 요청마다 전체 경기·이벤트를 두 번 훑던 10초대 집계를 메모리 계산으로 바꾼다). 넘긴 목록·행은 바꾸지 않는다."""
+    want_sido = normalize_region_sido(sido_filter) if sido_filter != "전체" else ""
+    if team_rows is None:
+        team_rows = get_team_rankings(category_filter=category_filter, sido_filter=sido_filter)
+    else:
+        team_rows = [
+            t for t in team_rows
+            if (category_filter == "전체" or t.get("category") == category_filter)
+            and (not want_sido or normalize_region_sido(t.get("region_sido", "")) == want_sido)
+        ]
+        # get_team_rankings 와 같은 순서(보정승률 → 대회 수 → 경기 수 → 득실차 → 평균득점) = 지역 "대표 팀" 선정 기준
+        team_rows.sort(key=lambda x: (
+            -float(x.get("power_win_rate") or 0), -int(x.get("tournaments") or 0), -int(x.get("games") or 0),
+            -float(x.get("pt_diff") or 0), -float(x.get("avg_pts") or 0),
+        ))
+    if players is None:
+        players = get_player_stats_summary(
+            category_filter=category_filter,
+            sido_filter=sido_filter,
+            include_unknown=False,
+            sort_by="득점순",
+            rank_mode="평균",
+        )
+    else:
+        players = [
+            p for p in players
+            if p.get("jersey_no") not in ("미상", "벤치")
+            and (category_filter == "전체" or p.get("category") == category_filter)
+            and (not want_sido or normalize_region_sido(p.get("region_sido", "")) == want_sido)
+        ]
+        # get_player_stats_summary(sort_by="득점순", rank_mode="평균") 와 같은 순서 = 지역 "최다 득점자" 선정 기준
+        players.sort(key=lambda p: (
+            -float(p.get("ppg") or 0), -float(p.get("eff_pg") or 0), -float(p.get("rpg") or 0),
+            int(p["jersey_no"]) if str(p.get("jersey_no")).isdigit() else 999,
+        ))
 
     region_mvp = {}
     for p in players:
-        if p.get("games_played", 0) <= 0:
+        if int(p.get("games_played") or 0) <= 0:
             continue
         if is_malformed_tournament_team(p.get("team_name", "")):
             continue
         r_sido = normalize_region_sido(p.get("region_sido", ""))
         if r_sido == "미지정":
             continue
-        key = r_sido if level == "시·도별" else f"{r_sido} {p['region_sigungu']}"
+        key = r_sido if level == "시·도별" else f"{r_sido} {p.get('region_sigungu', '미지정')}"
         if level != "시·도별" and p.get("region_sigungu", "미지정") == "미지정":
             continue
         if key not in region_mvp:
-            clean_tn = clean_team_display_name(p["team_name"])
-            region_mvp[key] = f"{clean_tn} {p['player_label']} (평균 {p['ppg']}점)"
+            clean_tn = clean_team_display_name(p.get("team_name") or "")
+            # 미리 읽어 둔 선수 요약에는 player_label 이 없는 행(사전 집계 전 신규 선수를 실시간으로 계산한 행)도 섞일 수 있다
+            # → 없으면 같은 형식("#등번호 이름")으로 만들어 쓴다. (없는 키를 바로 읽으면 지역 순위 전체가 500 이 된다)
+            label = p.get("player_label")
+            if not label:
+                nm = str(p.get("name_display") or "").strip()
+                no = p.get("jersey_no")
+                no = ("" if no is None else str(no).strip()) or "미상"      # 등번호가 비어 있어도 "#None" 으로 찍히지 않게(등번호 0 은 그대로)
+                label = f"#{no} {nm}" if nm and nm != "미등록" else f"#{no} (이름 미등록)"
+            region_mvp[key] = f"{clean_tn} {label} (평균 {p.get('ppg') or 0}점)"
 
     reg_agg = {}
     for t in team_rows:
@@ -1774,9 +1988,13 @@ def get_player_game_log(player_id: int, conn=None):
             opp, my_s, opp_s = r["team_b"], sa, sb
         else:
             opp, my_s, opp_s = r["team_a"], sb, sa
-        wl = "승" if my_s > opp_s else ("패" if my_s < opp_s else "무")
         r["opponent"] = opp
-        r["result_str"] = f"{wl} ({my_s}:{opp_s})"
+        if my_s == 0 and opp_s == 0:
+            # W1: 양 팀 점수가 아직 없는 경기(득점 장면 미집계)는 "무 (0:0)" 가짜 무승부로 쓰지 않는다.
+            r["result_str"] = "결과 미집계"
+        else:
+            wl = "승" if my_s > opp_s else ("패" if my_s < opp_s else "무")
+            r["result_str"] = f"{wl} ({my_s}:{opp_s})"
         out.append(r)
     return out
 
@@ -1817,10 +2035,12 @@ def add_game(
     submitted_by="",
     analysis_status="분석중",
 ) -> int:
-    """새 경기와 팀 지역 메타데이터·첨부 기록지 정보를 DB에 추가한다."""
-    yt_id = extract_youtube_id(youtube_url)
+    """새 경기와 팀 지역 메타데이터·첨부 기록지 정보를 DB에 추가한다.
+    W1: 영상 주소는 http(s) 유튜브 주소만 받고, 받은 글자가 아니라 영상 ID로 다시 조립한 표준 주소를 저장한다."""
+    yt_id = parse_youtube_url(youtube_url)
     if not yt_id:
         raise ValueError("올바른 유튜브 URL이 아닙니다.")
+    youtube_url = canonical_youtube_url(yt_id)
 
     # 시·도가 입력된 경우에만 팀 지역을 업데이트하고, 비어있으면 기존 팀 정보를 보존한다.
     conn = get_connection()
@@ -2052,6 +2272,41 @@ def get_official_records(team_filter: str = "전체", player_name: str = "", con
     return out
 
 
+OFFICIAL_LIST_COLUMNS = (
+    "id", "team_name", "jersey_no", "player_name", "league_name", "category",
+    "games", "pts", "reb", "ast", "stl", "blk", "ppg", "rpg", "apg", "spg",
+)
+
+
+def get_official_record_rows(conn=None) -> list:
+    """공식 기록 목록 화면용 경량 행 전체(OFFICIAL_LIST_COLUMNS 순서의 튜플).
+    - 화면에 쓰는 열만 읽는다(출처 주소·비고 등은 싣지 않는다).
+    - 정렬은 팀명 → 득점 내림차순 → id 로 고정한다(같은 득점이 많아도 페이지 경계에서 행이 겹치거나 빠지지 않게).
+    - 팀명·리그명처럼 반복되는 문자열은 한 객체를 함께 쓰게 해 서버 메모리를 아낀다."""
+    if conn is None:   # 연결을 넘겨받지 않았으면 직접 열고 반드시 닫는다
+        conn = get_connection()
+        try:
+            return get_official_record_rows(conn=conn)
+        finally:
+            conn.close()
+    rows = conn.execute(
+        "SELECT id, team_name, jersey_no, player_name, league_name, category, games, pts, reb, ast, stl, blk"
+        " FROM official_records ORDER BY team_name, pts DESC, id"
+    ).fetchall()
+    pool: dict = {}
+    out = []
+    for r in rows:
+        games, pts, reb, ast, stl, blk = (int(r[k] or 0) for k in ("games", "pts", "reb", "ast", "stl", "blk"))
+        g = max(1, games)
+        texts = [str(r[k] if r[k] is not None else "") for k in ("team_name", "jersey_no", "player_name", "league_name", "category")]
+        team, jersey, pname, league, cat = (pool.setdefault(s, s) for s in texts)
+        out.append((
+            int(r["id"]), team, jersey, pname, league, cat, games, pts, reb, ast, stl, blk,
+            round(pts / g, 1), round(reb / g, 1), round(ast / g, 1), round(stl / g, 1),
+        ))
+    return out
+
+
 def add_coach_feedback(event_id: int, comment: str, tag: str = "👍 굿플레이", coach_name: str = "감독"):
     """특정 타임라인 장면에 감독·코치 1:1 피드백 메모를 저장한다."""
     if not (comment or "").strip():
@@ -2148,14 +2403,28 @@ def register_game_video(
          기존 영상은 삭제하지 않고 백업(is_primary=0)으로 보존한다.
        - 화질이 같거나 낮으면 백업(is_primary=0)으로 보관한다.
     2) 다른 각도이면 해당 각도의 대표(is_primary=1) 멀티앵글 영상으로 추가 등록한다.
+    W1: 영상 주소는 http(s) 유튜브 주소만 받고, 받은 글자가 아니라 영상 ID로 다시 조립한 표준 주소를 저장한다.
+        화질 값은 144~4320 범위로 묶는다(터무니없이 큰 값으로 대표 영상 자리를 영구히 차지하지 못하게).
     """
-    yt_id = extract_youtube_id(youtube_url)
+    yt_id = parse_youtube_url(youtube_url)
     if not yt_id:
         raise ValueError("올바른 유튜브 URL이 아닙니다.")
+    youtube_url = canonical_youtube_url(yt_id)
+    try:
+        quality_score = max(144, min(4320, int(quality_score)))
+    except (TypeError, ValueError):
+        raise ValueError("화질 값이 올바르지 않습니다.")
+    try:
+        time_offset_sec = max(-86400, min(86400, int(time_offset_sec or 0)))
+    except (TypeError, ValueError):
+        time_offset_sec = 0
+    camera_angle = (str(camera_angle or "").strip() or "중앙 풀코트")[:30]
 
     conn = get_connection()
     try:
         cur = conn.cursor()
+        if not cur.execute("SELECT id FROM games WHERE id = ?", (game_id,)).fetchone():
+            raise ValueError("경기를 찾을 수 없습니다.")   # 없는 경기에 영상 행만 따로 남지 않게
         existing_same_angle = cur.execute(
             "SELECT id, quality_score, youtube_id FROM game_videos WHERE game_id = ? AND camera_angle = ? AND is_primary = 1",
             (game_id, camera_angle),

@@ -1,6 +1,6 @@
 # HoopStat 런칭 전 할 일 (Pre-Launch Checklist)
 
-> 마지막 업데이트: 2026-12-24
+> 마지막 업데이트: 2026-12-25
 > 위치: `C:\Users\seoji\.gemini\antigravity\scratch\hoopstat\PRE_LAUNCH_TODO.md`
 
 ## 🚨 런칭 전 필수 할 일
@@ -158,7 +158,7 @@
 - [ ] `#6723` 삭제 뒤 `신엄중 #미상`(선수 102954)의 요약 캐시에 배구 경기 1경기가 남아 있을 수 있음(득점 0, 순위 제외 대상) — 다음 `refresh_pg_summary_cache.py` 정기 실행 때 정리됨
 - [ ] 로컬 `hoopstat.db`(SQLite)에 `#6723`이 남아 있으면 SQLite→PG 재이관 시 되살아남 — 재이관 전에 확인
 - [ ] 수집기의 `배구`·`족구` 제외는 단순 부분 일치(`harvest_wave*`, `sync_youtube_api_discovery`) — "…배구리시농구대회"처럼 붙여 쓴 농구 대회명이 걸러질 수 있음(스웜 가드는 `농구` 표기가 있으면 통과). 공용 함수로 통일할지 결정
-- [ ] 즐겨찾기 동기화: 다른 기기에서 뺀 찜은 다음 접속 때 반영(실시간 아님). 두 기기에서 동시에 바꾸면 합집합으로 합쳐져 뺀 항목이 되살아날 수 있음. 회원 탈퇴 기능이 생기면 `user_favorites` 행도 함께 삭제할 것
+- [ ] 즐겨찾기 동기화: 다른 기기에서 뺀 찜은 다음 접속 때 반영(실시간 아님). 두 기기에서 동시에 바꾸면 합집합으로 합쳐져 뺀 항목이 되살아날 수 있음. 회원 탈퇴 시 `user_favorites` 행 삭제는 Wave 1에서 반영함(2026-12-25)
 - [ ] 맞대결 최다 득점자는 선수의 **현재 소속팀** 기준·최근 50경기 한정 — 이적 선수는 빠질 수 있음
 - [ ] 배포 후 실측: 아이폰 사파리/카톡 인앱 브라우저의 홈 화면 추가 배너, 단톡방 요약 붙여넣기 모양, 운영 PostgreSQL에서 `user_favorites` 테이블 자동 생성, `/sitemap.xml` 팀 URL 수
 
@@ -172,3 +172,20 @@
 - [ ] 6개 팀 옛 표기가 남은 보조 테이블: `official_records` 16행 · `schedules` 5행(선수 상세의 공식기록 매칭은 공백 무시라 영향 없음) — 12/23 통합분과 함께 일괄 정리 여부 결정
 - [ ] 다중 인스턴스에서는 선수 상세 캐시 무효화가 요청을 받은 인스턴스에만 적용된다(다른 인스턴스는 최대 2분 뒤 반영, 글 쓴 본인은 `fresh=1` 재조회로 즉시 반영)
 - [ ] 실기기 확인: iOS Safari 에서 썸네일 재생 버튼 1회 탭으로 재생되는지, 터치 스크롤 중 prefetch 오발이 없는지
+
+## Wave 1: 핵심 에러 · 느린 API · 글꼴 경량화 · 앱 스토어 심사 필수 항목 후속 과제 *(2026-12-25 추가)*
+- [x] `/api/players/{id}/similar` PostgreSQL 500 수정(SQLite 전용 함수 제거), 팀 전적 0:0 가짜 무승부 제외(`db.TEAM_RECORD_VERSION = 2`), 상단바 "+ 영상 등록" 잘림·모바일 가로 넘침 수정, 앱 안 "홈 화면에 추가" 배너 차단, 없는 경기 안내·"다시 시도"(+ 늦게 도착한 경기 상세 응답이 지금 화면을 덮지 않게 차단), 새해 초 직전 시즌 순위 폴백, 영상 URL 엄격 검증·공개 응답 내부 필드 정리, Pretendard 동적 서브셋, 지역 순위·팀 지도·공식 기록 캐시/페이징, 회원 탈퇴(`DELETE /api/auth/account` · `/account-deletion`), `/.well-known` 2종, 회귀 테스트 추가 — 근거: `docs/fable_max_audit_20261225.md`
+- [ ] **Wave 1 운영 배포**: 코드는 로컬에만 있음(미커밋·미배포). `docs/cloud_run_deploy_prompt.md` 절차로 배포 후 `python verify_live_deploy.py`(기준 버전 `20261225w1`)로 확인
+- [ ] **배포 직후 팀 전적 재집계(필수)**: `python refresh_pg_summary_cache.py` 1회 실행 → `/admin` [라이브 캐시 즉시 갱신]. 재집계 전에는 옛 `team_summary_cache` 행(전적 판 표시 없음)을 무시하고 실시간으로 계산하므로 수치는 맞지만 팀 순위·지역 순위 첫 응답이 느리다
+- [ ] **App Links / Universal Links 환경변수**: Cloud Run에 `HOOPSTAT_ANDROID_SHA256`(Play 앱 서명 키 + 업로드 키 SHA-256, 쉼표 구분) · `HOOPSTAT_APPLE_TEAM_ID`(10자) 설정. 미설정이면 빈 목록의 유효한 JSON만 내려가 앱 링크가 연결되지 않는다. 설정 뒤 `https://hoopstat.web.app/.well-known/assetlinks.json` · `apple-app-site-association` 내용 확인
+- [ ] **스토어 심사 자료에 회원 탈퇴 주소 기입**: Play Console "데이터 삭제" 항목과 App Store 심사 메모에 `https://hoopstat.web.app/account-deletion` 기입, 심사용 테스트 계정 준비
+- [ ] **앱 재빌드**: `mobile_app/capacitor.config.ts`에 `appendUserAgent: 'HoopStatApp/1.0'` 추가함 → `npx cap sync` 후 새 빌드부터 적용(기존 빌드는 `window.Capacitor` 감지에만 의존 — 로컬 브라우저 모의 확인만 했고 실기기 미확인). 실기기(iOS·Android 앱)에서 배너 미노출·회원 탈퇴 흐름·상단바/가로 넘침·느린 통신망에서 경기 상세 전환(정렬 연타, 경기 바꿔 열기) 확인
+- [ ] **회원 탈퇴 정책 확정**: 지금은 즉시 삭제(계정·찜·대회 신청·재설정 코드), 게시글은 본문을 남기고 작성자만 "탈퇴한 회원"으로 익명화. 본문까지 지울지, 유예 기간을 둘지 결정. 약관·방침 문구를 이에 맞춰 고쳤으므로(문서 판 `2026-12-25`, `web_server._TERMS_VERSION` 동일) 법률 검토·변경 공지 필요
+- [ ] **유튜브 외 영상 주소·직접 업로드만 있는 등록은 400으로 거절됨**(영상 URL 엄격 검증) — 등록 화면의 직접 업로드 입력란을 정리할지, 별도 저장 경로를 만들지 결정
+- [ ] **글꼴 파일 선택 확인**: 가변 글꼴 동적 서브셋(`pretendardvariable-dynamic-subset.min.css`, 로컬 실측 약 519KB·19개 파일)을 적용. 요청서에 적힌 `pretendard-dynamic-subset.min.css`(같은 조건 약 898KB·73개 파일)로 바꾸려면 `index.html`·개별 페이지 5개의 link 한 줄과 무결성 값(`integrity`)만 교체
+- [ ] `HOOPSTAT_AUTO_REFRESH_SUMMARY=1`(웹 서버 안에서 전체 재집계 허용) 사용 여부 결정 — 기본은 꺼짐(수십 초·메모리 수백 MB)
+- [ ] 운영 PostgreSQL 실측: `/similar` 200, 지역 순위·팀 지도·공식 기록·선수 순위 응답 시간/용량(감사 기준 10.8초·4.8초 2.1MB·2.1초 5.2MB·1.4~2.8초), 테스트 계정으로 회원 탈퇴 1회(로컬은 SQLite로만 검증함)
+- [ ] 다중 인스턴스에서는 10분 캐시·예열이 인스턴스별로 따로 돈다(새 인스턴스의 첫 요청은 느릴 수 있음) — 최소 인스턴스 1 유지 여부와 함께 결정
+- [ ] 아이폰 노치·홈 바 여백(`viewport-fit=cover` + safe-area)은 실기기 확인이 필요해 적용하지 않음
+- [ ] Wave 1에서 하지 않은 감사 항목: 표 이름 열 고정, 빈 영상 상자 접기, 티커 "LIVE" 표기 정리, 신고 링크, 없는 주소의 HTML 404 페이지
+- [ ] 참고(기존 불일치, 미변경): 팀 순위 집계(`db.get_team_rankings`)는 "분석중"이 아닌 경기의 이벤트 득점을 쓰고, 경기 화면 점수는 `resolve_display_score`를 쓴다 — 공식 점수만 있는 경기의 승패가 두 화면에서 다를 수 있는지 점검

@@ -10,7 +10,7 @@
 | Cloud Run 서비스 / 리전 | `hoopstat-web` / `asia-northeast3` (서울) |
 | 공개 주소 | https://hoopstat.web.app (Firebase Hosting → Cloud Run 리라이트, `firebase.json`) |
 | 빌드 방식 | 저장소 루트 `Dockerfile` (`requirements_web.txt` 에 `pillow` 포함 — OG 이미지 렌더에 필수) |
-| 이번 배포 판 | 정적 자산 캐시 버전 `20261224fp7` + 관리자 첫 로그인 비밀번호 변경(`/admin`, `admin.js?v=20261224pin1`) |
+| 이번 배포 판 | 정적 자산 캐시 버전 `20261225w1` (Wave 1: 팀 전적 0:0 무승부 제거 · `/similar` 500 수정 · 회원 탈퇴 · App Links · 공식 기록/팀 지도 페이징 · 폰트 경량화) + 관리자 첫 로그인 비밀번호 변경(`/admin`, `admin.js?v=20261224pin1`) |
 
 ### 대표님이 정한 환경변수 값 (2026-12-24)
 
@@ -37,7 +37,7 @@
 [고정 값]
 - GCP 프로젝트: project-efdb55d1-dcff-44dd-85c
 - Cloud Run 서비스: hoopstat-web / 리전: asia-northeast3
-- 기대 캐시 버전: 20261224fp7
+- 기대 캐시 버전: 20261225w1
 
 [0. 사전 점검]
 1) 저장소 폴더(hoopstat)로 이동해서 `git status` 로 작업 트리가 깨끗한지 확인해. 커밋 안 된 변경이 있으면 건드리지 말고 나에게 먼저 물어봐.
@@ -49,12 +49,13 @@
 [1. 최신 코드 받기]
 1) `git pull origin main`
 2) 아래가 모두 맞는지 확인해. 하나라도 아니면 멈추고 알려 줘.
-   - `web_static/index.html` 안에 `app.js?v=20261224fp7` 와 `styles.css?v=20261224fp7` 가 있다.
+   - `web_static/index.html` 안에 `app.js?v=20261225w1` 와 `styles.css?v=20261225w1` 가 있다.
+   - `web_static/account_deletion.html` 과 `web_static/account_deletion.js` 파일이 있다(회원 탈퇴 페이지).
    - `requirements_web.txt` 에 `pillow` 줄이 있다.
    - `verify_live_deploy.py` 파일이 있다.
 3) 로컬 검증(운영 DB를 건드리지 않는 임시 SQLite 테스트):
-   - `python -m py_compile web_server.py db.py swarm_video_helper.py verify_live_deploy.py tests/test_web_qa.py`
-   - `node --check web_static/admin.js`   (node 가 없으면 건너뛰어도 된다)
+   - `python -m py_compile web_server.py db.py refresh_pg_summary_cache.py swarm_video_helper.py verify_live_deploy.py tests/test_web_qa.py`
+   - `node --check web_static/app.js` · `node --check web_static/admin.js` · `node --check web_static/account_deletion.js`   (node 가 없으면 건너뛰어도 된다)
    - `python -m unittest tests/test_web_qa.py`   → 전부 OK 여야 배포한다.
    (테스트에 필요한 패키지가 없으면 `pip install -r requirements_web.txt httpx` 후 다시 실행)
 
@@ -101,7 +102,13 @@
    `python verify_live_deploy.py --url <[0]-3) 에서 본 status.url>`
 4) 검색 차단 확인: `curl -s https://hoopstat.web.app/robots.txt` 결과에 `Disallow: /` 가 있고,
    `curl -sI https://hoopstat.web.app/ | grep -i x-robots-tag` 결과에 `noindex` 가 있어야 한다(HOOPSTAT_ALLOW_INDEX=0).
-5) 나(사용자)에게 이렇게 안내해 줘: "https://hoopstat.web.app/admin 에 초기 비밀번호 qwer1234 로 로그인하면
+5) Wave 1 후속(팀 전적 재집계) — 배포 스모크 검증이 통과한 뒤에만 진행해:
+   - 이번 판부터 점수 없는 0:0(분석 대기) 경기는 무승부로 세지 않는다. 운영 DB 의 사전 집계표(team_summary_cache)는 옛 규칙으로 만들어져 있어서,
+     새 서버는 그 표를 쓰지 않고 요청 때마다 직접 계산한다(화면 숫자는 바로 맞지만 첫 응답이 느리다).
+   - 사전 집계표를 새 규칙으로 다시 만들려면 운영 DB 접속 환경변수(DATABASE_URL)가 설정된 셸에서 `python refresh_pg_summary_cache.py` 를 1회 실행해야 한다.
+     이 작업은 운영 DB 에 쓰기를 하므로 **나(사용자)에게 먼저 실행 여부를 물어보고**, 허락하면 실행해. 접속 문자열은 화면·로그에 출력하지 마.
+   - 재집계 후에는 /admin → 대시보드의 [라이브 캐시 즉시 갱신] 버튼을 한 번 눌러 서버 메모리 캐시를 새로 채워 달라고 나에게 안내해 줘.
+6) 나(사용자)에게 이렇게 안내해 줘: "https://hoopstat.web.app/admin 에 초기 비밀번호 qwer1234 로 로그인하면
    '🔐 첫 로그인 비밀번호 변경' 창이 뜹니다. 현재 비밀번호(qwer1234)와 새 비밀번호(8자 이상)를 입력해 지금 바로 바꿔 주세요.
    바꾼 뒤에는 새 비밀번호로만 로그인되고, 오른쪽 위 [비밀번호 변경] 버튼으로 언제든 다시 바꿀 수 있습니다."
    새 비밀번호는 나만 알면 되니 너에게 알려 달라고 하지 마.
@@ -115,6 +122,7 @@
 - 환경변수 HOOPSTAT_ADMIN_PIN / HOOPSTAT_ALLOW_INDEX / HOOPSTAT_AUTH_SECRET 설정 여부(AUTH_SECRET 값은 쓰지 말 것, 새로 만들었는지 여부만)
 - GitHub 시크릿 HOOPSTAT_ADMIN_PIN 일치 확인 여부, 검색 차단(robots.txt · X-Robots-Tag) 확인 결과
 - verify_live_deploy.py 결과(통과/실패/경고 건수와 FAIL·WARN 줄 원문)
+- 팀 전적 재집계(refresh_pg_summary_cache.py) 실행 여부와 결과(실행하지 않았다면 그 사유)
 - 롤백했다면 그 사유
 ```
 
@@ -132,10 +140,18 @@
 - [ ] 변경 후: 로그아웃 → 초기 비밀번호(`qwer1234`)로는 로그인 **안 됨**, 새 비밀번호로는 로그인되고 5개 탭(대시보드·선수·신청/문의·정정/삭제·회원)이 모두 열리는지
 - [ ] 다음 날 GitHub Actions(일정·스탯·유튜브·뮤즈 동기화) 실행 결과가 초록색(성공)인지 — 비밀번호를 바꿔도 크론은 환경변수 PIN 으로 계속 동작
 - [ ] 구글·네이버에서 `site:hoopstat.web.app` 검색 시 결과가 없는지(검색 차단 유지)
+- [ ] **(Wave 1)** 팀 순위·팀 페이지에서 `0승 0패 N무` 같은 가짜 무승부가 사라졌는지(점수 없는 분석 대기 경기는 전적에서 제외)
+- [ ] **(Wave 1)** 선수 상세 → "같은 이름의 다른 기록" 영역이 오류 없이 열리는지(운영 PostgreSQL 에서 500 이 나던 곳)
+- [ ] **(Wave 1)** 로그인 → 메뉴의 **회원 탈퇴** → `/account-deletion` 에서 테스트 계정으로 비밀번호 확인 후 탈퇴 → 같은 이메일로 다시 가입되는지
+- [ ] **(Wave 1)** PC 화면 너비 1024~1536px 에서 상단 **"+ 영상 등록"**(좁으면 "+ 등록") 버튼이 잘리지 않는지, 휴대폰 선수 상세가 좌우로 밀리지 않는지
+- [ ] **(Wave 1)** 안드로이드/아이폰 **앱 안에서는** "📲 홈 화면에 추가" 배너·"앱 설치" 버튼이 보이지 않는지(사파리·크롬에서는 그대로 보임)
+- [ ] **(Wave 1)** 스토어 등록 후: Cloud Run 환경변수 `HOOPSTAT_ANDROID_SHA256`(Play Console 앱 서명 SHA-256, 여러 개면 쉼표), `HOOPSTAT_APPLE_TEAM_ID`(Apple 팀 ID 10자리) 설정 →
+      `/.well-known/assetlinks.json`, `/.well-known/apple-app-site-association` 에 앱 정보가 채워지는지(미설정이어도 빈 구조의 유효한 JSON 으로 응답)
 
 ## `verify_live_deploy.py` 가 점검하는 항목
 
-`/`(캐시 버전·og:image) · `/admin` · `/signup` · `/login`(no-store) · `/privacy` · `/terms` · `/request-removal` · `/manifest.json` · `/sw.js` ·
+`/`(캐시 버전·og:image) · `/admin` · `/signup` · `/login`(no-store) · `/privacy` · `/terms` · `/request-removal` · `/account-deletion` · `/manifest.json` · `/sw.js` ·
 `/sitemap.xml`(팀 URL 포함 여부) · `/robots.txt` · `/api/og/default.png`(PNG 시그니처·1200x630) · `/api/rankings/players` · `/api/rankings/teams` ·
-`/api/teams/profile` · `/api/teams/h2h` · `/docs`·`/openapi.json` 404 · `/api/auth/me` no-store · `/api/user/favorites` 401·no-store · `/api/admin/overview` 차단.
+`/api/players/{id}/similar`(운영 DB 500 재발 감시) · `/api/official-records`(100건 페이징) · `/api/teams/directory`(경량 응답) · `/api/teams/profile` · `/api/teams/h2h` ·
+`/.well-known/assetlinks.json` · `/.well-known/apple-app-site-association` · `/docs`·`/openapi.json` 404 · `/api/auth/me` no-store · `/api/user/favorites` 401·no-store · `/api/admin/overview` 차단.
 모두 읽기 전용 GET 이며 서버 데이터를 바꾸지 않는다. 옵션: `--url`, `--expect-version`, `--timeout`, `--no-color`.

@@ -345,8 +345,8 @@ def sync_recent_stats(max_pages: int = 2, max_new_games: int = 30) -> dict:
         try:
             import refresh_pg_summary_cache
             if hasattr(refresh_pg_summary_cache, "refresh_all"):
-                refresh_pg_summary_cache.refresh_all()
-                cache_refreshed = True
+                # refresh_all 은 운영 환경변수 스위치가 켜져 있을 때만 재집계하고, 실제로 돌렸을 때만 True 를 돌려준다.
+                cache_refreshed = bool(refresh_pg_summary_cache.refresh_all())
         except Exception:
             pass
 

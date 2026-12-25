@@ -6,7 +6,7 @@ HoopStat 실서버(Cloud Run + Firebase Hosting) 배포 스모크 검증기
 
     python verify_live_deploy.py                         # https://hoopstat.web.app 점검
     python verify_live_deploy.py --url http://127.0.0.1:8080
-    python verify_live_deploy.py --expect-version 20261224fp7
+    python verify_live_deploy.py --expect-version 20261225w1
 
 - 표준 라이브러리만 사용한다(추가 설치 없음). 서버 데이터를 바꾸는 요청은 보내지 않는다.
 - 종료 코드: 실패(FAIL)가 하나라도 있으면 1, 모두 통과(경고 포함)면 0.
@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_URL = "https://hoopstat.web.app"
-DEFAULT_VERSION = "20261224fp7"
+DEFAULT_VERSION = "20261225w1"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # 실제 브라우저와 같은 조건으로 점검한다(자동화 UA는 분당 20회 제한을 받는다)
 HEADERS = {
@@ -154,7 +154,7 @@ def run(base: str, expect_version: str, timeout: float, color: _Color) -> int:
                       "홈 HTML 의 app.js/styles.css 버전이 다릅니다 → 이전 이미지가 떠 있거나 CDN 캐시(최대 60초)가 아직 안 바뀜")
         rep.check('property="og:image"' in home.text, "홈 og:image 메타", "", 0, "og:image 메타 없음")
     for path, needle in (("/admin", "관리자"), ("/signup", "회원가입"), ("/login", "로그인"), ("/privacy", "개인정보"),
-                         ("/terms", "약관"), ("/request-removal", "삭제")):
+                         ("/terms", "약관"), ("/request-removal", "삭제"), ("/account-deletion", "회원 탈퇴")):
         r = fetch(base, path, timeout)
         good = r.status == 200 and "text/html" in r.header("content-type") and needle in r.text
         rep.check(good, f"GET {path}", _status_detail(r), r.elapsed_ms, _status_detail(r, f"HTML/'{needle}' 문구 확인 실패"))
@@ -202,6 +202,36 @@ def run(base: str, expect_version: str, timeout: float, color: _Color) -> int:
     r = fetch(base, "/api/rankings/players", timeout)
     data = r.json() if r.status == 200 else None
     rep.check(isinstance(data, dict), "GET /api/rankings/players", _status_detail(r), r.elapsed_ms, _status_detail(r, "JSON 객체가 아님"))
+    # W1: 같은 이름 선수 추천(/similar) — 운영 PostgreSQL 에서 500 이 나던 경로. 순위표 첫 선수로 실제 호출해 본다.
+    players = (data or {}).get("players") if isinstance(data, dict) else None
+    if not players:
+        r2 = fetch(base, "/api/rankings/players?period=all&min_games=0", timeout)
+        d2 = r2.json() if r2.status == 200 else None
+        players = (d2 or {}).get("players") if isinstance(d2, dict) else None
+    pid = next((p.get("player_id") or p.get("id") for p in (players or []) if isinstance(p, dict) and (p.get("player_id") or p.get("id"))), None)
+    if pid is None:
+        rep.add("WARN", "GET /api/players/{id}/similar", "선수 순위가 비어 있어 건너뜀")
+    else:
+        r = fetch(base, f"/api/players/{pid}/similar", timeout)
+        sim = r.json() if r.status == 200 else None
+        rep.check(isinstance(sim, dict) and isinstance(sim.get("candidates"), list), f"GET /api/players/{pid}/similar",
+                  _status_detail(r, f"같은 이름 후보 {len((sim or {}).get('candidates') or [])}명"), r.elapsed_ms,
+                  _status_detail(r, "candidates 목록 없음 → Wave 1 미배포(운영 DB 500)이거나 서버 오류"))
+    # W1: 공식 기록 서버 페이징(기본 100건)
+    r = fetch(base, "/api/official-records", timeout)
+    off = r.json() if r.status == 200 else None
+    off_ok = (isinstance(off, dict) and isinstance(off.get("records"), list) and "has_more" in off and "total" in off
+              and len(off.get("records") or []) <= 100)
+    rep.check(off_ok, "GET /api/official-records  (서버 페이징 100건)",
+              _status_detail(r, f"{len((off or {}).get('records') or [])}/{(off or {}).get('total', 0):,}건 · {len(r.body):,}B"), r.elapsed_ms,
+              _status_detail(r, f"records/total/has_more 없음 또는 100건 초과({len(r.body):,}B) → Wave 1 미배포로 보임"))
+    # W1: 전국 팀 지도 경량 응답(목록 60팀 + 지도 표시용 좌표 목록)
+    r = fetch(base, "/api/teams/directory", timeout)
+    tdir = r.json() if r.status == 200 else None
+    dir_ok = isinstance(tdir, dict) and isinstance(tdir.get("teams"), list) and isinstance(tdir.get("map_teams"), list) and "has_more" in tdir
+    rep.check(dir_ok, "GET /api/teams/directory  (경량 응답)",
+              _status_detail(r, f"목록 {len((tdir or {}).get('teams') or [])}/{(tdir or {}).get('total', 0):,}팀 · {len(r.body):,}B"), r.elapsed_ms,
+              _status_detail(r, f"teams/map_teams/has_more 없음({len(r.body):,}B) → Wave 1 미배포로 보임"))
     r = fetch(base, "/api/rankings/teams", timeout)
     data = r.json() if r.status == 200 else None
     groups = (data or {}).get("groups") if isinstance(data, dict) else None
@@ -245,6 +275,21 @@ def run(base: str, expect_version: str, timeout: float, color: _Color) -> int:
         rep.add("WARN", "GET /api/teams/h2h 라우트 없음", "ep6 미배포 상태로 보임(HTTP 404)", r.elapsed_ms)
     else:
         rep.add("FAIL", "GET /api/teams/h2h  (파라미터 없음 → 400)", _status_detail(r), r.elapsed_ms)
+
+    # ---------- 4-2. 앱 스토어 심사 필수(App Links · Universal Links) ----------
+    print(color.cyan("\n■ 앱 연결 파일(.well-known)"))
+    r = fetch(base, "/.well-known/assetlinks.json", timeout)
+    links = r.json() if r.status == 200 else None
+    rep.check(isinstance(links, list) and "json" in r.header("content-type"), "GET /.well-known/assetlinks.json",
+              _status_detail(r, f"앱 {len(links or [])}개" + ("" if links else " · 지문 미등록(HOOPSTAT_ANDROID_SHA256)")), r.elapsed_ms,
+              _status_detail(r, "JSON 배열이 아님"))
+    r = fetch(base, "/.well-known/apple-app-site-association", timeout)
+    aasa = r.json() if r.status == 200 else None
+    aasa_ok = isinstance(aasa, dict) and isinstance(aasa.get("applinks"), dict) and "json" in r.header("content-type")
+    n_ios = len(((aasa or {}).get("applinks") or {}).get("details") or []) if isinstance(aasa, dict) else 0
+    rep.check(aasa_ok, "GET /.well-known/apple-app-site-association",
+              _status_detail(r, f"앱 {n_ios}개" + ("" if n_ios else " · 팀 ID 미등록(HOOPSTAT_APPLE_TEAM_ID)")), r.elapsed_ms,
+              _status_detail(r, "applinks 객체 없음"))
 
     # ---------- 5. 보안 · 캐시 정책 ----------
     print(color.cyan("\n■ 보안 · 캐시 정책"))
