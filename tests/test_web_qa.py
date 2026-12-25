@@ -661,7 +661,7 @@ class TestPhase5Frontend(QABase):
         html = self._read("index.html")
         m = re.search(r'/static/app\.js\?v=([0-9A-Za-z]+)', html)
         self.assertIsNotNone(m)
-        self.assertTrue(m.group(1).endswith(("p5", "p6", "p7", "w1")), m.group(1))  # Batch C·D 는 …cp5/…dp5, ep6 → …ep6, fp7 → …fp7, Wave 1 → …w1 (TestEp6Frontend 에서 정확한 값 검증)
+        self.assertTrue(m.group(1).endswith(("p5", "p6", "p7", "w1", "w2")), m.group(1))  # Batch C·D 는 …cp5/…dp5, ep6 → …ep6, fp7 → …fp7, Wave 1 → …w1, Wave 2 → …w2 (TestEp6Frontend 에서 정확한 값 검증)
         self.assertIn(m.group(1), client.get("/").text)
 
     def test_app_js_wires_new_features(self):
@@ -685,6 +685,15 @@ class TestBatchBOgImage(QABase):
         self.assertEqual(r.headers["content-type"], "image/png")
         self.assertEqual(r.content[:8], b"\x89PNG\r\n\x1a\n")
         return r, (int.from_bytes(r.content[16:20], "big"), int.from_bytes(r.content[20:24], "big"))
+
+    def test_public_kakao_config_allowlist(self):
+        for key in ("", "  public-js  "):
+            with mock.patch.dict(os.environ, HOOPSTAT_KAKAO_JS_KEY=key, HOOPSTAT_AUTH_SECRET="never-expose"):
+                r = client.get("/api/config/public")
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.json(), {"kakao_js_key": key.strip()})
+                self.assertIn("public", r.headers["cache-control"])
+                self.assertNotIn("never-expose", r.text)
 
     def test_cards_are_1200x630_png(self):
         default, size = self._png("/api/og/default.png")
@@ -1050,7 +1059,7 @@ class TestBatchCFrontend(QABase):
         html = self._read("index.html")
         versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
         self.assertEqual(len(versions), 1, versions)
-        self.assertIn(versions.pop()[-3:], ("cp5", "dp5", "ep6", "fp7", "5w1"))  # 현재 배포 버전은 …25w1 (TestEp6Frontend 에서 정확한 값 검증)
+        self.assertIn(versions.pop()[-3:], ("cp5", "dp5", "ep6", "fp7", "5w1", "5w2"))  # 현재 배포 버전은 …25w2 (TestEp6Frontend 에서 정확한 값 검증)
 
     def test_team_view_and_stat_tabs_markup(self):
         html = self._read("index.html")
@@ -1193,13 +1202,13 @@ class TestBatchDPages(BatchDBase):
     def test_index_links_and_cache_version_batch_d(self):
         html = self._read("index.html")
         versions = set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html))
-        self.assertEqual(versions, {"20261225w1"})  # ep6·fp7·Wave 1 에서 index.html 의 app.js·styles.css 버전을 올렸다(auth.js·request_removal.js 는 …dp5 유지)
+        self.assertEqual(versions, {"20261225w2"})  # ep6·fp7·Wave 1 에서 index.html 의 app.js·styles.css 버전을 올렸다(auth.js·request_removal.js 는 …dp5 유지)
         for needle in ('href="/terms"', 'href="/privacy"', 'href="/request-removal"', "이용약관", "개인정보처리방침",
                        "정보 정정·삭제 요청", 'id="btn-signup-top" href="/signup"', 'href="/login?tab=reset"',
                        'class="btn-ghost mobile-more-link" data-guest-only href="/signup"', 'onclick="openAuthModal()"'):
             self.assertIn(needle, html)
         home = client.get("/").text
-        for needle in ("20261225w1", 'href="/request-removal"', 'href="/signup"'):
+        for needle in ("20261225w2", 'href="/request-removal"', 'href="/signup"'):
             self.assertIn(needle, home)
         self.assertIn("agree_terms: true", self._read("app.js"))
 
@@ -2063,10 +2072,10 @@ class TestEp6Frontend(QABase):
 
     def test_index_cache_version_ep6(self):
         html = self._read("index.html")
-        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261225w1"})
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261225w2"})
         home = client.get("/").text
-        self.assertIn("app.js?v=20261225w1", home)
-        self.assertIn("styles.css?v=20261225w1", home)
+        self.assertIn("app.js?v=20261225w2", home)
+        self.assertIn("styles.css?v=20261225w2", home)
 
     def test_index_markup(self):
         html = self._read("index.html")
@@ -2079,6 +2088,20 @@ class TestEp6Frontend(QABase):
         # 새 버튼은 인라인 onclick 없이 허용 목록(data-hs-act)으로만 동작한다
         for btn in re.findall(r'<button[^>]*data-hs-act="(?:copyGameSummary|copyPlayerSummary|iosA2hsNever|iosA2hsClose)"[^>]*>', html):
             self.assertNotIn("onclick", btn)
+
+    def test_kakao_sheet_wiring(self):
+        html, js = self._read("index.html"), self._read("app.js")
+        for key in ("kakao-sheet", "kakao-preview", "kakao-link", "kakao-image", "kakao-text"):
+            self.assertIn(f'id="{key}"', html)
+            self.assertIn(f"getElementById('{key}')", js)
+        for kind in ("game", "team", "player"):
+            self.assertIn(f"openKakaoSheet('{kind}')", js)
+            self.assertIn(f"/api/og/{kind}", js)
+        for token in ("/api/config/public", "https://t1.kakaocdn.net/kakao_js_sdk/2.7.4/kakao.min.js",
+                      "Kakao.Share.sendDefault", "imageWidth: 1200, imageHeight: 630", "영상·기록 바로 보기",
+                      "copyTextSafe(url)", "files: [pngFile]", "navigator.share(payload)", "a.download = pngFile.name",
+                      "_copyKakaoSummary(summary)", "카톡에 붙여넣으면 큰 이미지 링크카드로 표시돼요!"):
+            self.assertIn(token, js)
 
     def test_kakao_summary_wiring(self):
         js = self._read("app.js")
@@ -2135,7 +2158,7 @@ class TestEp6Frontend(QABase):
                        'stroke-dasharray="6 4"', '<table class="sr-only">'):
             self.assertIn(needle, js)
         # 차트는 이미 받은 경기 로그만 쓴다(추가 API 호출 없음)
-        chart = js.split("function playerTrendSeries")[1]
+        chart = js.split("function playerTrendSeries")[1].split("/* ==================== Wave 2:")[0]   # 뒤에 붙은 Wave 2 구역(시즌 결산 API 호출)은 제외
         self.assertNotIn("apiGet(", chart)
         self.assertNotIn("fetch(", chart)
         self.assertIn("renderPlayerTrendChart();", js.split("function renderPlayerGameLog() {")[1][:200])
@@ -2155,7 +2178,7 @@ class TestEp6Frontend(QABase):
 class TestEp6DeployVerifier(QABase):
     """묶음 4: verify_live_deploy.py 가 이 서버를 그대로 통과하는지(HTTP 대신 TestClient 로 연결) + 배포 프롬프트 문서."""
 
-    def _run(self, expect_version="20261225w1"):
+    def _run(self, expect_version="20261225w2"):
         import contextlib
         import io
         import verify_live_deploy as v
@@ -2191,7 +2214,7 @@ class TestEp6DeployVerifier(QABase):
         with open(os.path.join(ROOT, "docs", "cloud_run_deploy_prompt.md"), encoding="utf-8") as f:
             doc = f.read()
         for needle in ("git pull origin main", "gcloud run deploy hoopstat-web --source .", "asia-northeast3", "pillow", "HOOPSTAT_ADMIN_PIN",
-                       "HOOPSTAT_AUTH_SECRET", "--update-env-vars", "python verify_live_deploy.py", "update-traffic", "20261225w1"):
+                       "HOOPSTAT_AUTH_SECRET", "--update-env-vars", "python verify_live_deploy.py", "update-traffic", "20261225w2"):
             self.assertIn(needle, doc)
         self.assertNotIn("postgresql://", doc)   # 접속 문자열·비밀값을 문서에 적지 않는다
 
@@ -2532,8 +2555,8 @@ class TestFp7Frontend(QABase):
 
     def test_index_cache_version_fp7(self):
         html = self._read("index.html")
-        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261225w1"})
-        self.assertIn("app.js?v=20261225w1", client.get("/").text)
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {"20261225w2"})
+        self.assertIn("app.js?v=20261225w2", client.get("/").text)
 
     def test_index_markup(self):
         html = self._read("index.html")
@@ -3627,7 +3650,7 @@ class TestW1AccountDeletion(W1Base):
         self.assertIn("public", r.headers.get("cache-control", ""))                 # 로그인 없이 열리는 안내 페이지(개인정보는 HTML 에 없다)
         for needle in ("<title>회원 탈퇴", 'id="del-form"', 'id="del-email"', 'id="del-pw"', 'id="del-agree"', 'id="del-submit"',
                        'id="del-done"', 'id="del-msg"', "탈퇴한 회원", 'href="/request-removal"', 'href="/privacy"',
-                       "/static/account_deletion.js?v=20261225w1", "/static/pages.css?v=20261225w1"):
+                       "/static/account_deletion.js?v=20261225w2", "/static/pages.css?v=20261225w2"):
             self.assertIn(needle, r.text)
         html = self._read("account_deletion.html")
         self.assertEqual(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html), [])
@@ -4241,7 +4264,7 @@ class TestW1NotFoundAndErrors(W1Base):
 class TestW1FrontendAssets(W1Base):
     """③⑥ 글꼴 경량화(4.6MB → 동적 서브셋) · 상단바 잘림 방지 · 앱 안 설치 배너 차단 · 캐시 버전."""
 
-    VERSION = "20261225w1"
+    VERSION = "20261225w2"
     FONT_RE = r"https://cdn\.jsdelivr\.net/gh/orioncactus/pretendard@v1\.3\.9/dist/web/(?:variable/pretendardvariable|static/pretendard)-dynamic-subset\.min\.css"
     PAGES = ("auth.html", "privacy.html", "terms.html", "request_removal.html", "account_deletion.html")
 
@@ -4395,7 +4418,7 @@ class TestW1DeployVerifierAndWarmup(W1Base):
         self.assertNotIn("FAIL", out)
         for needle in ("GET /account-deletion", "/similar", "GET /api/official-records  (서버 페이징 100건)",
                        "GET /api/teams/directory  (경량 응답)", "GET /.well-known/assetlinks.json",
-                       "GET /.well-known/apple-app-site-association", "정적 자산 캐시 버전 20261225w1"):
+                       "GET /.well-known/apple-app-site-association", "정적 자산 캐시 버전 20261225w2"):
             self.assertIn(needle, out)
 
     def test_verifier_fails_when_similar_endpoint_breaks(self):
@@ -4438,3 +4461,315 @@ class TestW1DeployVerifierAndWarmup(W1Base):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# ==================== Wave 2: 시즌 결산 · 커리어 하이/마일스톤 · 경기 POTG/스토리/쿼터 · 최근 폼 ====================
+import hs_story  # noqa: E402  (DB 를 건드리지 않는 순수 함수 모듈)
+
+
+class W2Base(W1Base):
+    """Wave 2 시드: 한 선수(실명 비공개 플래그)의 2025·2026 시즌 5경기. 12/19(토)·12/20(일) 주말 연전, 12/19 경기는 장면 메모에 쿼터 표시."""
+
+    PREFIX = "W2QA "
+    CATN = "W2 중등부"
+
+    @classmethod
+    def _add_memo_events(cls, gid, pid, etype, n, memo):
+        cls._execmany(
+            "INSERT INTO events (game_id, player_id, event_type, points, timestamp_sec, memo, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(gid, pid, etype, POINTS.get(etype, 0), 1000 + i, memo, "AI 영상분석") for i in range(n)],
+        )
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.ta, cls.tb = cls.PREFIX + "이글스", cls.PREFIX + "팰컨스"
+        for t in (cls.ta, cls.tb):
+            cls._add_team(t, cls.CATN)
+        cls.star = cls._add_player(cls.ta, 7, "한별", 0, cls.CATN)        # 비공개 플래그여도 실명 전체 노출 규칙으로 이름이 보여야 한다
+        cls.opp = cls._add_player(cls.tb, 4, "강상대", 1, cls.CATN)
+        add = lambda d: cls._add_game("W2 결산리그", d, cls.CATN, cls.ta, cls.tb)
+        cls.g0, cls.g1, cls.g2, cls.g3, cls.g4 = (add(d) for d in ("2025-11-01", "2026-05-02", "2026-09-05", "2026-12-19", "2026-12-20"))
+        cls.g_official = cls._add_game("W2 결산리그", "2026-10-10", cls.CATN, cls.ta, cls.tb, official=(30, 20))
+        cls._add_events(cls.g0, cls.star, "2점", 15)                 # 30점 (2025 시즌 — 2026 결산에는 빠지고 커리어 하이에는 든다)
+        cls._add_events(cls.g1, cls.star, "2점", 5)                  # 10점
+        cls._add_events(cls.g2, cls.star, "2점", 8)                  # 16점 + 10리바 = 더블더블
+        cls._add_events(cls.g2, cls.star, "리바운드", 10)
+        cls._add_memo_events(cls.g3, cls.star, "3점", 3, "1Q 코너 3점")   # 22점 = 1Q 9 · 2Q 6 · 4Q 6 · 쿼터 표시 없음 1
+        cls._add_memo_events(cls.g3, cls.star, "2점", 3, "2쿼터 레이업")
+        cls._add_memo_events(cls.g3, cls.star, "2점", 3, "4Q 속공")
+        cls._add_events(cls.g3, cls.star, "자유투", 1)
+        cls._add_events(cls.g3, cls.star, "스틸", 3)
+        cls._add_memo_events(cls.g3, cls.opp, "2점", 4, "3Q 골밑")       # 상대 10점 = 3Q 8 · 표시 없음 2
+        cls._add_events(cls.g3, cls.opp, "2점", 1)
+        cls._add_events(cls.g4, cls.star, "2점", 4)                  # 8점
+        cls._add_events(cls.g4, cls.opp, "2점", 2)
+        web_server._cache_clear()
+
+    def wrapped(self, pid=None, **params):
+        return self.get_json(f"/api/players/{pid or self.star}/season-wrapped", **params)
+
+    def detail(self, pid=None, **params):
+        return self.get_json(f"/api/players/{pid or self.star}", lite=1, **params)
+
+
+class TestW2SeasonWrapped(W2Base):
+    def test_wrapped_counts_only_season_games(self):
+        w = self.wrapped(year=2026)
+        self.assertEqual(w["year"], 2026)
+        self.assertEqual(w["games"], 4)
+        self.assertEqual(w["total_pts"], 56)          # 10 + 16 + 22 + 8 (2025년 30점 경기는 빠진다)
+        self.assertEqual(w["ppg"], 14.0)
+        self.assertEqual(w["rpg"], 2.5)
+        self.assertEqual(w["spg"], 0.8)
+        for key in ("year", "player_name", "team_name", "category", "jersey_no", "games", "total_pts", "ppg", "rpg",
+                    "apg", "spg", "bpg", "eff", "best_game", "archetype", "peer_top_pct"):
+            self.assertIn(key, w)
+        self.assertIn("4경기 기준 (2026-05-02 ~ 2026-12-20)", w["basis"])
+        self.assertFalse(w["compact"])
+
+    def test_wrapped_keeps_full_real_name(self):
+        w = self.wrapped(year=2026)
+        self.assertEqual(w["player_name"], "한별")
+        self.assertEqual(w["team_name"], self.ta)
+        self.assertEqual(w["jersey_no"], "7")
+        self.assertEqual(w["category"], self.CATN)
+
+    def test_wrapped_best_game_and_archetype(self):
+        w = self.wrapped(year=2026)
+        self.assertEqual(w["best_game"]["game_id"], self.g3)
+        self.assertEqual(w["best_game"]["pts"], 22)
+        self.assertEqual(w["best_game"]["opponent"], self.tb)
+        self.assertEqual(w["best_game"]["game_date"], "2026-12-19")
+        self.assertTrue(w["best_game"]["result_str"].startswith("승"))
+        self.assertIsNotNone(w["best_eff_game"])
+        self.assertEqual(w["archetype"]["label"], "클러치 스코어러")
+        self.assertIn("득점 14.0", w["archetype"]["basis"])
+        self.assertIsNone(w["peer_top_pct"])           # 또래 표본 부족 → 숨김(잘못된 상위 % 를 만들지 않는다)
+
+    def test_wrapped_omits_unrecorded_stats(self):
+        w = self.wrapped(year=2026)
+        self.assertNotIn("ast", w["recorded"])
+        self.assertNotIn("ast", w["totals"])
+        self.assertNotIn("blk", w["totals"])
+        self.assertEqual(w["totals"]["reb"], 10)
+        self.assertEqual({h["key"] for h in w["highs"]}, {"pts", "reb", "stl", "fg3"})
+
+    def test_wrapped_compact_and_empty_seasons(self):
+        w25 = self.wrapped(year=2025)
+        self.assertEqual((w25["games"], w25["total_pts"], w25["compact"]), (1, 30, True))
+        w24 = self.wrapped(year=2024)
+        self.assertEqual(w24["games"], 0)
+        self.assertIsNone(w24["archetype"])
+        self.assertIsNone(w24["best_game"])
+
+    def test_wrapped_default_year_and_validation(self):
+        self.assertEqual(self.wrapped()["year"], web_server._season_year())
+        self.assertEqual(client.get(f"/api/players/{self.star}/season-wrapped", params={"year": 1999}).status_code, 400)
+        self.assertEqual(client.get("/api/players/990001/season-wrapped").status_code, 404)     # 허니팟 ID
+        self.assertEqual(client.get("/api/players/987654321/season-wrapped").status_code, 404)
+
+    def test_wrapped_is_cached_10_minutes(self):
+        self.wrapped(year=2026)
+        key = ("__wrapped__", self.star, 2026)
+        self.assertIsNotNone(web_server._cache_get(key))
+        with web_server._CACHE_LOCK:
+            self.assertEqual(web_server._API_CACHE[key][2], 600.0)
+        with mock.patch.object(db, "get_player_game_log", side_effect=AssertionError("캐시 히트인데 DB 조회")):
+            self.assertEqual(self.wrapped(year=2026)["games"], 4)
+
+    def test_pick_season_year_january_uses_previous_season(self):
+        from datetime import date
+        log = [{"game_date": "2026-12-20"}]
+        self.assertEqual(hs_story.pick_season_year(log, date(2027, 1, 15)), 2026)
+        self.assertEqual(hs_story.pick_season_year(log + [{"game_date": "2027-01-10"}], date(2027, 1, 15)), 2027)
+        self.assertEqual(hs_story.pick_season_year(log, date(2027, 2, 1)), 2027)
+
+    def test_archetypes_by_ratio(self):
+        rec = ["pts", "reb", "ast", "stl", "blk"]
+        self.assertEqual(hs_story.archetype_of({"ppg": 6, "rpg": 9}, rec)["label"], "보드 지배자")
+        self.assertEqual(hs_story.archetype_of({"ppg": 4, "apg": 4.5}, rec)["label"], "코트 사령관")
+        self.assertEqual(hs_story.archetype_of({"ppg": 3, "spg": 2, "bpg": 1.5}, rec)["label"], "수비 에이스")
+        self.assertEqual(hs_story.archetype_of({"ppg": 3, "rpg": 1}, rec)["label"], "올라운더")
+        self.assertEqual(hs_story.archetype_of({"ppg": 9, "rpg": 5, "apg": 3}, rec)["label"], "올라운더")
+        self.assertEqual(hs_story.archetype_of({"ppg": 2, "rpg": 9}, ["pts"])["label"], "올라운더")   # 기록 안 한 리바운드로 판정하지 않는다
+
+
+class TestW2CareerHighsMilestones(W2Base):
+    def test_player_detail_includes_career_highs(self):
+        d = self.detail()
+        highs = {h["key"]: h for h in d["career_highs"]}
+        self.assertEqual(set(highs), {"pts", "reb", "stl", "fg3"})          # 어시스트·블록은 기록이 없어 뺀다
+        self.assertEqual((highs["pts"]["value"], highs["pts"]["game_date"], highs["pts"]["opponent"]), (30, "2025-11-01", self.tb))
+        self.assertEqual((highs["reb"]["value"], highs["reb"]["game_id"]), (10, self.g2))
+        self.assertEqual((highs["stl"]["value"], highs["fg3"]["value"]), (3, 3))
+
+    def test_player_detail_includes_milestones_timeline(self):
+        ms = self.detail()["milestones"]
+        by = {m["key"]: m for m in ms}
+        self.assertEqual(by["career_pts_50"]["label"], "통산 50득점")
+        self.assertEqual(by["career_pts_50"]["game_date"], "2026-09-05")    # 30 + 10 + 16 = 56 에서 달성
+        self.assertNotIn("career_pts_100", by)                              # 통산 86점
+        self.assertEqual((by["game_15"]["count"], by["game_15"]["game_date"]), (3, "2025-11-01"))
+        self.assertEqual(by["game_20"]["count"], 2)
+        self.assertEqual((by["double_double"]["label"], by["double_double"]["game_id"]), ("더블더블", self.g2))
+        self.assertEqual(by["sniper"]["label"], "3점 3개+ 스나이퍼")
+        self.assertEqual(by["multi_steal"]["game_id"], self.g3)
+        self.assertNotIn("multi_block", by)
+        dates = [m["game_date"] for m in ms]
+        self.assertEqual(dates, sorted(dates))                              # 달성 순서(타임라인)
+
+    def test_player_detail_includes_recent_form_and_weekend(self):
+        f = self.detail()["recent_form"]
+        self.assertEqual(f["window"], 3)
+        self.assertEqual(f["basis"], "2026 시즌 평균")
+        pts = next(s for s in f["stats"] if s["key"] == "pts")
+        self.assertEqual((pts["recent"], pts["season"], pts["dir"]), (15.3, 14.0, "up"))   # 최근 8·22·16 vs 시즌 10·16·22·8
+        self.assertNotIn("ast", {s["key"] for s in f["stats"]})
+        self.assertEqual(f["trend"], "상승세")
+        self.assertIn("12/20 vs " + self.tb, f["last_game_line"])
+        self.assertIn("8득점", f["last_game_line"])
+        self.assertEqual(f["weekend"]["label"], "12/19~12/20 주말")
+        self.assertEqual((f["weekend"]["games"], f["weekend"]["pts"], f["weekend"]["wins"]), (2, 30, 2))
+
+    def test_player_story_adds_no_db_queries(self):
+        game_log = db.get_player_game_log(self.star)
+        with mock.patch.object(db, "get_connection", side_effect=AssertionError("DB 조회 금지")):
+            story = web_server._player_story(game_log, self.star)
+        self.assertEqual(set(story), {"career_highs", "milestones", "recent_form"})
+        self.assertTrue(all(v is not None for v in story.values()))
+
+    def test_player_detail_survives_story_failure(self):
+        def boom(_log):
+            raise RuntimeError("boom")
+        fields = (("career_highs", boom),) + tuple(web_server._STORY_FIELDS[1:])
+        with mock.patch.object(web_server, "_STORY_FIELDS", fields):
+            d = self.detail(fresh=1)
+        web_server._player_detail_cache_clear()
+        self.assertIsNone(d["career_highs"])
+        self.assertTrue(d["milestones"])
+        self.assertIsNotNone(d["recent_form"])
+        self.assertEqual(d["player"]["name_display"], "한별")
+
+    def test_rookie_without_games_has_empty_story(self):
+        self.assertEqual(hs_story.career_highs([]), [])
+        self.assertEqual(hs_story.milestones([]), [])
+        self.assertIsNone(hs_story.recent_form([]))
+        one = hs_story.recent_form([{"game_id": 1, "game_date": "2026-12-23", "opponent": "상대", "total_pts": 4, "result_str": "결과 미집계"}])
+        self.assertFalse(one["compare"])
+        self.assertIsNone(one["trend"])
+        self.assertNotIn("결과 미집계", one["last_game_line"])
+        self.assertIsNone(one["weekend"])                                   # 12/23 은 수요일
+
+
+class TestW2GameReport(W2Base):
+    def game(self, gid):
+        return self.get_json(f"/api/games/{gid}")
+
+    def test_game_og_png_draws_potg_real_name(self):
+        url = f"/api/og/game/{self.g3}.png"
+        web_server._OG_CACHE.pop(url, None)
+        with mock.patch.object(web_server, "_og_fit", wraps=web_server._og_fit) as fit:
+            r = client.get(url)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.content[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual((int.from_bytes(r.content[16:20], "big"), int.from_bytes(r.content[20:24], "big")), (1200, 630))
+        self.assertIn(f"한별  ·  {self.ta}", [call.args[1] for call in fit.call_args_list])
+
+    def test_game_detail_potg_keeps_real_name(self):
+        d = self.game(self.g3)
+        p = d["potg"]
+        self.assertEqual((p["player_id"], p["name_display"], p["jersey_no"], p["team_name"]), (self.star, "한별", "7", self.ta))
+        self.assertEqual((p["pts"], p["stl"]), (22, 3))
+        self.assertGreater(p["eff"], 0)
+
+    def test_game_story_korean_sentences(self):
+        story = self.game(self.g3)["game_story"]
+        self.assertIn(f"{self.ta}가 {self.tb}를 22:10로 꺾었습니다.", story)
+        self.assertIn("수훈선수는 " + self.ta + " #7 한별 — 22득점", story)
+        self.assertIn("승부처는 1Q", story)
+        self.assertLessEqual(story.count("다."), 3)
+
+    def test_quarter_scores_from_event_memos(self):
+        d = self.game(self.g3)
+        flow = {q["label"]: (q["a"], q["b"]) for q in d["quarter_scores"]}
+        self.assertEqual(flow, {"1Q": (9, 0), "2Q": (6, 0), "3Q": (0, 8), "4Q": (6, 0)})
+        self.assertEqual(d["quarter_meta"]["tagged_pts"], 29)
+        self.assertEqual(d["quarter_meta"]["event_pts"], 32)
+        self.assertFalse(d["quarter_meta"]["complete"])
+        self.assertIn("일부 득점은 쿼터 정보 없음", d["quarter_meta"]["basis"])
+
+    def test_no_quarter_tags_means_null(self):
+        d = self.game(self.g4)
+        self.assertIsNone(d["quarter_scores"])
+        self.assertEqual(d["potg"]["player_id"], self.star)
+        self.assertNotIn("승부처", d["game_story"])
+
+    def test_official_only_game_has_story_without_potg(self):
+        d = self.game(self.g_official)
+        self.assertIsNone(d["potg"])
+        self.assertIsNone(d["quarter_scores"])
+        self.assertIn("30:20", d["game_story"])
+
+    def test_game_detail_survives_report_failure(self):
+        with mock.patch.object(hs_story, "pick_potg", side_effect=RuntimeError("boom")), \
+                mock.patch.object(db, "get_game_quarter_points", side_effect=RuntimeError("db down")):
+            d = self.game(self.g3)
+        self.assertIsNone(d["potg"])
+        self.assertIsNone(d["quarter_scores"])
+        self.assertTrue(d["team_a_players"])
+
+    def test_josa(self):
+        self.assertEqual(hs_story.josa("썬더스", "이", "가"), "썬더스가")
+        self.assertEqual(hs_story.josa("드림팀", "이", "가"), "드림팀이")
+        self.assertEqual(hs_story.josa("장평초", "을", "를"), "장평초를")
+        self.assertEqual(hs_story.josa("KBL", "이", "가"), "KBL이(가)")
+
+    def test_potg_skips_unknown_jersey(self):
+        rows = [{"player_id": 1, "jersey_no": "미상", "total_pts": 40, "eff": 40},
+                {"player_id": 2, "jersey_no": "5", "name_display": "가나", "team_name": "A", "total_pts": 6, "eff": 6}]
+        self.assertEqual(hs_story.pick_potg(rows)["player_id"], 2)
+        self.assertIsNone(hs_story.pick_potg([{"player_id": 3, "jersey_no": "9", "total_pts": 0, "eff": 0}]))
+
+
+class TestW2FrontendWiring(W2Base):
+    VERSION = "20261225w2"
+
+    def test_index_mounts_and_version(self):
+        html = self._read("index.html")
+        for needle in ('id="btn-season-wrapped"', "openSeasonWrapped()", 'id="modal-season-wrapped"', 'id="wrapped-canvas"',
+                       'width="1080" height="1350"', "downloadWrappedPng()", "shareWrapped()", 'id="player-story-mount"',
+                       "🎁 시즌 결산 카드"):
+            self.assertIn(needle, html)
+        self.assertEqual(set(re.findall(r'/static/(?:app\.js|styles\.css)\?v=([0-9A-Za-z]+)', html)), {self.VERSION})
+        import verify_live_deploy
+        self.assertEqual(verify_live_deploy.DEFAULT_VERSION, self.VERSION)
+        with open(os.path.join(ROOT, "docs", "cloud_run_deploy_prompt.md"), encoding="utf-8") as f:
+            self.assertIn(f"기대 캐시 버전: {self.VERSION}", f.read())
+
+    def test_app_js_wiring(self):
+        js = self._read("app.js")
+        for needle in ("/season-wrapped", "function renderPlayerStory(data)", "function gameReportHtml(data)",
+                       "📅 최근 폼 · 주말 리포트", "🏆 커리어 하이", "🏅 수훈선수 (POTG) &amp; 경기 리포트",
+                       "function drawSeasonWrappedCanvas(", "toDataURL('image/png')", "navigator.canShare", "▲ "):
+            self.assertIn(needle, js)
+        self.assertIn("renderPlayerStory(data);", self._js_fn(js, "function renderPlayerDetail("))
+        self.assertIn("${gameReportHtml(data)}", self._js_fn(js, "async function reloadCurrentGame("))
+        self.assertIn("storyMount.innerHTML = ''", self._js_fn(js, "function showPlayerSkeleton("))
+        # 화면 카드는 응답에 실린 값만 쓴다(선수 화면에서 추가 요청 0회)
+        self.assertNotIn("apiGet", self._js_fn(js, "function renderPlayerStory("))
+        self.assertNotIn("err.message", self._js_fn(js, "async function openSeasonWrapped("))
+
+    def test_styles_mobile_safe(self):
+        css = self._read("styles.css")
+        for needle in (".w2-grid {", ".w2-highs {", ".w2-ms {", ".w2-potg {", ".w2-qbar", ".wrapped-box {", ".btn-wrapped {"):
+            self.assertIn(needle, css)
+        w2 = css[css.index("Wave 2: 시즌 결산"):]
+        self.assertIn("@media (max-width: 768px)", w2)
+        self.assertNotRegex(w2, r"min-width:\s*[1-9]\d{2,}px")              # 375px 넘침을 만드는 고정 최소 폭 없음
+        self.assertIn("calc(100vw - 24px)", w2)
+
+    def test_dockerfile_ships_hs_story(self):
+        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as f:
+            copy_line = next(l for l in f if l.startswith("COPY db.py"))
+        self.assertIn("hs_story.py", copy_line.split())

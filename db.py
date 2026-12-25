@@ -1905,6 +1905,37 @@ def get_player_season_history(player_id: int, conn=None):
     return out
 
 
+def get_game_quarter_points(game_id: int, team_a: str, team_b: str, conn=None):
+    """W2-3: 경기 1개의 쿼터별·팀별 득점(조회 1회). 쿼터 전용 컬럼이 없어 장면 메모의 '1Q'·'1쿼터'·'연장' 표시로 나눈다
+    (pick_best_video_for_event 와 같은 규칙). 표시가 없는 득점은 quarter=None 으로 따로 센다. 연장은 5."""
+    if conn is None:
+        conn = get_connection()
+        try:
+            return get_game_quarter_points(game_id, team_a, team_b, conn=conn)
+        finally:
+            conn.close()
+    rows = conn.execute(
+        """
+        SELECT p.team_name AS team_name,
+               CASE
+                   WHEN e.memo LIKE '%연장%' THEN 5
+                   WHEN e.memo LIKE '%1Q%' OR e.memo LIKE '%1쿼터%' THEN 1
+                   WHEN e.memo LIKE '%2Q%' OR e.memo LIKE '%2쿼터%' THEN 2
+                   WHEN e.memo LIKE '%3Q%' OR e.memo LIKE '%3쿼터%' THEN 3
+                   WHEN e.memo LIKE '%4Q%' OR e.memo LIKE '%4쿼터%' THEN 4
+                   ELSE NULL
+               END AS quarter,
+               COALESCE(SUM(e.points), 0) AS pts
+        FROM events e
+        JOIN players p ON p.id = COALESCE(e.original_player_id, e.player_id)
+        WHERE e.game_id = ? AND e.points > 0 AND p.team_name IN (?, ?)
+        GROUP BY 1, 2
+        """,
+        (game_id, team_a, team_b),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def get_player_game_log(player_id: int, conn=None):
     """특정 선수의 경기별 기록지(Game Log)를 최신순으로 반환한다. conn 을 넘기면 그 연결을 재사용한다."""
     if conn is None:   # 연결을 넘겨받지 않았으면 직접 열고 반드시 닫는다(넘겨받은 연결은 호출자가 닫는다)

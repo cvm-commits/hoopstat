@@ -10,7 +10,7 @@
 | Cloud Run 서비스 / 리전 | `hoopstat-web` / `asia-northeast3` (서울) |
 | 공개 주소 | https://hoopstat.web.app (Firebase Hosting → Cloud Run 리라이트, `firebase.json`) |
 | 빌드 방식 | 저장소 루트 `Dockerfile` (`requirements_web.txt` 에 `pillow` 포함 — OG 이미지 렌더에 필수) |
-| 이번 배포 판 | 정적 자산 캐시 버전 `20261225w1` (Wave 1: 팀 전적 0:0 무승부 제거 · `/similar` 500 수정 · 회원 탈퇴 · App Links · 공식 기록/팀 지도 페이징 · 폰트 경량화) + 관리자 첫 로그인 비밀번호 변경(`/admin`, `admin.js?v=20261224pin1`) |
+| 이번 배포 판 | 정적 자산 캐시 버전 `20261225w2` (Wave 2: 🎁 시즌 결산 카드 `/api/players/{id}/season-wrapped` · 커리어 하이·마일스톤 뱃지 · 경기 수훈선수(POTG)·경기 리포트·쿼터 흐름 · 최근 폼/주말 리포트 — 새 파일 `hs_story.py`(Dockerfile COPY 추가)) + (Wave 1: 팀 전적 0:0 무승부 제거 · `/similar` 500 수정 · 회원 탈퇴 · App Links · 공식 기록/팀 지도 페이징 · 폰트 경량화) + 관리자 첫 로그인 비밀번호 변경(`/admin`, `admin.js?v=20261224pin1`) |
 
 ### 대표님이 정한 환경변수 값 (2026-12-24)
 
@@ -37,7 +37,7 @@
 [고정 값]
 - GCP 프로젝트: project-efdb55d1-dcff-44dd-85c
 - Cloud Run 서비스: hoopstat-web / 리전: asia-northeast3
-- 기대 캐시 버전: 20261225w1
+- 기대 캐시 버전: 20261225w2
 
 [0. 사전 점검]
 1) 저장소 폴더(hoopstat)로 이동해서 `git status` 로 작업 트리가 깨끗한지 확인해. 커밋 안 된 변경이 있으면 건드리지 말고 나에게 먼저 물어봐.
@@ -49,12 +49,13 @@
 [1. 최신 코드 받기]
 1) `git pull origin main`
 2) 아래가 모두 맞는지 확인해. 하나라도 아니면 멈추고 알려 줘.
-   - `web_static/index.html` 안에 `app.js?v=20261225w1` 와 `styles.css?v=20261225w1` 가 있다.
+   - `web_static/index.html` 안에 `app.js?v=20261225w2` 와 `styles.css?v=20261225w2` 가 있다.
    - `web_static/account_deletion.html` 과 `web_static/account_deletion.js` 파일이 있다(회원 탈퇴 페이지).
    - `requirements_web.txt` 에 `pillow` 줄이 있다.
+   - `hs_story.py` 파일이 있고 `Dockerfile` 의 COPY 줄에 `hs_story.py` 가 들어 있다(Wave 2, 빠지면 서버가 import 오류로 뜨지 않는다).
    - `verify_live_deploy.py` 파일이 있다.
 3) 로컬 검증(운영 DB를 건드리지 않는 임시 SQLite 테스트):
-   - `python -m py_compile web_server.py db.py refresh_pg_summary_cache.py swarm_video_helper.py verify_live_deploy.py tests/test_web_qa.py`
+   - `python -m py_compile web_server.py db.py hs_story.py refresh_pg_summary_cache.py swarm_video_helper.py verify_live_deploy.py tests/test_web_qa.py`
    - `node --check web_static/app.js` · `node --check web_static/admin.js` · `node --check web_static/account_deletion.js`   (node 가 없으면 건너뛰어도 된다)
    - `python -m unittest tests/test_web_qa.py`   → 전부 OK 여야 배포한다.
    (테스트에 필요한 패키지가 없으면 `pip install -r requirements_web.txt httpx` 후 다시 실행)

@@ -1600,6 +1600,7 @@ async function reloadCurrentGame(reqSeq = null) {
       <div class="sb-row ${bW ? 'win' : 'lose'}"><span class="sb-team">${teamLinkHtml(g.team_b, g.category)}</span><span class="sb-score">${g.score_b}</span></div>
       ${data.videos.length > 1 ? `<div class="sec-sub" style="margin-top:8px;">멀티앵글 영상 ${data.videos.length}개 등록됨</div>` : ''}
     </div>
+    ${gameReportHtml(data)}
     ${ssHtml}
     ${bW ? renderBox(g.team_b, g.score_b, data.team_b_players) + renderBox(g.team_a, g.score_a, data.team_a_players) : renderBox(g.team_a, g.score_a, data.team_a_players) + renderBox(g.team_b, g.score_b, data.team_b_players)}
   `;
@@ -2327,6 +2328,8 @@ function showPlayerSkeleton(playerId) {
   view.classList.remove('pd-error');
   view.classList.add('pd-loading');
   document.getElementById('player-hero-mount').innerHTML = playerHeroQuickHtml(HS_PLAYER_BRIEF.get(Number(playerId)) || null);
+  const storyMount = document.getElementById('player-story-mount');
+  if (storyMount) storyMount.innerHTML = '';   // W2: 직전 선수의 최근 폼·커리어 하이가 남지 않게
   const sk = document.getElementById('player-skeleton');
   if (sk) sk.innerHTML = `
     <div class="pd-sk-row">${'<span class="pd-sk pd-sk-chip"></span>'.repeat(6)}</div>
@@ -2442,6 +2445,10 @@ function renderPlayerDetail(data, gameId = null) {
       <strong>공식 기록 확인됨</strong> (${esc(o.league_name)}) — 공식 ${o.games}경기 ${o.pts}득점 (평균 ${o.ppg}점) · ${o.reb}리바 · ${o.ast}어시 · ${o.stl}스틸
     </div>`;
   } else offMount.innerHTML = '';
+
+  // W2: 📅 최근 폼 · 주말 리포트 / 🏆 커리어 하이 / 마일스톤 뱃지 (응답에 실린 값만 사용 — 추가 요청 0회)
+  renderPlayerStory(data);
+  maybeOpenRecapFromUrl(p);
 
   // 경기별 타임라인 선택 바 ('전체' 없이 1경기 단위 선택 — 영상 타임라인이 있는 최신 경기 기본 선택)
   const gpBox = document.getElementById('player-game-picker');
@@ -3112,7 +3119,7 @@ async function copyTextSafe(text) {
     ta.value = text;
     ta.setAttribute('readonly', '');
     ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
-    document.body.appendChild(ta);
+    (document.querySelector("dialog[open]") || document.body).appendChild(ta);
     ta.select();
     ta.setSelectionRange(0, text.length);
     const ok = document.execCommand('copy');
@@ -4607,29 +4614,130 @@ function renderTeamProfile(t) {
     </div>`;
   favSyncButtons();
 }
-function teamShareUrl(t) {
-  return `${window.location.origin}${teamPagePath(t.team_name, _teamCatParam(t))}`;
-}
-/* 📤 팀 페이지 공유: navigator.share 지원 기기는 네이티브 공유창(카톡·문자 등), 미지원·취소·실패 시 링크 클립보드 복사 */
-async function shareTeamPage() {
-  const t = STATE.currentTeam;
-  if (!t) return;
-  const url = teamShareUrl(t);
-  const rec = t.record || {};
-  const catTxt = t.category && t.category !== '전체' ? ` (${t.category})` : '';
-  if (typeof navigator.share === 'function') {
-    try {
-      await navigator.share({
-        title: `${t.team_name}${catTxt} 팀 페이지 | HoopStat`,
-        text: `🏀 ${t.team_name}${catTxt}${nz(rec.games) ? ` · ${rec.record_str} · 승률 ${rec.win_rate}%` : ''} — 로스터 · 최근 경기 보기`,
-        url,
-      });
-      return;
-    } catch (err) { /* 공유창 취소(AbortError)·실패 → 아래 클립보드 복사로 대체 */ }
+let kakaoReady;
+function prepareKakao() {
+  if (!kakaoReady) {
+    kakaoReady = fetch('/api/config/public', { signal: AbortSignal.timeout(6000) })
+      .then(r => r.json()).then(async ({ kakao_js_key }) => {
+        if (!kakao_js_key) return null;
+        if (!window.Kakao) {
+          await new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = 'https://t1.kakaocdn.net/kakao_js_sdk/2.7.4/kakao.min.js';
+            const timer = setTimeout(() => { script.remove(); reject(); }, 8000);
+            script.onload = () => { clearTimeout(timer); resolve(); };
+            script.onerror = () => { clearTimeout(timer); script.remove(); reject(); };
+            document.head.appendChild(script);
+          });
+        }
+        if (!window.Kakao.isInitialized()) window.Kakao.init(kakao_js_key);
+        return window.Kakao;
+      }).catch(() => { kakaoReady = null; return null; });
   }
-  const ok = await copyTextSafe(url);
-  toast(ok ? '팀 페이지 링크가 복사되었습니다!' : '복사하지 못했습니다. 주소창의 링크를 길게 눌러 복사해 주세요.');
+  return kakaoReady;
 }
+
+function openKakaoSheet(kind) {
+  const origin = `https://${SHARE_SITE_HOST}`;
+  let path, imagePath, title, description, summary;
+  if (kind === 'team') {
+    const t = STATE.currentTeam;
+    if (!t) return;
+    path = teamPagePath(t.team_name, _teamCatParam(t));
+    imagePath = '/api/og/team.png' + path.slice(1);
+    title = t.team_name + (_teamCatParam(t) ? ` (${t.category})` : '');
+    const rec = t.record || {};
+    description = nz(rec.games) ? `${rec.games}경기 · ${rec.record_str} · 승률 ${rec.win_rate}%` : '로스터 · 최근 경기 보기';
+    summary = `🏀 ${title}\n${description}\n${origin}${path}`;
+  } else if (kind === 'game') {
+    const data = STATE.currentGameData;
+    const g = data?.game;
+    if (!g || String(g.id) !== String(STATE.currentGameId)) return toast('경기 정보를 불러오는 중입니다.');
+    path = `/?game_id=${Number(g.id)}`;
+    imagePath = `/api/og/game/${Number(g.id)}.png`;
+    summary = buildGameKakaoSummary(data);
+    title = summary.split('\n')[1];
+    description = [g.tournament, g.category, g.game_date].filter(Boolean).join(' · ');
+  } else {
+    const data = STATE.currentPlayerData;
+    const p = data?.player;
+    if (!p) return toast('선수 정보를 불러오는 중입니다.');
+    path = `/?player_id=${Number(p.player_id)}`;
+    imagePath = `/api/og/player/${Number(p.player_id)}.png`;
+    summary = buildPlayerKakaoSummary(data);
+    title = `${p.team_name} · ${p.name_display} 선수 기록`;
+    description = summary.split('\n')[1];
+  }
+
+  const url = origin + path;
+  const sheet = document.getElementById('kakao-sheet');
+  const preview = document.getElementById('kakao-preview');
+  const status = document.getElementById('kakao-status');
+  const send = document.getElementById('kakao-link');
+  const save = document.getElementById('kakao-image');
+  status.textContent = '';
+  preview.alt = title;
+  preview.onerror = () => { status.textContent = '이미지를 불러오지 못했어요. 링크나 요약을 공유해 주세요.'; };
+  preview.src = imagePath;
+  sheet.showModal();
+
+  // SDK 준비는 시트를 열 때 끝내 공유 버튼 클릭 시 팝업 권한을 유지한다.
+  send.disabled = true;
+  const ready = prepareKakao();
+  ready.then(() => { send.disabled = false; });
+  send.onclick = async () => {
+    const Kakao = await ready;
+    if (Kakao) {
+      const link = { mobileWebUrl: url, webUrl: url };
+      try {
+        await Kakao.Share.sendDefault({
+          objectType: 'feed',
+          content: { title, description, imageUrl: origin + imagePath, imageWidth: 1200, imageHeight: 630, link },
+          buttons: [{ title: '영상·기록 바로 보기', link }],
+        });
+        return;
+      } catch (err) { if (err?.name === 'AbortError') return; }
+    }
+    if (await copyTextSafe(url)) {
+      sheet.close();
+      toast('카톡에 붙여넣으면 큰 이미지 링크카드로 표시돼요!');
+    } else {
+      status.textContent = '링크를 길게 눌러 복사해 주세요. ' + url;
+    }
+  };
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      const response = await fetch(imagePath);
+      if (!response.ok) throw new Error();
+      const blob = await response.blob();
+      if (blob.type !== 'image/png') throw new Error();
+      const pngFile = new File([blob], `HoopStat-${kind}.png`, { type: 'image/png' });
+      const payload = { files: [pngFile], title, url };
+      if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+        try {
+          if (navigator.share && navigator.canShare?.(payload)) {
+            await navigator.share(payload);
+            return;
+          }
+        } catch (err) { if (err?.name === 'AbortError') return; }
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = pngFile.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    } catch {
+      status.textContent = '카드를 저장하지 못했어요. 다시 시도해 주세요.';
+    } finally { save.disabled = false; }
+  };
+  document.getElementById('kakao-text').onclick = () => {
+    sheet.close();
+    _copyKakaoSummary(summary);
+  };
+}
+
+function shareTeamPage() { openKakaoSheet('team'); }
 
 /* ==================== ep6-A: 📋 단톡방 요약 복사 (경기 상세 · 선수 상세) ====================
    학부모 단톡방에 그대로 붙여 넣는 순수 텍스트 요약. 화면에 넣는 HTML이 아니므로 esc()를 쓰지 않는다(&amp; 가 그대로 복사되지 않게).
@@ -4696,8 +4804,8 @@ async function copyPlayerKakaoSummary() {
   if (!data || !data.player) return;
   await _copyKakaoSummary(buildPlayerKakaoSummary(data));
 }
-HS_ACTIONS.copyGameSummary = () => copyGameKakaoSummary();
-HS_ACTIONS.copyPlayerSummary = () => copyPlayerKakaoSummary();
+HS_ACTIONS.copyGameSummary = () => openKakaoSheet('game');
+HS_ACTIONS.copyPlayerSummary = () => openKakaoSheet('player');
 
 /* ==================== ep6-B: 📲 iOS 홈 화면에 추가 안내 배너 ====================
    iOS 사파리는 beforeinstallprompt 가 없어 "앱으로 설치" 버튼이 뜨지 않는다 → 직접 안내한다.
@@ -5102,4 +5210,391 @@ function renderPlayerTrendChart() {
   svg.addEventListener('focusin', (e) => { const el = hitOf(e); if (el) show(Number(el.dataset.i)); });
   svg.addEventListener('pointerleave', hide);
   svg.addEventListener('focusout', hide);
+}
+
+/* ==================== Wave 2: 최근 폼 · 커리어 하이 · 마일스톤 · 🎁 시즌 결산 · 🏅 경기 리포트 ====================
+   - 선수 화면 카드 3종은 선수 상세 응답(recent_form · career_highs · milestones)만 쓴다(추가 요청 0회). 값이 null 이면 카드를 숨긴다.
+   - 시즌 결산은 버튼을 누를 때만 /api/players/{id}/season-wrapped 를 부른다(서버 10분 캐시 + 화면 메모리 캐시). */
+function _w2Date(s) {
+  s = String(s || '');
+  return s.length >= 10 ? `${Number(s.slice(5, 7))}/${Number(s.slice(8, 10))}` : s;
+}
+function _w2Signed(v) {
+  const n = Number(v) || 0;
+  return `${n > 0 ? '+' : ''}${n}`;
+}
+
+function recentFormHtml(f) {
+  if (!f || !f.last_game_line) return '';
+  const dirMark = d => (d === 'up' ? '<span class="w2-up" aria-label="상승">▲</span>'
+    : d === 'down' ? '<span class="w2-down" aria-label="하락">▼</span>' : '<span class="w2-flat" aria-label="유지">–</span>');
+  const trend = f.trend
+    ? `<span class="w2-trend w2-trend-${esc(f.trend_dir || 'flat')}">${f.trend_dir === 'up' ? '▲ ' : f.trend_dir === 'down' ? '▼ ' : ''}${esc(f.trend)}</span>`
+    : '';
+  const grid = f.compare && (f.stats || []).length
+    ? `<div class="w2-form-grid">${f.stats.map(s => `
+        <div class="w2-form-cell">
+          <span class="w2-k">${esc(s.label)}</span>
+          <strong>${esc(s.recent)}</strong>
+          <span class="w2-cmp">${dirMark(s.dir)} ${esc(_w2Signed(s.delta))} <em>평균 ${esc(s.season)}</em></span>
+        </div>`).join('')}</div>`
+    : '<div class="w2-sub">경기가 더 쌓이면 최근 3경기와 시즌 평균을 비교해 드려요.</div>';
+  const wk = f.weekend ? (() => {
+    const w = f.weekend;
+    const bits = [`${w.games}경기`, `${w.pts}득점`];
+    if (w.reb) bits.push(`${w.reb}리바`);
+    if (w.ast) bits.push(`${w.ast}어시`);
+    if (w.wins) bits.push(`${w.wins}승`);
+    return `<div class="w2-weekend">🗓️ <strong>${esc(w.label)}</strong> ${esc(bits.join(' · '))}</div>`;
+  })() : '';
+  return `<div class="card w2-card w2-form" id="player-form-card">
+      <div class="w2-head"><h3 class="sec-title">📅 최근 폼 · 주말 리포트</h3>${trend}</div>
+      <div class="w2-sub">최근 ${esc(f.window)}경기 평균 vs ${esc(f.basis)}</div>
+      ${grid}
+      <div class="w2-last">🏀 ${esc(f.last_game_line)}</div>
+      ${wk}
+    </div>`;
+}
+
+function careerHighsHtml(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return `<div class="card w2-card" id="player-highs-card">
+      <div class="w2-head"><h3 class="sec-title">🏆 커리어 하이</h3><span class="w2-sub">한 경기 최고 기록</span></div>
+      <div class="w2-highs">${list.map(h => `
+        <button type="button" class="w2-high" onclick="openGameDetail(${Number(h.game_id) || 0})" title="${esc(h.game_date)} vs ${esc(h.opponent)}">
+          <span class="w2-k">${esc(h.label)}</span>
+          <strong>${esc(h.value)}</strong>
+          <span class="w2-meta">${esc(_w2Date(h.game_date))} vs ${esc(h.opponent)}</span>
+        </button>`).join('')}</div>
+    </div>`;
+}
+
+function milestonesHtml(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return `<div class="card w2-card" id="player-milestones-card">
+      <div class="w2-head"><h3 class="sec-title">🎖️ 마일스톤 뱃지</h3><span class="w2-sub">${list.length}개 획득 · 달성 순서</span></div>
+      <ol class="w2-ms">${list.map(m => `
+        <li class="w2-badge w2-badge-${esc(m.kind || 'game')}">
+          <span class="w2-ico" aria-hidden="true">${esc(m.icon || '🏅')}</span>
+          <span class="w2-bt"><strong>${esc(m.label)}</strong>${Number(m.count) > 1 ? `<em>×${esc(m.count)}</em>` : ''}
+            <span class="w2-meta">${esc(m.game_date)} vs ${esc(m.opponent)}</span></span>
+        </li>`).join('')}</ol>
+    </div>`;
+}
+
+function renderPlayerStory(data) {
+  const mount = document.getElementById('player-story-mount');
+  if (!mount) return;
+  let html = '';
+  try {
+    const form = recentFormHtml(data && data.recent_form);
+    const side = careerHighsHtml(data && data.career_highs) + milestonesHtml(data && data.milestones);
+    html = form || side ? `<div class="w2-grid">${form}${side ? `<div class="w2-col">${side}</div>` : ''}</div>` : '';
+  } catch (err) {
+    html = '';   // 카드 계산이 실패해도 선수 화면의 나머지는 그대로 연다
+  }
+  mount.innerHTML = html;
+}
+
+/* ---- 🎁 시즌 결산 카드 (Season Wrapped) ---- */
+const HS_WRAPPED = new Map();
+let HS_WRAPPED_CUR = null;
+let HS_RECAP_URL_DONE = false;
+
+function maybeOpenRecapFromUrl(p) {
+  if (HS_RECAP_URL_DONE) return;
+  HS_RECAP_URL_DONE = true;
+  try {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('recap') && String(q.get('player_id')) === String(p.player_id)) setTimeout(() => openSeasonWrapped(), 0);
+  } catch (_) { /* 주소 해석 실패는 무시 */ }
+}
+
+async function openSeasonWrapped() {
+  const p = STATE.currentPlayerData && STATE.currentPlayerData.player;
+  if (!p) return;
+  const pid = Number(p.player_id);
+  const body = document.getElementById('wrapped-body');
+  const cvs = document.getElementById('wrapped-canvas');
+  const box = document.getElementById('modal-season-wrapped');
+  HS_WRAPPED_CUR = null;
+  box.classList.remove('wrapped-ready');
+  cvs.style.display = 'none';
+  body.innerHTML = '<div class="w2-sub" style="padding:18px 4px;">시즌 결산을 만드는 중…</div>';
+  if (!box.classList.contains('open')) openModalEl('modal-season-wrapped');
+  let w = HS_WRAPPED.get(pid);
+  if (!w) {
+    try {
+      w = await apiGet(`/api/players/${pid}/season-wrapped`);
+      HS_WRAPPED.set(pid, w);
+    } catch (err) {
+      body.innerHTML = '<div class="hs-error-box" role="alert"><strong>시즌 결산을 불러오지 못했습니다</strong><p>잠시 후 다시 시도해 주세요.</p></div>';
+      return;
+    }
+  }
+  const cur = STATE.currentPlayerData && STATE.currentPlayerData.player;
+  if (!cur || Number(cur.player_id) !== pid) return;   // 기다리는 동안 다른 선수로 옮겼다
+  renderSeasonWrapped(w);
+}
+
+function renderSeasonWrapped(w) {
+  const body = document.getElementById('wrapped-body');
+  const cvs = document.getElementById('wrapped-canvas');
+  const box = document.getElementById('modal-season-wrapped');
+  document.getElementById('wrapped-title').textContent = `🎁 ${w.year} 시즌 결산 카드`;
+  if (!w.games) {
+    HS_WRAPPED_CUR = null;
+    cvs.style.display = 'none';
+    body.innerHTML = `<div class="w2-empty"><strong>${esc(w.player_name)} 선수의 ${esc(w.year)}년 기록이 아직 없어요</strong><p>${esc(w.basis || '')}</p></div>`;
+    return;
+  }
+  HS_WRAPPED_CUR = w;
+  box.classList.add('wrapped-ready');
+  body.innerHTML = `<div class="w2-sub wrapped-basis">${esc(w.basis || '')}${w.peer_basis ? ` · ${esc(w.peer_basis)}` : ''}</div>`;
+  cvs.style.display = 'block';
+  drawSeasonWrappedCanvas(cvs, w);
+}
+
+function _wrappedFit(ctx, text, maxW, size, weight) {
+  let s = size;
+  const f = px => `${weight} ${px}px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif`;
+  ctx.font = f(s);
+  while (s > 14 && ctx.measureText(text).width > maxW) { s -= 2; ctx.font = f(s); }
+  return s;
+}
+
+function _wrappedRound(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawSeasonWrappedCanvas(cvs, w) {
+  const ctx = cvs.getContext('2d');
+  const W = cvs.width, H = cvs.height, PAD = 72;
+  const GOLD = '#E9C46A', GOLD_HI = '#FFE29A', INK = '#F7F3E8', DIM = '#B9B2A1';
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#0B0C10');
+  bg.addColorStop(0.55, '#14120C');
+  bg.addColorStop(1, '#241B08');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  // 골드 빛 번짐 + 코트 원 워터마크
+  const glow = ctx.createRadialGradient(W - 120, 160, 20, W - 120, 160, 520);
+  glow.addColorStop(0, 'rgba(233,196,106,0.30)');
+  glow.addColorStop(1, 'rgba(233,196,106,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(233,196,106,0.10)';
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(W - 140, 210, 200, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(W - 140, 210, 120, 0, Math.PI * 2); ctx.stroke();
+  const goldGrad = ctx.createLinearGradient(0, 0, W, 0);
+  goldGrad.addColorStop(0, '#B8892B'); goldGrad.addColorStop(0.5, GOLD_HI); goldGrad.addColorStop(1, '#B8892B');
+  ctx.fillStyle = goldGrad;
+  ctx.fillRect(0, 0, W, 12);
+  ctx.fillRect(0, H - 12, W, 12);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = GOLD;
+  ctx.font = '900 30px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
+  ctx.fillText('HOOPSTAT', PAD, 100);
+  ctx.fillStyle = DIM;
+  ctx.font = '700 26px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
+  ctx.fillText(`${w.year} SEASON WRAPPED`, PAD + 190, 99);
+
+  // 선수
+  ctx.fillStyle = INK;
+  const name = String(w.player_name || '미등록');
+  _wrappedFit(ctx, name, W - PAD * 2, 92, 900);
+  ctx.fillText(name, PAD, 226);
+  ctx.fillStyle = DIM;
+  const sub = [w.jersey_no ? `#${w.jersey_no}` : '', w.team_name, w.category].filter(Boolean).join('  ·  ');
+  _wrappedFit(ctx, sub, W - PAD * 2, 34, 700);
+  ctx.fillText(sub, PAD, 282);
+
+  // 아키타입 배지
+  let y = 330;
+  if (w.archetype) {
+    const label = `${w.archetype.emoji || ''} ${w.archetype.label}`.trim();
+    ctx.font = '900 40px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
+    const bw = Math.min(W - PAD * 2, ctx.measureText(label).width + 64);
+    ctx.fillStyle = goldGrad;
+    _wrappedRound(ctx, PAD, y, bw, 76, 38); ctx.fill();
+    ctx.fillStyle = '#1A1408';
+    _wrappedFit(ctx, label, bw - 64, 40, 900);
+    ctx.fillText(label, PAD + 32, y + 52);
+    ctx.fillStyle = DIM;
+    _wrappedFit(ctx, w.archetype.desc || '', W - PAD * 2, 28, 600);
+    ctx.fillText(w.archetype.desc || '', PAD, y + 122);
+    y += 160;
+  }
+
+  // 큰 숫자 3칸
+  const big = [[`${w.games}`, '경기'], [`${w.total_pts}`, '총 득점'], [`${w.ppg}`, '경기당 득점']];
+  const colW = (W - PAD * 2) / 3;
+  big.forEach(([v, l], i) => {
+    const x = PAD + colW * i;
+    ctx.fillStyle = GOLD_HI;
+    _wrappedFit(ctx, v, colW - 20, 112, 900);
+    ctx.fillText(v, x, y + 110);
+    ctx.fillStyle = DIM;
+    ctx.font = '700 28px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
+    ctx.fillText(l, x, y + 152);
+  });
+  y += 196;
+
+  // 평균 지표 (기록된 항목만 + 공헌도)
+  const rec = new Set(w.recorded || []);
+  const avg = [['rpg', 'reb', '리바운드'], ['apg', 'ast', '어시스트'], ['spg', 'stl', '스틸'], ['bpg', 'blk', '블록']]
+    .filter(([, k]) => rec.has(k)).map(([f, , l]) => [w[f], l]);
+  avg.push([w.eff, '공헌도 EFF']);
+  const cells = avg.slice(0, 5);
+  const cw = (W - PAD * 2 - 16 * (cells.length - 1)) / cells.length;
+  cells.forEach(([v, l], i) => {
+    const x = PAD + (cw + 16) * i;
+    ctx.fillStyle = 'rgba(233,196,106,0.10)';
+    _wrappedRound(ctx, x, y, cw, 132, 22); ctx.fill();
+    ctx.strokeStyle = 'rgba(233,196,106,0.35)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.textAlign = 'center';
+    _wrappedFit(ctx, String(v), cw - 20, 52, 900);
+    ctx.fillText(String(v), x + cw / 2, y + 70);
+    ctx.fillStyle = DIM;
+    _wrappedFit(ctx, l, cw - 16, 22, 700);
+    ctx.fillText(l, x + cw / 2, y + 108);
+    ctx.textAlign = 'left';
+  });
+  y += 172;
+
+  // 최고의 경기
+  if (w.best_game) {
+    const b = w.best_game;
+    ctx.fillStyle = 'rgba(255,255,255,0.05)';
+    _wrappedRound(ctx, PAD, y, W - PAD * 2, 190, 26); ctx.fill();
+    ctx.fillStyle = GOLD;
+    ctx.font = '800 26px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
+    ctx.fillText('🏆 시즌 최고의 경기', PAD + 32, y + 50);
+    ctx.fillStyle = INK;
+    const line1 = `${_w2Date(b.game_date)} vs ${b.opponent || '상대'}${b.result_str && b.result_str !== '결과 미집계' ? `  ·  ${b.result_str}` : ''}`;
+    _wrappedFit(ctx, line1, W - PAD * 2 - 64, 36, 800);
+    ctx.fillText(line1, PAD + 32, y + 104);
+    const bits = [`${b.pts}득점`];
+    if (rec.has('reb') && b.reb) bits.push(`${b.reb}리바`);
+    if (rec.has('ast') && b.ast) bits.push(`${b.ast}어시`);
+    if (rec.has('stl') && b.stl) bits.push(`${b.stl}스틸`);
+    if (rec.has('fg3') && b.fg3) bits.push(`3점 ${b.fg3}개`);
+    bits.push(`EFF ${b.eff}`);
+    ctx.fillStyle = GOLD_HI;
+    _wrappedFit(ctx, bits.join('  '), W - PAD * 2 - 64, 44, 900);
+    ctx.fillText(bits.join('  '), PAD + 32, y + 160);
+    y += 226;
+  }
+
+  // 또래 비교 / 시즌 전적
+  const extra = [];
+  if (w.peer_top_pct) extra.push(`${w.peer_category || w.category} 또래 ${w.peer_label || ''} 상위 ${w.peer_top_pct}%`.replace(/\s+/g, ' '));
+  if (w.wins || w.losses) extra.push(`${w.wins}승 ${w.losses}패`);
+  if (w.tournaments) extra.push(`대회 ${w.tournaments}개 출전`);
+  if (extra.length) {
+    ctx.fillStyle = INK;
+    _wrappedFit(ctx, extra.join('  ·  '), W - PAD * 2, 34, 800);
+    ctx.fillText(extra.join('  ·  '), PAD, Math.min(y + 30, H - 150));
+  }
+
+  // 하단
+  ctx.fillStyle = DIM;
+  _wrappedFit(ctx, w.basis || '', W - PAD * 2, 22, 600);
+  ctx.fillText(w.basis || '', PAD, H - 90);
+  ctx.fillStyle = GOLD;
+  ctx.font = '800 26px "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif';
+  ctx.fillText(SHARE_SITE_HOST, PAD, H - 46);
+}
+
+function _wrappedFileName(w) {
+  return `HoopStat_${w.year}_시즌결산_${w.team_name}_${w.jersey_no}_${w.player_name}.png`.replace(/[\\/:*?"<>|\s]+/g, '_');
+}
+
+function downloadWrappedPng() {
+  const w = HS_WRAPPED_CUR;
+  if (!w) return;
+  const a = document.createElement('a');
+  a.download = _wrappedFileName(w);
+  a.href = document.getElementById('wrapped-canvas').toDataURL('image/png');
+  a.click();
+  toast('시즌 결산 카드(PNG)가 저장되었습니다!');
+}
+
+async function shareWrapped() {
+  const w = HS_WRAPPED_CUR;
+  if (!w) return;
+  const url = `${window.location.origin}/?player_id=${Number(w.player_id)}&recap=${Number(w.year)}`;
+  const text = `🎁 ${w.player_name} (${w.team_name}) ${w.year} 시즌 결산 — ${w.games}경기 ${w.total_pts}득점 · 평균 ${w.ppg}점${w.archetype ? ` · ${w.archetype.label}` : ''}`;
+  if (typeof navigator.share === 'function') {
+    try {
+      const blob = await new Promise(res => document.getElementById('wrapped-canvas').toBlob(res, 'image/png'));
+      const file = blob ? new File([blob], _wrappedFileName(w), { type: 'image/png' }) : null;
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: `${w.player_name} ${w.year} 시즌 결산 | HoopStat`, text, files: [file] });
+      } else {
+        await navigator.share({ title: `${w.player_name} ${w.year} 시즌 결산 | HoopStat`, text, url });
+      }
+      return;
+    } catch (err) { /* 취소·실패 → 링크 복사 */ }
+  }
+  const ok = await copyTextSafe(`${text}\n▶ ${url}`);
+  toast(ok ? '시즌 결산 링크가 복사되었습니다!' : '복사하지 못했습니다. 주소창의 링크를 길게 눌러 복사해 주세요.');
+}
+
+/* ---- 🏅 경기 리포트: 수훈선수(POTG) · 경기 스토리 · 쿼터별 득점 흐름 ---- */
+function gameReportHtml(data) {
+  if (!data) return '';
+  const g = data.game || {};
+  const potg = data.potg || null;
+  const story = data.game_story || '';
+  const qs = Array.isArray(data.quarter_scores) ? data.quarter_scores : [];
+  if (!potg && !story && !qs.length) return '';
+  const potgHtml = potg ? `
+    <div class="w2-potg">
+      <div class="w2-potg-medal" aria-hidden="true">🏅</div>
+      <div class="w2-potg-main">
+        <span class="w2-k">수훈선수 POTG</span>
+        <button class="p-link-btn w2-potg-name" type="button" onclick="openPlayerDetail(${Number(potg.player_id) || 0}, ${Number(g.id) || 0})"><span class="jno">#${esc(potg.jersey_no)}</span>${esc(potg.name_display)}</button>
+        <span class="w2-meta">${esc(potg.team_name)}</span>
+      </div>
+      <div class="w2-potg-stats">
+        <span><strong>${esc(potg.pts)}</strong>득점</span>
+        ${potg.reb ? `<span><strong>${esc(potg.reb)}</strong>리바</span>` : ''}
+        ${potg.ast ? `<span><strong>${esc(potg.ast)}</strong>어시</span>` : ''}
+        <span class="em"><strong>${esc(potg.eff)}</strong>EFF</span>
+      </div>
+    </div>` : '';
+  let qHtml = '';
+  if (qs.length) {
+    const maxQ = Math.max(1, ...qs.map(q => Math.max(Number(q.a) || 0, Number(q.b) || 0)));
+    const meta = data.quarter_meta || {};
+    qHtml = `
+      <div class="w2-qflow" id="gd-quarter-flow">
+        <div class="w2-qlegend"><span class="w2-dot a"></span>${esc(g.team_a)} <span class="w2-dot b"></span>${esc(g.team_b)}</div>
+        ${qs.map(q => `
+          <div class="w2-qrow">
+            <span class="w2-ql">${esc(q.label)}</span>
+            <div class="w2-qbars">
+              <div class="w2-qline"><div class="w2-qtrack"><div class="w2-qbar a" style="width:${Math.round((Number(q.a) || 0) * 100 / maxQ)}%"></div></div><span class="w2-qv">${esc(q.a)}</span></div>
+              <div class="w2-qline"><div class="w2-qtrack"><div class="w2-qbar b" style="width:${Math.round((Number(q.b) || 0) * 100 / maxQ)}%"></div></div><span class="w2-qv">${esc(q.b)}</span></div>
+            </div>
+          </div>`).join('')}
+        ${meta.basis ? `<div class="w2-sub">${esc(meta.basis)}</div>` : ''}
+      </div>`;
+  }
+  return `<div class="card w2-card w2-report" id="gd-report-card">
+      <div class="w2-head"><h3 class="sec-title">🏅 수훈선수 (POTG) &amp; 경기 리포트</h3></div>
+      ${potgHtml}
+      ${story ? `<p class="w2-story">${esc(story)}</p>` : ''}
+      ${qHtml}
+    </div>`;
 }

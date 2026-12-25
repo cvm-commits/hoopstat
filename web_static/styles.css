@@ -1971,3 +1971,119 @@ html.hs-nav-tight .nav-links .nav-more-btn { display: inline-block; }
 .season-fallback-note[hidden] { display: none; }
 .list-more-row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; font-size: 12.5px; color: var(--ink-3); }
 .list-more-row button { min-height: 40px; }
+
+/* ==================== Wave 2: 시즌 결산 · 최근 폼 · 커리어 하이 · 마일스톤 · 경기 리포트 (2026-12-25) ====================
+   375px 폭에서도 가로 넘침 0px: 모든 격자는 minmax(0, …) / auto-fill 로 줄바꿈하고, 긴 팀·선수 이름은 줄여 쓴다. */
+:root { --gold: #E9C46A; --gold-hi: #FFE29A; --gold-soft: rgba(233, 196, 106, 0.12); --gold-line: rgba(233, 196, 106, 0.38); }
+.btn-wrapped {
+  background: linear-gradient(135deg, #B8892B, #FFE29A 55%, #C99A3A); color: #1A1408; font-weight: 900;
+  border: 1px solid #F5D77A; border-radius: 10px; cursor: pointer; padding: 0 14px; min-height: 36px;
+  box-shadow: 0 4px 14px rgba(233, 196, 106, 0.25);
+}
+.btn-wrapped.btn-sm { min-height: 32px; padding: 0 12px; font-size: 13px; }
+.btn-wrapped:hover { filter: brightness(1.06); }
+
+.w2-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; align-items: start; }
+.w2-grid > * { min-width: 0; }
+.w2-col { display: grid; gap: 14px; min-width: 0; }
+.w2-col > .card, .w2-grid > .card { margin-bottom: 0; }
+.w2-card { min-width: 0; overflow: hidden; }
+.w2-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.w2-head .sec-title { margin: 0; }
+.w2-sub { font-size: 12px; color: var(--ink-3); line-height: 1.5; }
+.w2-k { display: block; font-size: 11.5px; font-weight: 700; color: var(--ink-3); }
+.w2-meta { display: block; font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+.w2-trend { font-size: 12.5px; font-weight: 900; padding: 3px 10px; border-radius: 999px; background: var(--surface-sub); border: 1px solid var(--line); }
+.w2-trend-up { color: #34D399; border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.10); }
+.w2-trend-down { color: #F87171; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.10); }
+.w2-up { color: #34D399; } .w2-down { color: #F87171; } .w2-flat { color: var(--ink-3); }
+.w2-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 96px), 1fr)); gap: 8px; margin: 10px 0; }
+.w2-form-cell { min-width: 0; background: var(--surface-sub); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.w2-form-cell strong { display: block; font-size: 22px; font-weight: 900; line-height: 1.2; }
+.w2-cmp { display: block; font-size: 11.5px; font-weight: 700; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.w2-cmp em { font-style: normal; color: var(--ink-3); font-weight: 600; }
+.w2-last, .w2-weekend { font-size: 12.5px; color: var(--ink-2); line-height: 1.55; overflow-wrap: anywhere; margin-top: 6px; }
+.w2-weekend { padding: 8px 10px; border-radius: 10px; background: var(--gold-soft); border: 1px solid var(--gold-line); color: var(--ink); }
+
+.w2-highs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 92px), 1fr)); gap: 8px; }
+.w2-high {
+  min-width: 0; text-align: left; cursor: pointer; font: inherit; color: var(--ink);
+  background: linear-gradient(180deg, var(--gold-soft), transparent); border: 1px solid var(--gold-line); border-radius: 12px; padding: 8px 10px;
+}
+.w2-high strong { display: block; font-size: 24px; font-weight: 900; color: var(--gold-hi); line-height: 1.15; }
+.w2-high:hover { border-color: var(--gold); }
+
+.w2-ms { list-style: none; margin: 6px 0 0; padding: 0 0 0 14px; border-left: 2px solid var(--gold-line); display: grid; gap: 8px; }
+.w2-badge { position: relative; display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
+.w2-badge::before { content: ""; position: absolute; left: -20px; top: 8px; width: 10px; height: 10px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 0 3px rgba(233, 196, 106, 0.25); }
+.w2-ico { flex: 0 0 auto; font-size: 18px; line-height: 1.3; }
+.w2-bt { min-width: 0; font-size: 13px; }
+.w2-bt strong { font-weight: 800; overflow-wrap: anywhere; }
+.w2-bt em { font-style: normal; margin-left: 6px; font-size: 11.5px; font-weight: 800; color: var(--gold); }
+
+/* 🏅 경기 리포트 */
+.w2-report { border-color: var(--gold-line); background: linear-gradient(160deg, rgba(233, 196, 106, 0.08), transparent 60%), var(--surface); }
+.w2-potg { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; background: var(--gold-soft); border: 1px solid var(--gold-line); }
+.w2-potg-medal { font-size: 30px; line-height: 1; }
+.w2-potg-main { min-width: 0; }
+.w2-potg-name { font-size: 17px; font-weight: 900; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w2-potg-stats { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; font-size: 11.5px; color: var(--ink-3); }
+.w2-potg-stats span { text-align: center; }
+.w2-potg-stats strong { display: block; font-size: 19px; font-weight: 900; color: var(--ink); }
+.w2-potg-stats .em strong { color: var(--gold-hi); }
+.w2-story { margin: 10px 0 4px; font-size: 13.5px; line-height: 1.65; color: var(--ink); overflow-wrap: anywhere; word-break: keep-all; }
+.w2-qflow { margin-top: 10px; display: grid; gap: 6px; }
+.w2-qlegend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.w2-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-left: 4px; }
+.w2-dot.a, .w2-qbar.a { background: var(--accent); }
+.w2-dot.b, .w2-qbar.b { background: #60A5FA; }
+.w2-qrow { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 8px; align-items: center; }
+.w2-ql { font-size: 12px; font-weight: 800; color: var(--ink-2); }
+.w2-qbars { display: grid; gap: 3px; min-width: 0; }
+.w2-qline { display: grid; grid-template-columns: minmax(0, 1fr) 28px; gap: 6px; align-items: center; }
+.w2-qtrack { height: 10px; border-radius: 5px; background: var(--surface-sub); overflow: hidden; }
+.w2-qbar { height: 100%; border-radius: 5px; min-width: 2px; }
+.w2-qv { font-size: 12px; font-weight: 800; text-align: right; }
+
+/* 🎁 시즌 결산 모달 */
+.wrapped-box { max-width: 480px; width: calc(100vw - 24px); max-height: 94vh; overflow-y: auto; background: #0D0E12; border: 1px solid var(--gold-line); }
+.wrapped-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.wrapped-head h3 { margin: 0; font-size: 16px; color: var(--gold-hi); }
+.wrapped-canvas { display: none; width: 100%; height: auto; border-radius: 16px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45); margin: 6px 0 12px; }
+.wrapped-basis { margin-bottom: 4px; }
+.wrapped-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.wrapped-actions button { min-height: 42px; }
+#modal-season-wrapped:not(.wrapped-ready) .wrapped-actions { display: none; }
+.w2-empty { padding: 20px 6px; text-align: center; }
+.w2-empty p { font-size: 12.5px; color: var(--ink-3); }
+
+@media (max-width: 768px) {
+  .w2-grid { grid-template-columns: minmax(0, 1fr); }
+  .w2-potg { grid-template-columns: auto minmax(0, 1fr); }
+  .w2-potg-stats { grid-column: 1 / -1; justify-content: flex-start; }
+}
+@media (max-width: 400px) {
+  .wrapped-actions { grid-template-columns: minmax(0, 1fr); }
+}
+
+#kakao-sheet {
+  width: min(460px, 94vw);
+  box-sizing: border-box;
+  max-height: 92dvh;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface, white);
+  color: var(--ink);
+  box-shadow: 0 18px 70px #0004;
+}
+#kakao-sheet::backdrop { background: rgb(7 15 31 / 65%); }
+#kakao-sheet[open] { display: grid; gap: 10px; }
+#kakao-sheet form { display: flex; align-items: center; justify-content: space-between; }
+#kakao-preview { display: block; width: 100%; height: auto; border-radius: 12px; }
+#kakao-sheet > button { width: 100%; min-height: 46px; border-radius: 12px; font: inherit; font-weight: 700; cursor: pointer; }
+#kakao-link { background: #fee500; color: #211b11; border: 0; }
+#kakao-sheet button:disabled { opacity: .55; cursor: wait; }
+#kakao-status { overflow-wrap: anywhere; user-select: text; }
+#kakao-status:empty { display: none; }

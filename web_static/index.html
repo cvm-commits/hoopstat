@@ -35,7 +35,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://i.ytimg.com">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" integrity="sha384-GIdEBaqGN9mNkDkMkzMHW8EKUqtpPIe/sLj1X7DIrnc9uPtLROJgmuDlh+3rBw0j" crossorigin="anonymous" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="/static/styles.css?v=20261225w1">
+<link rel="stylesheet" href="/static/styles.css?v=20261225w2&amp;card=1">
 </head>
 <body>
 
@@ -404,7 +404,7 @@
             <span class="sec-sub" id="gd-breadcrumb"></span>
           </div>
           <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <button class="btn-primary btn-sm" type="button" id="btn-copy-game-summary" data-hs-act="copyGameSummary">📋 단톡방 요약 복사</button>
+            <button class="btn-primary btn-sm" type="button" id="btn-copy-game-summary" data-hs-act="copyGameSummary" title="📋 단톡방 요약 복사 등 공유 옵션" aria-haspopup="dialog">💬 카톡 카드 공유</button>
             <select id="gd-sort" class="btn-ghost btn-sm" onchange="reloadCurrentGame()">
               <option value="득점순">득점순</option>
               <option value="공헌도(EFF)순">공헌도순</option>
@@ -614,7 +614,7 @@
         <button class="btn-dark btn-sm" type="button" data-hs-act="teamBack">← 돌아가기</button>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn-ghost btn-sm fav-btn" id="btn-fav-team" type="button" data-hs-act="favTeam" data-team="" data-cat="" aria-pressed="false">⭐ 내 팀 찜하기</button>
-          <button class="btn-primary btn-sm" id="btn-share-team" type="button" data-hs-act="teamShare">📤 팀 페이지 공유하기</button>
+          <button class="btn-primary btn-sm" id="btn-share-team" type="button" data-hs-act="teamShare" title="📤 팀 페이지 공유하기 등 공유 옵션" aria-haspopup="dialog">💬 카톡 카드 공유</button>
         </div>
       </div>
       <div id="team-profile-mount"></div>
@@ -626,7 +626,8 @@
         <button class="btn-dark btn-sm" onclick="goBackFromPlayer()">← 돌아가기</button>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn-ghost btn-sm fav-btn" id="btn-fav-player" type="button" data-hs-act="favPlayer" data-pid="" aria-pressed="false">⭐ 내 선수 찜하기</button>
-          <button class="btn-primary btn-sm" type="button" id="btn-copy-player-summary" data-hs-act="copyPlayerSummary">📋 단톡방 요약 복사</button>
+          <button class="btn-primary btn-sm" type="button" id="btn-copy-player-summary" data-hs-act="copyPlayerSummary" title="📋 단톡방 요약 복사 등 공유 옵션" aria-haspopup="dialog">💬 카톡 카드 공유</button>
+          <button class="btn-wrapped btn-sm" type="button" id="btn-season-wrapped" onclick="openSeasonWrapped()">🎁 시즌 결산 카드</button>
           <button class="btn-primary btn-sm" onclick="openShareCardModal()">스탯카드 공유 · 링크</button>
           <button class="btn-dark btn-sm" onclick="compareCurrentPlayerWithPro()">PRO 선배와 비교</button>
           <button class="btn-ghost btn-sm" onclick="openPlayerMergeModal()">기록 합치기 · 소속 변경</button>
@@ -638,6 +639,8 @@
       <div id="player-hero-mount"></div>
       <div id="player-skeleton" aria-hidden="true"></div>
       <div id="player-official-mount"></div>
+      <!-- W2: 최근 폼 · 주말 리포트 / 커리어 하이 / 마일스톤 뱃지 (선수 상세 응답만 사용) -->
+      <div id="player-story-mount"></div>
       <!-- 상단: 선수 전체 누적 스탯 요약 (항상 전체 기준 유지) -->
       <div class="stat-filter-grid" id="player-stat-filters"></div>
 
@@ -1117,8 +1120,24 @@
         <button class="btn-primary" onclick="downloadShareCardPng()">카드 이미지 저장 (PNG)</button>
         <button class="btn-dark" onclick="sharePlayerCard()">공유하기 · 링크 복사</button>
       </div>
-      <button class="btn-ghost" style="width:100%; margin-bottom:10px;" onclick="copyKakaoStatText()">카톡 텍스트 + 링크 복사</button>
+      <button class="btn-ghost" style="width:100%; margin-bottom:10px;" data-hs-act="copyPlayerSummary">💬 카톡 카드 공유</button>
       <pre id="share-kakao-preview" style="margin:0; padding:10px 12px; background:var(--surface-sub); border:1px solid var(--line); border-radius:8px; font-family:inherit; font-size:12px; color:var(--ink-2); white-space:pre-wrap; line-height:1.5;"></pre>
+    </div>
+  </div>
+
+  <!-- W2-1: 🎁 시즌 결산 카드 (Season Wrapped) 모달 -->
+  <div class="modal-backdrop" id="modal-season-wrapped" onclick="if(event.target===this) closeModal('modal-season-wrapped')">
+    <div class="modal-box wrapped-box" role="dialog" aria-modal="true" aria-labelledby="wrapped-title">
+      <div class="wrapped-head">
+        <h3 id="wrapped-title">🎁 시즌 결산 카드</h3>
+        <button class="btn-ghost btn-sm" type="button" onclick="closeModal('modal-season-wrapped')">닫기</button>
+      </div>
+      <div id="wrapped-body" class="wrapped-body"></div>
+      <canvas id="wrapped-canvas" width="1080" height="1350" class="wrapped-canvas" aria-label="시즌 결산 카드 이미지"></canvas>
+      <div class="wrapped-actions">
+        <button class="btn-wrapped" type="button" onclick="downloadWrappedPng()">고화질 이미지 저장 (PNG)</button>
+        <button class="btn-dark" type="button" onclick="shareWrapped()">공유하기 · 링크 복사</button>
+      </div>
     </div>
   </div>
 
@@ -1273,8 +1292,20 @@
     </div>
   </div>
 
+  <dialog id="kakao-sheet" aria-labelledby="kakao-title">
+    <form method="dialog">
+      <strong id="kakao-title">카톡 카드 공유</strong>
+      <button class="btn-ghost btn-sm" autofocus>닫기</button>
+    </form>
+    <img id="kakao-preview" width="1200" height="630" alt="공유 카드 미리보기">
+    <button id="kakao-link">💬 카톡 링크박스로 보내기</button>
+    <button id="kakao-image" class="btn-dark">🖼️ 이미지 카드 저장·공유</button>
+    <button id="kakao-text" class="btn-ghost">📋 텍스트 요약 복사</button>
+    <small id="kakao-status" role="status"></small>
+  </dialog>
+
   <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=20261225w1"></script>
+<script src="/static/app.js?v=20261225w2&amp;card=1"></script>
 </body>
 </html>

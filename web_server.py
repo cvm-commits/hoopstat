@@ -33,6 +33,7 @@ from pydantic import BaseModel
 import auto_schedule_sync
 import auto_stats_sync
 import db
+import hs_story
 import video_pipeline
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -2000,6 +2001,24 @@ def _og_render_player(p: dict) -> bytes:
     return _og_png(img)
 
 
+@app.get("/api/config/public")
+def api_public_config(response: Response):
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return {"kakao_js_key": os.environ.get("HOOPSTAT_KAKAO_JS_KEY", "").strip()}
+
+
+def _og_game_potg(game_id: int):
+    # OG 캐시 미스 때만 상세 화면과 같은 실명·수훈선수 기준을 적용한다.
+    try:
+        _, players = db.get_game_player_stats(game_id, include_unknown=True)
+        for player in players:
+            _apply_real_name(player)
+        return hs_story.pick_potg(players)
+    except Exception as exc:
+        print(f"[OG] POTG 조회 실패 game={game_id}: {exc!r}", flush=True)
+        return None
+
+
 def _og_render_game(g: dict) -> bytes:
     """경기 카드: 대회명 · 날짜 · 종별 · 홈팀 vs 원정팀 최종 스코어."""
     ta = db.clean_team_display_name(_og_clean(g.get("team_a"))) or "A팀"
@@ -2019,28 +2038,39 @@ def _og_render_game(g: dict) -> bytes:
         cfont, ctext, _cw = _og_fit(d, ctx, _OG_W - 128, 30, 22, False)
         d.text((64, 236), ctext, font=cfont, fill=_OG_INK2, anchor="lm")
 
-    d.rounded_rectangle((64, 286, _OG_W - 64, 580), radius=28, fill=_OG_PANEL, outline=_OG_LINE, width=2)
+    star = _og_game_potg(g["id"])
+    offset = 36 if star else 0
+    d.rounded_rectangle((64, 286 - offset // 2, _OG_W - 64, 580 - offset), radius=28, fill=_OG_PANEL, outline=_OG_LINE, width=2)
     mid_x, name_w = _OG_W // 2, 330
     left_cx, right_cx = 64 + 36 + name_w // 2, _OG_W - 64 - 36 - name_w // 2
     a_win, b_win = has_score and sa > sb, has_score and sb > sa
     for cx, name, role, win in ((left_cx, ta, "HOME", a_win), (right_cx, tb, "AWAY", b_win)):
-        d.text((cx, 336), role, font=_og_font(22, True), fill=_OG_ACCENT if win else _OG_INK2, anchor="mm")
+        d.text((cx, 336 - offset), role, font=_og_font(22, True), fill=_OG_ACCENT if win else _OG_INK2, anchor="mm")
         nfont, ntext, _nw = _og_fit(d, name, name_w, 50, 28, True)
-        d.text((cx, 420), ntext, font=nfont, fill=_OG_INK if (win or not has_score or sa == sb) else _OG_INK2, anchor="mm")
+        d.text((cx, 420 - offset), ntext, font=nfont, fill=_OG_INK if (win or not has_score or sa == sb) else _OG_INK2, anchor="mm")
         if win:
             wfont = _og_font(24, True)
             ww = d.textlength("WIN", font=wfont)
-            d.rounded_rectangle((cx - ww / 2 - 18, 486, cx + ww / 2 + 18, 530), radius=22, fill=_OG_ACCENT)
-            d.text((cx, 508), "WIN", font=wfont, fill=_OG_DARK, anchor="mm")
+            d.rounded_rectangle((cx - ww / 2 - 18, 486 - offset, cx + ww / 2 + 18, 530 - offset), radius=22, fill=_OG_ACCENT)
+            d.text((cx, 508 - offset), "WIN", font=wfont, fill=_OG_DARK, anchor="mm")
     if has_score:
         sfont = _og_font(108, True)
-        d.text((mid_x - 34, 424), str(sa), font=sfont, fill=_OG_ACCENT if a_win else _OG_INK, anchor="rm")
-        d.text((mid_x, 416), ":", font=_og_font(84, True), fill=_OG_INK2, anchor="mm")
-        d.text((mid_x + 34, 424), str(sb), font=sfont, fill=_OG_ACCENT if b_win else _OG_INK, anchor="lm")
-        d.text((mid_x, 520), "최종 스코어", font=_og_font(24, False), fill=_OG_INK2, anchor="mm")
+        d.text((mid_x - 34, 424 - offset), str(sa), font=sfont, fill=_OG_ACCENT if a_win else _OG_INK, anchor="rm")
+        d.text((mid_x, 416 - offset), ":", font=_og_font(84, True), fill=_OG_INK2, anchor="mm")
+        d.text((mid_x + 34, 424 - offset), str(sb), font=sfont, fill=_OG_ACCENT if b_win else _OG_INK, anchor="lm")
+        d.text((mid_x, 520 - offset), "최종 스코어", font=_og_font(24, False), fill=_OG_INK2, anchor="mm")
     else:
-        d.text((mid_x, 424), "VS", font=_og_font(96, True), fill=_OG_ACCENT, anchor="mm")
-        d.text((mid_x, 520), "경기 일정 · 기록", font=_og_font(24, False), fill=_OG_INK2, anchor="mm")
+        d.text((mid_x, 424 - offset), "VS", font=_og_font(96, True), fill=_OG_ACCENT, anchor="mm")
+        d.text((mid_x, 520 - offset), "경기 일정 · 기록", font=_og_font(24, False), fill=_OG_INK2, anchor="mm")
+    if star:
+        d.rounded_rectangle((64, 556, 196, 608), radius=14, fill=_OG_ACCENT)
+        d.text((130, 582), "POTG", font=_og_font(28), fill=_OG_DARK, anchor="mm")
+        stats = f"{star['pts']}점  ·  {star['reb']}리바운드  ·  {star['ast']}어시스트"
+        font = _og_font(28)
+        d.text((1136, 582), stats, font=font, fill=_OG_ACCENT, anchor="rm")
+        label = f"{star['name_display']}  ·  {star['team_name']}"
+        name_font, label, _ = _og_fit(d, label, 880 - d.textlength(stats, font=font), 32, 20)
+        d.text((218, 582), label, font=name_font, fill=_OG_INK, anchor="lm")
     return _og_png(img)
 
 
@@ -2774,6 +2804,7 @@ def api_game_detail(game_id: int, request: Request, sort_by: str = "득점순", 
         raise HTTPException(status_code=404, detail="경기를 찾을 수 없습니다.")
     score_a = sum(p["total_pts"] for p in all_players if p["team_name"] == game_info["team_a"])
     score_b = sum(p["total_pts"] for p in all_players if p["team_name"] == game_info["team_b"])
+    ev_score_a, ev_score_b = score_a, score_b
     # C1: 영상에서 일부 득점만 잡힌 부분 분석 경기는 공식 스코어를 우선 표시한다(점수가 반토막 나 보이지 않게).
     score_a, score_b = db.resolve_display_score(
         score_a, score_b, game_info.get("score_a_official"), game_info.get("score_b_official")
@@ -2785,17 +2816,40 @@ def api_game_detail(game_id: int, request: Request, sort_by: str = "득점순", 
     has_scoresheet = bool((game_info.get("scoresheet_path") or "").strip() and os.path.exists(game_info["scoresheet_path"]))
     # W1: 허용 목록만 내보낸다(서버 파일 경로·내부 메모·등록자·등록 시각 제외). 첨부 파일 여부는 불리언으로만 알린다.
     game_public = _public_game(game_info, score_a=score_a, score_b=score_b, has_scoresheet_file=has_scoresheet)
+    report = _game_report(game_info, all_players, score_a, score_b, ev_score_a, ev_score_b)
     return _sanitize_public({
         "game": game_public,
         "team_a_players": [p for p in players if p["team_name"] == game_info["team_a"]],
         "team_b_players": [p for p in players if p["team_name"] == game_info["team_b"]],
         "videos": videos,
+        **report,
         "_meta": {
             "source": "HoopStat",
             "notice": "Protected under Korean Copyright Act Art. 93 & UCPA. Automated scraping prohibited.",
             "fp": _make_fp("game", game_id),
         },
     })
+
+
+def _game_report(game_info: dict, all_players: list, score_a: int, score_b: int, ev_a: int, ev_b: int) -> dict:
+    """W2-3: 수훈선수(POTG)·경기 스토리·쿼터별 득점 흐름. 항목마다 따로 감싸 실패해도 그 필드만 null 이고 경기 상세는 그대로 연다.
+    박스스코어(이미 실명 적용됨)를 재사용하고, 쿼터 흐름만 득점 장면 집계 1회를 더 한다(득점 장면이 있을 때만)."""
+    out = {"potg": None, "game_story": None, "quarter_scores": None, "quarter_meta": None}
+    try:
+        out["potg"] = hs_story.pick_potg(all_players)
+    except Exception as exc:
+        print(f"[W2] potg 계산 실패 game={game_info.get('id')}: {exc!r}", flush=True)
+    if ev_a + ev_b > 0:
+        try:
+            rows = db.get_game_quarter_points(game_info["id"], game_info["team_a"], game_info["team_b"])
+            out["quarter_scores"], out["quarter_meta"] = hs_story.quarter_flow(rows, game_info["team_a"], game_info["team_b"], ev_a, ev_b)
+        except Exception as exc:
+            print(f"[W2] 쿼터 흐름 계산 실패 game={game_info.get('id')}: {exc!r}", flush=True)
+    try:
+        out["game_story"] = hs_story.game_story(game_info, score_a, score_b, out["potg"], out["quarter_scores"])
+    except Exception as exc:
+        print(f"[W2] 경기 스토리 계산 실패 game={game_info.get('id')}: {exc!r}", flush=True)
+    return out
 
 
 @app.get("/api/games/{game_id}/scoresheet/file")
@@ -3218,11 +3272,15 @@ def _build_player_detail_with(conn, player: dict, player_id: int, game_id: Optio
     except Exception:
         stat_ranks = None
 
+    # W2-2·W2-4: 커리어 하이·마일스톤·최근 폼(이미 만든 game_log 만 사용, 추가 DB 조회 0회). 실패하면 그 필드만 null.
+    story = _player_story(game_log, player_id)
+
     # B: source의 외부 AI 이름 정규화 (has_location은 원본 source로 이미 계산됨)
     return _sanitize_public({
         "player": _attach_pro_badge(player),
         "peer_percentiles": peer_pct,
         "stat_ranks": stat_ranks,
+        **story,
         "events": enriched_events,
         **({} if shot_events is None else {"all_events_for_shot": shot_events}),
         "game_log": game_log,
@@ -3236,6 +3294,75 @@ def _build_player_detail_with(conn, player: dict, player_id: int, game_id: Optio
             "fp": _make_fp("player", player_id),
         },
     })
+
+
+_STORY_FIELDS = (("career_highs", hs_story.career_highs), ("milestones", hs_story.milestones), ("recent_form", hs_story.recent_form))
+
+
+def _player_story(game_log: list, player_id: int) -> dict:
+    out = {}
+    for key, fn in _STORY_FIELDS:
+        try:
+            out[key] = fn(game_log)
+        except Exception as exc:
+            print(f"[W2] {key} 계산 실패 player={player_id}: {exc!r}", flush=True)
+            out[key] = None
+    return out
+
+
+# ---- W2-1: 시즌 결산 카드 (Season Wrapped) — 10분 캐시, 선수 요약 맵 + game_log 만 사용 ----
+_WRAPPED_TTL_SEC = 600.0
+
+
+def _season_peer_player(player: dict, w: dict) -> dict:
+    """또래 백분위 계산용: 통산 대신 그 시즌 경기당 평균을 넣은 선수 dict(종별·ID·등번호는 그대로)."""
+    q = dict(player)
+    q.update({"games_played": w["games"], "ppg": w["ppg"], "rpg": w["rpg"], "apg": w["apg"], "spg": w["spg"], "eff_pg": w["eff"]})
+    return q
+
+
+def _build_season_wrapped(player_id: int, year: Optional[int]) -> dict:
+    pmap = _get_player_stats_map_base()
+    base_p = pmap.get(player_id) or _fetch_player_summary_live(player_id)
+    if not base_p:
+        raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
+    player = _apply_real_name(dict(base_p))
+    player.setdefault("player_id", player_id)
+    with closing(db.get_connection()) as conn:
+        game_log = db.get_player_game_log(player_id, conn=conn)
+    if year is None:
+        year = hs_story.pick_season_year(game_log, _kst_now().date())
+    w = hs_story.season_wrapped(player, game_log, year)
+    if w["games"]:
+        try:
+            peer = _peer_percentiles(_season_peer_player(player, w))
+            if peer and peer.get("reliable") and peer.get("best"):
+                w["peer_top_pct"] = peer["best"]["top_pct"]
+                w["peer_label"] = peer["best"]["label"]
+                w["peer_category"] = peer.get("category")
+        except Exception as exc:
+            print(f"[W2] 시즌 결산 또래 비교 실패 player={player_id}: {exc!r}", flush=True)
+    w["peer_basis"] = f"{year} 시즌 경기당 평균을 같은 종별 또래(3경기 이상·10명 이상) 통산 평균과 비교" if w.get("peer_top_pct") else ""
+    w["share_url"] = f"{_SITE_URL}/?player_id={player_id}&recap={year}"
+    return w
+
+
+@app.get("/api/players/{player_id}/season-wrapped")
+def api_player_season_wrapped(player_id: int, year: Optional[int] = None):
+    """🎁 시즌 결산 카드. year 가 없으면 KST 올해(1월에 올해 기록이 없으면 직전 시즌). 기록이 없는 해도 200(games=0)."""
+    if player_id in _CANARY_PLAYER_IDS or not _valid_row_id(player_id):
+        raise HTTPException(status_code=404, detail="선수를 찾을 수 없습니다.")
+    if year is not None and not (2000 <= int(year) <= _season_year() + 1):
+        raise HTTPException(status_code=400, detail="시즌 연도가 올바르지 않습니다.")
+    key = ("__wrapped__", int(player_id), year)
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
+    epoch = _CACHE_EPOCH[0]
+    val = _sanitize_public(_build_season_wrapped(int(player_id), year))
+    if epoch == _CACHE_EPOCH[0]:
+        _cache_set(key, val, _WRAPPED_TTL_SEC)
+    return val
 
 
 class MergeRequestBody(BaseModel):
